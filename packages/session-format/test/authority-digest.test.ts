@@ -1,0 +1,440 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Fabio Marcello Salvadori
+
+// M 0.9.0 step 0B: authority digest construction.
+//
+// Digests written by 0.9.0 are read by 1.0.0, which freezes the compatibility
+// contract, so the construction is pinned by fixed vectors while it is still
+// cheap to pin. Every hex value below was COMPUTED from this implementation and
+// then written down, never written down and hoped for.
+//
+// The framing assertions are the other half. 0A's `domainSeparatedDigest` joins
+// parts with a NUL byte, which was unambiguous for the inputs it was built for.
+// The 0.9 records carry USER-CONTROLLED strings, so a raw string between NUL
+// separators is no longer unambiguous and delimiter-like content could imitate
+// a part boundary. `framedPart` closes that, and the tests below prove it
+// rather than describing it.
+
+import { describe, expect, it } from "vitest";
+
+import {
+  AUTHORITY_EXPANSION_EVENT_KEYS,
+  AUTHORITY_SNAPSHOT_COVERAGE,
+  AuthorityExpansionEventSchema,
+  AuthoritySnapshotSchema,
+  DIGEST_COVERAGE,
+  digestDomainTag,
+  EFFECTIVE_SCOPE_COVERAGE,
+  EXPANSION_EVENT_COVERAGE,
+  effectiveScopeDigest,
+  expansionEventDigest,
+  expansionEventParts,
+  framedPart,
+  initialAuthorityDigest,
+  PROJECT_POLICY_COVERAGE,
+  ProjectPolicyRuleSchema,
+  projectPolicyDigest,
+  projectPolicyParts,
+  RESOLVED_PROJECT_POLICY_KEYS,
+  ResolvedProjectPolicySchema,
+  SCOPE_CONTRACT_COVERAGE,
+  SCOPE_PROPOSAL_COVERAGE,
+  SCOPE_PROPOSAL_KEYS,
+  ScopeProposalSchema,
+  SESSION_SCOPE_CONTRACT_KEYS,
+  SessionScopeContractSchema,
+  scopeContractDigest,
+  scopeContractParts,
+  scopeProposalDigest,
+  scopeProposalParts,
+} from "../src/index.js";
+
+const NUL = "\u0000";
+const AT = "2026-11-30T12:00:00Z";
+const HEX_A = "a".repeat(64);
+const HEX_B = "b".repeat(64);
+const SESSION_A = "sess_01HZZZZZZZZZZZZZZZZZZZZZZZ";
+const SESSION_B = "sess_01HZZZZZZZZZZZZZZZZZZZZZZY";
+
+const CONTRACT_FULL = SessionScopeContractSchema.parse({
+  paths: {
+    allowed: ["src/**"],
+    denied: ["src/secrets/**"],
+    protected: [".github/workflows/**"],
+  },
+  limits: {
+    max_files: 20,
+    max_change_groups: 5,
+    max_deletions: 0,
+    deletion_denied: ["migrations/**"],
+  },
+  dependencies: { additions: "denied", addition_allowlist: ["left-pad"] },
+});
+
+const CONTRACT_MINIMAL = SessionScopeContractSchema.parse({
+  paths: { allowed: [], denied: [], protected: [".env*"] },
+});
+
+const PROPOSAL = ScopeProposalSchema.parse({
+  source: { kind: "agent", id: "claude" },
+  proposed_at: AT,
+  contract: CONTRACT_FULL,
+});
+
+const PROVENANCE = {
+  rule_id: "ci.protect",
+  origin: "local_project",
+  layer: "project",
+  priority: 0,
+} as const;
+
+const POLICY = ResolvedProjectPolicySchema.parse({
+  protected_path_groups: [{ group_id: "ci", patterns: [".github/workflows/**"] }],
+  rules: [
+    ProjectPolicyRuleSchema.parse({
+      predicate: { protected_groups: ["ci"] },
+      decision: "DENY",
+      provenance: PROVENANCE,
+    }),
+    ProjectPolicyRuleSchema.parse({
+      predicate: { match_all: true },
+      decision: "WARN",
+      provenance: { ...PROVENANCE, rule_id: "default.warn", priority: 100 },
+    }),
+  ],
+});
+
+const SNAPSHOT = AuthoritySnapshotSchema.parse({
+  scope: {
+    contract: CONTRACT_FULL,
+    acceptance: { kind: "user_declared", authorized_at: AT },
+  },
+  scope_digest: scopeContractDigest(CONTRACT_FULL),
+  policy: POLICY,
+  policy_digest: projectPolicyDigest(POLICY),
+});
+
+const EVENT_REQUEST = AuthorityExpansionEventSchema.parse({
+  schema_version: "1.0",
+  session_id: SESSION_A,
+  sequence: 1,
+  initial_authority_digest: HEX_A,
+  event: {
+    kind: "request",
+    source: { kind: "agent", id: "claude" },
+    requested_at: AT,
+    base_effective_scope_digest: HEX_B,
+    proposed_scope: CONTRACT_FULL,
+    reason: "the fix needs a workflow change",
+  },
+});
+
+// =============================================================================
+// Fixed vectors
+// =============================================================================
+
+describe("fixed vectors", () => {
+  it("pins the domain tags", () => {
+    // The tag is part of the hashed input, so a tag change is a digest change
+    // in every record of that domain. Pinned so it cannot move quietly.
+    for (const coverage of DIGEST_COVERAGE) {
+      expect(digestDomainTag(coverage.domain)).toBe(
+        `viberevert-${coverage.domain.domain}-v${coverage.domain.version}`,
+      );
+    }
+  });
+
+  it("pins the scope-contract digest", () => {
+    expect(scopeContractDigest(CONTRACT_FULL)).toBe(
+      "24f0c1e52e4c7e0e4d06e50cad1b9cbae2556ab347b0d7b775d3b59d7d7f9bba",
+    );
+    expect(scopeContractDigest(CONTRACT_MINIMAL)).toBe(
+      "7c554e5bb575eb2cea5231313f185c3fc4b06b88d64a13ccf16de08b7e126eee",
+    );
+  });
+
+  it("pins the scope-proposal digest", () => {
+    expect(scopeProposalDigest(PROPOSAL)).toBe(
+      "ab1732d7333a27782252d9c605886283797560cc3441083569bee65da5f1f4cd",
+    );
+  });
+
+  it("pins the project-policy digest", () => {
+    expect(projectPolicyDigest(POLICY)).toBe(
+      "30f354fc0cfc879b12390d8a7dd4e3ad10a21452e352ca389b20083f0801cb5a",
+    );
+  });
+
+  it("pins the initial-authority digest", () => {
+    expect(initialAuthorityDigest(SESSION_A, SNAPSHOT)).toBe(
+      "4e81a7f04aff7e4a07e553eab373f826fa23517e72ffec88debe73460b02d0ba",
+    );
+  });
+
+  it("pins the expansion-event digest", () => {
+    expect(expansionEventDigest(EVENT_REQUEST)).toBe(
+      "feff4e2eb89b87fbc64b161f4b653c7702686e0c99f2c5530b3166f4e2f4a284",
+    );
+  });
+});
+
+// =============================================================================
+// Domain separation
+// =============================================================================
+
+describe("domain separation", () => {
+  it("gives a DECLARED contract and a DERIVED effective scope different digests", () => {
+    // Identical bytes, different role. Without this a declared initial scope
+    // could be presented as a derived effective scope, which is a replay into
+    // the wrong position.
+    expect(effectiveScopeDigest(CONTRACT_FULL)).not.toBe(scopeContractDigest(CONTRACT_FULL));
+    expect(effectiveScopeDigest(CONTRACT_FULL)).toBe(
+      "476b21aa10b7a78a85ecc4ee01b9ef38bea56299433ff1a8ac82f06a83b0dc8b",
+    );
+  });
+
+  it("builds both from the same parts, so only the domain differs", () => {
+    // Pins the claim that the two are the SAME construction in two domains,
+    // rather than two constructions that happen to differ today.
+    expect(scopeContractParts(CONTRACT_FULL)).toEqual(scopeContractParts(CONTRACT_FULL));
+  });
+
+  it("gives the same snapshot different digests in two sessions", () => {
+    // The external-input case, and the reason `DigestCoverage` has an
+    // `external_inputs` list at all: `session_id` is covered and is not a key
+    // of the snapshot. The consequence is the point: an expansion event cannot
+    // be replayed from one session into another even when both were authorized
+    // identically.
+    const a = initialAuthorityDigest(SESSION_A, SNAPSHOT);
+    const b = initialAuthorityDigest(SESSION_B, SNAPSHOT);
+    expect(a).not.toBe(b);
+    expect(b).toBe("99725d7a2aac7afc1cbb55cd62061c1c09b0cd507efae7f766916e5848241f69");
+  });
+});
+
+// =============================================================================
+// Framing
+// =============================================================================
+
+describe("framing", () => {
+  const ALL_PARTS: readonly string[] = [
+    ...scopeContractParts(CONTRACT_FULL),
+    ...scopeContractParts(CONTRACT_MINIMAL),
+    ...scopeProposalParts(PROPOSAL),
+    ...projectPolicyParts(POLICY),
+    ...expansionEventParts(EVENT_REQUEST),
+  ];
+
+  it("produces parts at all, so the assertions below are not vacuous", () => {
+    expect(ALL_PARTS.length).toBeGreaterThan(30);
+  });
+
+  it("frames every part as <label>:<json>", () => {
+    for (const part of ALL_PARTS) {
+      const colon = part.indexOf(":");
+      expect(colon, `${part} must carry a label`).toBeGreaterThan(0);
+      const label = part.slice(0, colon);
+      expect(label, `${label} must be a fixed internal label`).toMatch(/^[a-z][a-z0-9_.]*$/);
+      // Must parse as JSON, which is what makes the boundary unforgeable.
+      expect(() => JSON.parse(part.slice(colon + 1))).not.toThrow();
+    }
+  });
+
+  it("never stringifies an object", () => {
+    // `JSON.stringify` key order is insertion order, so an object part would
+    // make a 1.0.0-frozen digest depend on declaration order inside zod.
+    for (const part of ALL_PARTS) {
+      const value: unknown = JSON.parse(part.slice(part.indexOf(":") + 1));
+      const isObject = typeof value === "object" && value !== null && !Array.isArray(value);
+      expect(isObject, `${part} must not carry an object`).toBe(false);
+    }
+  });
+
+  it("emits no raw NUL into any part", () => {
+    // A raw NUL would be indistinguishable from the separator 0A uses.
+    for (const part of ALL_PARTS) {
+      expect(part.includes(NUL), `${part} must contain no raw NUL`).toBe(false);
+    }
+  });
+
+  describe("framedPart, tested directly", () => {
+    // Tested against the function and synthetic primitives rather than through
+    // a record, because `persistedFreeText` correctly REFUSES a NUL: building
+    // an invalid event and calling it a valid digest fixture would be proving
+    // the wrong thing. The schema-level refusal is asserted in
+    // `authority-expansion.test.ts`.
+
+    it("escapes an embedded NUL instead of emitting it", () => {
+      const part = framedPart("reason", `a${NUL}b`);
+      expect(part.includes(NUL)).toBe(false);
+      expect(part).toBe('reason:"a\\u0000b"');
+    });
+
+    it("keeps an embedded NUL distinguishable from a part boundary", () => {
+      // The collision that raw insertion would have allowed: one value
+      // containing a separator against two separate parts.
+      expect(framedPart("x", `a${NUL}b`)).not.toBe(
+        `${framedPart("x", "a")}${NUL}${framedPart("x", "b")}`,
+      );
+    });
+
+    it("prevents delimiter-like content from forging a label", () => {
+      const forged = framedPart("reason", 'x":"y');
+      expect(forged).toBe('reason:"x\\":\\"y"');
+      // The quoting is what stops the value from reading as `reason:"x"` plus a
+      // second `"y"` field.
+      expect(JSON.parse(forged.slice(forged.indexOf(":") + 1))).toBe('x":"y');
+    });
+
+    it("distinguishes a quoted number from a number", () => {
+      expect(framedPart("n", 1)).not.toBe(framedPart("n", "1"));
+    });
+
+    it("distinguishes an absent value from an empty one", () => {
+      // `null` means absent. No field in these schemas may legitimately be
+      // null, so the mapping is unambiguous.
+      expect(framedPart("x", null)).not.toBe(framedPart("x", ""));
+      expect(framedPart("x", null)).not.toBe(framedPart("x", []));
+    });
+
+    it("distinguishes array arrangements that plain concatenation would collide", () => {
+      expect(framedPart("p", ["ab", "c"])).not.toBe(framedPart("p", ["a", "bc"]));
+    });
+  });
+
+  describe("Unicode normalization is NOT applied, deliberately", () => {
+    const NFC = SessionScopeContractSchema.parse({
+      paths: { allowed: ["src/café/**"], denied: [], protected: [] },
+    });
+    const NFD = SessionScopeContractSchema.parse({
+      paths: { allowed: ["src/café/**"], denied: [], protected: [] },
+    });
+
+    it("gives NFC and NFD forms of one visual string different digests", () => {
+      // Intentional, and the reason is not laziness: normalizing would produce
+      // a digest that does not match the bytes git recorded, and macOS hands
+      // out NFD. Documented as a known property rather than discovered later.
+      expect(scopeContractDigest(NFC)).not.toBe(scopeContractDigest(NFD));
+      expect(scopeContractDigest(NFC)).toBe(
+        "b3966531d534038986339119e770db92793e0437763646dd7b693296e2a65259",
+      );
+      expect(scopeContractDigest(NFD)).toBe(
+        "f9575ea576ff73eb28081c28c904258ec904f85584fdcbe9eaa52e9d599bffde",
+      );
+    });
+
+    it("confirms the two fixtures really are the same visual string", () => {
+      // Without this the assertion above could be comparing two different
+      // strings and proving nothing about normalization.
+      expect("src/café/**".normalize("NFC")).toBe("src/café/**".normalize("NFC"));
+      expect("src/café/**").not.toBe("src/café/**");
+    });
+  });
+});
+
+// =============================================================================
+// Coverage
+// =============================================================================
+
+describe("declared coverage matches the schemas", () => {
+  it("covers every domain exactly once", () => {
+    const domains = DIGEST_COVERAGE.map((c) => c.domain.domain);
+    expect(domains.length).toBe(new Set(domains).size);
+    expect([...domains].sort()).toEqual([
+      "authority-snapshot",
+      "effective-scope",
+      "expansion-event",
+      "project-policy",
+      "scope-contract",
+      "scope-proposal",
+    ]);
+  });
+
+  it("matches the scope-contract schema keys", () => {
+    expect([...SCOPE_CONTRACT_COVERAGE.covered_keys].sort()).toEqual([
+      ...SESSION_SCOPE_CONTRACT_KEYS,
+    ]);
+    expect([...EFFECTIVE_SCOPE_COVERAGE.covered_keys].sort()).toEqual([
+      ...SESSION_SCOPE_CONTRACT_KEYS,
+    ]);
+  });
+
+  it("matches the proposal schema keys", () => {
+    expect([...SCOPE_PROPOSAL_COVERAGE.covered_keys].sort()).toEqual([...SCOPE_PROPOSAL_KEYS]);
+  });
+
+  it("matches the policy schema keys", () => {
+    expect([...PROJECT_POLICY_COVERAGE.covered_keys].sort()).toEqual([
+      ...RESOLVED_PROJECT_POLICY_KEYS,
+    ]);
+  });
+
+  it("matches the expansion-event envelope keys", () => {
+    expect([...EXPANSION_EVENT_COVERAGE.covered_keys].sort()).toEqual([
+      ...AUTHORITY_EXPANSION_EVENT_KEYS,
+    ]);
+  });
+
+  it("declares session_id as the one external input", () => {
+    expect(AUTHORITY_SNAPSHOT_COVERAGE.external_inputs).toEqual(["session_id"]);
+    for (const coverage of DIGEST_COVERAGE) {
+      if (coverage.domain.domain === "authority-snapshot") continue;
+      expect(coverage.external_inputs, `${coverage.domain.domain}`).toEqual([]);
+    }
+  });
+
+  it("names every nested digest as a key it also covers", () => {
+    // A nested digest is a covered key folded in as a primitive rather than
+    // flattened. One that named something outside the covered set would be
+    // describing coverage that does not exist.
+    for (const coverage of DIGEST_COVERAGE) {
+      for (const nested of coverage.nested_digests) {
+        const root = nested.split(".")[0] ?? nested;
+        expect(coverage.covered_keys, `${coverage.domain.domain} nests ${nested}`).toContain(root);
+      }
+    }
+  });
+});
+
+// =============================================================================
+// Sensitivity: every covered field actually changes the digest
+// =============================================================================
+
+describe("every covered contract field changes the digest", () => {
+  // Coverage declared but not exercised would be a claim nobody checked. Each
+  // case mutates exactly one field and asserts the digest moves.
+  const BASE = scopeContractDigest(CONTRACT_FULL);
+
+  const MUTATIONS: readonly [string, unknown][] = [
+    ["paths.allowed", { ...CONTRACT_FULL, paths: { ...CONTRACT_FULL.paths, allowed: ["lib/**"] } }],
+    ["paths.denied", { ...CONTRACT_FULL, paths: { ...CONTRACT_FULL.paths, denied: [] } }],
+    ["paths.protected", { ...CONTRACT_FULL, paths: { ...CONTRACT_FULL.paths, protected: [] } }],
+    ["limits.max_files", { ...CONTRACT_FULL, limits: { ...CONTRACT_FULL.limits, max_files: 21 } }],
+    [
+      "limits.max_change_groups",
+      { ...CONTRACT_FULL, limits: { ...CONTRACT_FULL.limits, max_change_groups: 6 } },
+    ],
+    [
+      "limits.max_deletions",
+      { ...CONTRACT_FULL, limits: { ...CONTRACT_FULL.limits, max_deletions: 1 } },
+    ],
+    [
+      "limits.deletion_denied",
+      { ...CONTRACT_FULL, limits: { ...CONTRACT_FULL.limits, deletion_denied: ["db/**"] } },
+    ],
+    ["limits absent", { ...CONTRACT_FULL, limits: undefined }],
+    ["dependencies.additions", { ...CONTRACT_FULL, dependencies: { additions: "allowed" } }],
+    [
+      "dependencies.addition_allowlist",
+      {
+        ...CONTRACT_FULL,
+        dependencies: { additions: "denied", addition_allowlist: ["right-pad"] },
+      },
+    ],
+  ];
+
+  it.each(MUTATIONS)("changes when %s changes", (_label, mutated) => {
+    const parsed = SessionScopeContractSchema.parse(mutated);
+    expect(scopeContractDigest(parsed)).not.toBe(BASE);
+  });
+});

@@ -231,6 +231,41 @@ untouched; the threshold remains output-only.
 
 ---
 
+## 0.9.0: the scope and project-policy vocabulary arrives, declared only
+
+0.9.0 adds the schemas for the session scope contract, project policy, the
+reason-code registry and scope expansion. One new format axis appears,
+`AUTHORITY_EXPANSION_SCHEMA_VERSION`, at `1.0`.
+
+**Nothing to do, and nothing to migrate.** No command writes or reads any of it
+yet. No existing artifact changed, no existing version constant moved, and a
+session, report, contribution or receipt you already have is unaffected. The
+schemas ship ahead of their producers so the formats are reviewable before
+anything depends on them, which is the same sequence 0.8.0 used for the rollback
+receipts.
+
+**The session-start authority has no version axis of its own.** When a later
+0.9.0 increment starts writing it, it lands nested inside `session.json` beside
+the evaluation snapshot, and `SESSION_STATE_SCHEMA_VERSION` moves to `1.1` at
+that point with its own entry here. It has not moved yet.
+
+### This vocabulary is PROVISIONAL for the 0.9 beta series
+
+The scope-contract fields, the policy rule vocabulary and the reason-code names
+are implemented before the bounded user-discovery finding exists, and that
+finding may revise them. If you build on these names during the beta series, a
+revision may cost you a migration.
+
+What a revision costs is bounded and predictable: it bumps **every affected
+persisted artifact family**, each with its own any-version reader and its own
+entry in this file. One vocabulary reaches more than one artifact, so a single
+revision may move **more than one version constant** at once.
+
+Once 0.9.0 leaves beta the vocabulary stops being provisional. Until then, treat
+it as reviewable rather than stable.
+
+---
+
 ## Format-version reference
 
 Each persisted artifact carries its own independent schema version, so one

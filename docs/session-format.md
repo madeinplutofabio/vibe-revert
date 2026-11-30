@@ -167,9 +167,9 @@ not a persisted format.
 
 ## Schema versions
 
-Each versioned file embeds a `schema_version`. There are **seven independent
+Each versioned file embeds a `schema_version`. There are **eight independent
 version constants**, and they do **not** advance together: a change to one does
-not force a bump in the others. They happen to share the value `1.0` today.
+not force a bump in the others.
 
 | Format axis | Version constant | Current version |
 |---|---|---:|
@@ -180,11 +180,47 @@ not force a bump in the others. They happen to share the value `1.0` today.
 | Session contribution | `CONTRIBUTION_FILE_SCHEMA_VERSION` | `1.0` |
 | Rollback attempt marker | `ROLLBACK_ATTEMPT_SCHEMA_VERSION` | `1.1` |
 | Selective rollback receipt | `SELECTIVE_ROLLBACK_RECEIPT_SCHEMA_VERSION` | `1.1` |
+| Authority expansion event | `AUTHORITY_EXPANSION_SCHEMA_VERSION` | `1.0` |
 
-The last three axes are **declared, not yet produced**. Their schemas ship in
-`@viberevert/session-format` so the formats are defined and reviewable ahead of the
-commands that will write them. No VibeRevert command creates those files today,
-which is why the directory layout and the file inventory above do not list them.
+**One axis is declared but not yet produced: the authority expansion event.**
+Its schema ships in `@viberevert/session-format` so the format is defined and
+reviewable ahead of the command that will write it, which is why the directory
+layout and the file inventory above do not list it. The other seven all have
+producers today.
+
+> A previous revision of this section said "the last three axes are declared,
+> not yet produced". That was true when the 0.8.0 schemas landed and stopped
+> being true when 0.8.0 shipped their producers: the session contribution is
+> written by `viberevert end`, and the rollback attempt marker and both receipts
+> are written by `viberevert rollback`. Corrected here.
+
+### The session-start authority will carry no constant of its own
+
+0.9.0 also declares an authority snapshot: the scope a session was authorized to
+change and the project policy it is judged against. It is **not** in
+`session.json` yet; a later 0.9.0 increment writes it.
+
+When it lands it will be **nested inside the session record**, as a sibling of
+the evaluation snapshot, so it rides `SESSION_STATE_SCHEMA_VERSION` and adds no
+separate axis. That bump has not happened yet and will arrive with its own
+migration note.
+
+The authority expansion event does get its own axis, because it is a standalone
+artifact that no older reader has ever seen, which is why it starts at `1.0`
+with no any-version reader.
+
+### The 0.9.0 scope and policy vocabulary is PROVISIONAL during the beta series
+
+The scope contract, the project-policy rule vocabulary and the reason-code names
+are implemented and shipped in `0.9.0-beta.N` **before** the bounded discovery
+finding exists. That finding may revise them. Treat these names and shapes as
+provisional until 0.9.0 leaves beta, and do not build a long-lived external
+consumer on them yet.
+
+What a revision costs, stated so it is predictable: it bumps **every affected
+persisted artifact family**, each with its own any-version reader and its own
+`MIGRATIONS.md` note. One vocabulary reaches more than one artifact, so a
+revision may move **more than one constant** at once.
 
 A `report.json` therefore carries **two** `schema_version` fields: the outer
 `ReportFile` (`REPORT_FILE_SCHEMA_VERSION`) and the inner report

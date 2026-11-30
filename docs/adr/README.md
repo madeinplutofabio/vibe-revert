@@ -13,6 +13,7 @@ Accepted decisions:
 - [ADR 0005: Resolve-then-launch command resolution](0005-windows-command-resolution-and-launch.md)
 - [ADR 0006: Session contribution and content-addressed object store](0006-session-contribution-and-object-store.md)
 - [ADR 0007: Session-start evaluation snapshot](0007-session-start-evaluation-snapshot.md)
+- [ADR 0009: Authority digest construction](0009-authority-digest-construction.md)
 
 Open decisions:
 
@@ -24,3 +25,7 @@ contribution and `viberevert start` persists the evaluation snapshot.
 
 ADR 0008 is OPEN. It records a measured cost and a deliberate decision to ship
 without fixing it, with the reopening criteria stated.
+
+ADR 0009 records an accepted decision for 0.9.0. Its digest construction ships
+and is pinned by fixed vectors; the records it covers are declared but not yet
+produced, in the same sequence 0.8.0 used for the rollback receipts.

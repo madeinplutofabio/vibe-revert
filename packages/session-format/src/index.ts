@@ -287,3 +287,140 @@ export {
 // M 0.9.0 step 13: rule provenance on the report wrapper.
 export type { RuleProvenance, RuleProvenanceEntry } from "./schemas.js";
 export { RuleProvenanceEntrySchema, RuleProvenanceSchema } from "./schemas.js";
+
+// =============================================================================
+// M 0.9.0 step 0B: the scope and project-policy vocabulary
+//
+// PROVISIONAL FOR THE 0.9 BETA SERIES. The bounded discovery gate was amended
+// 2026-11-30 (roadmap section 17) so that it holds the FREEZE of this
+// vocabulary rather than its implementation. The discovery finding may revise
+// these names and shapes before the 1.0.0 compatibility freeze, and a revision
+// bumps EVERY affected persisted artifact family, each with its own any-version
+// reader and its own `MIGRATIONS.md` note. It may affect more than one
+// constant.
+//
+// Nothing produces or consumes these yet. Steps 5 through 10 do.
+// =============================================================================
+
+// Authority digests: domains, framing, declared coverage.
+export type { DigestCoverage, DigestPartValue, DigestPrimitive } from "./authority-digest.js";
+export {
+  AUTHORITY_SNAPSHOT_COVERAGE,
+  AUTHORITY_SNAPSHOT_DOMAIN,
+  DIGEST_COVERAGE,
+  EFFECTIVE_SCOPE_COVERAGE,
+  EFFECTIVE_SCOPE_DOMAIN,
+  EXPANSION_EVENT_COVERAGE,
+  EXPANSION_EVENT_DOMAIN,
+  effectiveScopeDigest,
+  expansionEventDigest,
+  expansionEventParts,
+  framedPart,
+  PROJECT_POLICY_COVERAGE,
+  PROJECT_POLICY_DOMAIN,
+  projectPolicyDigest,
+  projectPolicyParts,
+  SCOPE_CONTRACT_COVERAGE,
+  SCOPE_CONTRACT_DOMAIN,
+  SCOPE_PROPOSAL_COVERAGE,
+  SCOPE_PROPOSAL_DOMAIN,
+  scopeContractDigest,
+  scopeContractParts,
+  scopeProposalDigest,
+  scopeProposalParts,
+} from "./authority-digest.js";
+// Scope expansion as four chained events.
+export type {
+  AuthorityExpansionEvent,
+  AuthorityExpansionSchemaVersion,
+  DecisionSource,
+  ExpansionApplication,
+  ExpansionDecisionCell,
+  ExpansionEvent,
+} from "./authority-expansion.js";
+export {
+  AUTHORITY_EXPANSION_EVENT_KEYS,
+  AUTHORITY_EXPANSION_SCHEMA_VERSION,
+  AuthorityExpansionEventSchema,
+  DecisionSourceSchema,
+  EXPANSION_DECISION_CELLS,
+  ExpansionApplicationSchema,
+  ExpansionEventSchema,
+  requiredExpansionCode,
+} from "./authority-expansion.js";
+// The session-start authority. Wired into SessionState by step 5, not here.
+export type { AuthoritySnapshot } from "./authority-snapshot.js";
+export {
+  AUTHORITY_SNAPSHOT_KEYS,
+  AuthoritySnapshotSchema,
+  initialAuthorityDigest,
+} from "./authority-snapshot.js";
+// Chain coherence: the couplings one record cannot enforce.
+export type {
+  ExpansionChainInvalidReason,
+  ExpansionChainValidation,
+  IndexedExpansionEvent,
+} from "./expansion-chain.js";
+export { EXPANSION_CHAIN_INVALID_REASONS, validateExpansionChain } from "./expansion-chain.js";
+// Project policy, in its resolved persisted form.
+export type {
+  PolicyPredicate,
+  ProjectPolicyRule,
+  ProtectedPathGroup,
+  ResolvedProjectPolicy,
+} from "./project-policy.js";
+export {
+  PolicyPredicateSchema,
+  ProjectPolicyRuleSchema,
+  ProtectedPathGroupSchema,
+  RESOLVED_PROJECT_POLICY_KEYS,
+  ResolvedProjectPolicySchema,
+  rulePermitsAcceptance,
+} from "./project-policy.js";
+// The reason-code registry and its coverage classification.
+export type { ReasonCode } from "./reason-codes.js";
+export {
+  CLASSIFIED_CONSTRAINT_FIELDS,
+  CONSTRAINT_MODIFIERS,
+  DIRECTLY_EVALUATED,
+  EXPANSION_OUTCOME_CODES,
+  NON_CONSTRAINT_CODES,
+  NOT_EVALUABLE_WITHOUT_SCOPE,
+  nonEmptySortedUniqueReasonCodes,
+  REASON_CODES,
+  ReasonCodeSchema,
+  reasonCodesForApproval,
+} from "./reason-codes.js";
+// The scope contract, its atoms, and the proposal/acceptance split.
+export type {
+  AuthoritativeScope,
+  DependencyConstraints,
+  ScopeAcceptance,
+  ScopeClassification,
+  ScopeLimits,
+  ScopePathRules,
+  ScopeProposal,
+  ScopeProposalSource,
+  SessionScopeContract,
+} from "./scope-contract.js";
+export {
+  AuthoritativeScopeSchema,
+  DependencyConstraintsSchema,
+  isScopePattern,
+  nonEmptySortedUniqueScopePatternArray,
+  nonEmptySortedUniqueStringArray,
+  persistedFreeText,
+  SCOPE_CONSTRAINT_FIELDS,
+  SCOPE_PROPOSAL_KEYS,
+  ScopeAcceptanceSchema,
+  ScopeClassificationSchema,
+  ScopeLimitsSchema,
+  ScopePathRulesSchema,
+  ScopeProposalSchema,
+  ScopeProposalSourceSchema,
+  SESSION_SCOPE_CONTRACT_KEYS,
+  SessionScopeContractSchema,
+  scopePattern,
+  sortedUniqueScopeClassifications,
+  sortedUniqueScopePatternArray,
+} from "./scope-contract.js";

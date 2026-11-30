@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Fabio Marcello Salvadori
+
+// The reason-code registry: stable machine-readable evidence for why a project
+// policy decision came out the way it did.
+//
+// M 0.9.0 step 0B.
+//
+// =============================================================================
+// PROVISIONAL FOR THE 0.9 BETA SERIES
+// =============================================================================
+//
+// These NAMES are provisional. The bounded discovery gate (amended 2026-11-30,
+// roadmap section 17) no longer holds implementation of this vocabulary, only
+// its freeze, so the discovery finding may rename or re-partition these codes
+// before 1.0.0. A revision bumps EVERY affected persisted artifact family, each
+// with its own any-version reader and migration note, and may affect more than
+// one constant.
+//
+// =============================================================================
+// Why the registry is CLOSED
+// =============================================================================
+//
+// A reason code is a machine contract: a consumer switches on it. An open
+// string would make every typo a new code and every code undocumentable.
+//
+// The cost is that a user-authored rule cannot invent one, and that is the
+// right trade. Free wording belongs in a rule `description` (step 6), which is
+// outside the digest and carries no version, matching the 0A ruling that
+// message text is not a frozen surface.
+//
+// =============================================================================
+// Why a rule does NOT carry a reason code
+// =============================================================================
+//
+// `ProjectPolicyRuleSchema` has no `reason_code` field. If configuration could
+// name the code, a rule matching on `change_types` could claim
+// `scope.path_protected` and put FALSE MACHINE EVIDENCE into a decision record.
+// Codes describe what was actually evaluated, so only the evaluator may emit
+// them. Which rule won is already answered by `provenance.rule_id`.
+//
+// Step 10 and step 9 carry the matching obligation: every code in a stored
+// decision is produced by the evaluator, never accepted from configuration or
+// from the request, and the stored set must EQUAL the evaluated evidence plus
+// the derived expansion-outcome code.
+
+import { z } from "zod";
+import { isSortedUniqueStringArray } from "./atoms.js";
+import { SCOPE_CONSTRAINT_FIELDS } from "./scope-contract.js";
+
+// =============================================================================
+// The registry
+// =============================================================================
+
+/**
+ * Every reason code, sorted ASCII-ascending.
+ *
+ * Namespaced `<subject>.<suffix>`. The namespace is not decoration: it is what
+ * lets `EXPANSION_OUTCOME_CODES` be identified structurally, and what the
+ * coverage partition below is built on.
+ */
+export const REASON_CODES = [
+  "dependency.addition_allowed",
+  "dependency.addition_denied",
+  "expansion.approval_required",
+  "expansion.policy_allowed",
+  "expansion.policy_denied",
+  "expansion.user_approved",
+  "expansion.user_refused",
+  "policy.not_evaluable_without_scope",
+  "policy.rule_matched",
+  "scope.budget_change_groups_exceeded",
+  "scope.budget_files_exceeded",
+  "scope.deletion_denied_path",
+  "scope.deletion_limit_exceeded",
+  "scope.path_denied",
+  "scope.path_outside_declared_scope",
+  "scope.path_protected",
+  "scope.path_unclassified",
+  "scope.path_within_declared_scope",
+] as const;
+
+export const ReasonCodeSchema = z.enum(REASON_CODES);
+export type ReasonCode = z.infer<typeof ReasonCodeSchema>;
+
+/**
+ * A non-empty, sorted, deduped code list.
+ *
+ * PLURAL at every use site, because one change group can violate several
+ * constraints at once: a path can be outside the declared scope AND over the
+ * deletion limit, and a decision that could record only one of those would be
+ * discarding evidence it already has.
+ */
+export const nonEmptySortedUniqueReasonCodes = z
+  .array(ReasonCodeSchema)
+  .refine(isSortedUniqueStringArray, {
+    message: "must be sorted ascending and contain no duplicates",
+  })
+  .refine((codes) => codes.length > 0, { message: "must not be empty" });
+
+/**
+ * `policy.not_evaluable_without_scope`, named as a constant because it carries
+ * a rule rather than just a label: a scope-dependent predicate evaluated with
+ * no bound scope reports THIS, and is NEVER read as satisfied. That is the
+ * middle one of the three evaluation modes.
+ */
+export const NOT_EVALUABLE_WITHOUT_SCOPE: ReasonCode = "policy.not_evaluable_without_scope";
+
+/**
+ * The five codes that describe how an EXPANSION came out.
+ *
+ * A decision event must carry EXACTLY ONE of these, the one its
+ * source-and-decision cell requires. Carrying two would be contradictory
+ * evidence inside one record, so "includes the required code" is not enough.
+ * Codes from other namespaces may coexist freely, because they explain WHY.
+ */
+export const EXPANSION_OUTCOME_CODES: readonly ReasonCode[] = REASON_CODES.filter((code) =>
+  code.startsWith("expansion."),
+);
+
+/**
+ * The evidence an approval event implies, DERIVED rather than stored.
+ *
+ * The approval event records `outcome` and no reason codes. Storing the code
+ * too would be two serializations of one fact that could disagree, which is a
+ * defect shape this project has already paid for. A reader that wants the code
+ * calls this.
+ */
+export function reasonCodesForApproval(outcome: "granted" | "refused"): readonly ReasonCode[] {
+  return outcome === "granted" ? ["expansion.user_approved"] : ["expansion.user_refused"];
+}
+
+// =============================================================================
+// Coverage, WITHOUT claiming a one-to-one mapping
+// =============================================================================
+//
+// Not every constraint field is evaluated. `addition_allowlist` does not
+// produce a verdict of its own; it changes what `additions` concludes. A map
+// from every field to a code would therefore have to invent a code for a
+// modifier, and that invented code would be unreachable.
+//
+// So each field is classified as exactly one of two things, and the test
+// asserts the classification covers `SCOPE_CONSTRAINT_FIELDS` exactly in both
+// directions. A new constraint field fails the build until it is classified.
+
+/** Constraint fields that are evaluated directly, and the codes each can yield. */
+export const DIRECTLY_EVALUATED: Readonly<Record<string, readonly ReasonCode[]>> = {
+  "dependencies.additions": ["dependency.addition_allowed", "dependency.addition_denied"],
+  "limits.deletion_denied": ["scope.deletion_denied_path"],
+  "limits.max_change_groups": ["scope.budget_change_groups_exceeded"],
+  "limits.max_deletions": ["scope.deletion_limit_exceeded"],
+  "limits.max_files": ["scope.budget_files_exceeded"],
+  "paths.allowed": [
+    "scope.path_outside_declared_scope",
+    "scope.path_unclassified",
+    "scope.path_within_declared_scope",
+  ],
+  "paths.denied": ["scope.path_denied"],
+  "paths.protected": ["scope.path_protected"],
+};
+
+/** Constraint fields that modify another field's evaluation, and which one. */
+export const CONSTRAINT_MODIFIERS: Readonly<Record<string, string>> = {
+  "dependencies.addition_allowlist": "dependencies.additions",
+};
+
+/**
+ * Codes that no constraint field produces: the decision-level and
+ * expansion-level ones.
+ *
+ * Listed explicitly so the registry partitions exactly. Without this the
+ * reverse coverage direction would have nothing to subtract and could only be
+ * written as a weaker check.
+ */
+export const NON_CONSTRAINT_CODES: readonly ReasonCode[] = [
+  "expansion.approval_required",
+  "expansion.policy_allowed",
+  "expansion.policy_denied",
+  "expansion.user_approved",
+  "expansion.user_refused",
+  "policy.not_evaluable_without_scope",
+  "policy.rule_matched",
+];
+
+/**
+ * The constraint fields, re-exported from the module that derives them so a
+ * consumer of the registry does not have to know where the shapes live.
+ */
+export const CLASSIFIED_CONSTRAINT_FIELDS: readonly string[] = SCOPE_CONSTRAINT_FIELDS;
