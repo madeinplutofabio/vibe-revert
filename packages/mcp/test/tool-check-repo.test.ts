@@ -62,7 +62,7 @@ const BASE_RESULT: RunCommandInProcessResult = {
 
 function makeReport(overrides: Partial<ReportFile["report"]> = {}): ReportFile {
   return {
-    schema_version: "1.0",
+    schema_version: "1.1",
     kind: "ad_hoc",
     report_id: "rpt_01ABCDEFGHJKMNPQRSTVWXYZ12",
     since_kind: "git_ref",
@@ -80,6 +80,15 @@ function makeReport(overrides: Partial<ReportFile["report"]> = {}): ReportFile {
       rollback_available: false,
       ...overrides,
     },
+    // M 0.9.0 step 13. Derived from the findings the override supplies, since
+    // the wrapper schema requires exactly one entry per unique cited rule id.
+    rule_provenance: [...new Set((overrides.results ?? []).map((r) => r.id))]
+      .sort()
+      .map((rule_id) => ({
+        rule_id,
+        detector_id: rule_id.split(".")[0] ?? rule_id,
+        rule_version: 1,
+      })),
   };
 }
 

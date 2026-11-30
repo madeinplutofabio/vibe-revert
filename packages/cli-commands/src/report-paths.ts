@@ -68,7 +68,7 @@ import { lstat, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { loadActiveSessionLock } from "@viberevert/core";
-import { type ReportFile, ReportFileSchema } from "@viberevert/session-format";
+import { type NormalizedReportFile, ReportFileAnyVersionSchema } from "@viberevert/session-format";
 
 // =============================================================================
 // Constants
@@ -227,13 +227,25 @@ function adHocReportPath(repoRoot: string, reportId: string): string {
 }
 
 /**
- * Read + ReportFileSchema-parse the file at `absPath`. Returns the
- * parsed value on success, `null` on any failure (missing, unreadable,
- * malformed JSON, schema-invalid). Used ONLY by the default-resolution
- * scan; explicit-ID paths defer parsing to the caller so parse errors
- * surface as their own distinct failure mode.
+ * Read + parse the report file at `absPath`. Returns the parsed value on
+ * success, `null` on any failure (missing, unreadable, malformed JSON,
+ * schema-invalid). Used ONLY by the default-resolution scan; explicit-ID paths
+ * defer parsing to the caller so parse errors surface as their own distinct
+ * failure mode.
+ *
+ * ANY-VERSION, and here that is load-bearing rather than courteous
+ * (M 0.9.0 step 13). This function collapses every failure to `null`, so a
+ * caller cannot tell "no report" from "a report I refused to read". Had the
+ * wrapper-version bump been left with a strict parse, every 0.8.x report on
+ * disk would have become INVISIBLE to default resolution: not an error, not a
+ * stale-version message, just absent. That is the quietest way this change
+ * could have broken, which is why it is called out at the one place the
+ * information is discarded.
+ *
+ * A legacy report normalizes with `rule_provenance: null`, which flows to
+ * consumers unchanged; nothing on this path reads provenance.
  */
-async function tryLoadReportFile(absPath: string): Promise<ReportFile | null> {
+async function tryLoadReportFile(absPath: string): Promise<NormalizedReportFile | null> {
   let raw: string;
   try {
     raw = await readFile(absPath, "utf8");
@@ -246,7 +258,7 @@ async function tryLoadReportFile(absPath: string): Promise<ReportFile | null> {
   } catch {
     return null;
   }
-  const result = ReportFileSchema.safeParse(parsed);
+  const result = ReportFileAnyVersionSchema.safeParse(parsed);
   return result.success ? result.data : null;
 }
 
@@ -299,7 +311,11 @@ async function listCandidateReports(
 
 interface ScannedReport {
   readonly absPath: string;
-  readonly file: ReportFile;
+  /**
+   * NORMALIZED, so a 0.8.x report on disk is carried rather than dropped. Its
+   * `rule_provenance` is `null`; nothing on this scan path reads it.
+   */
+  readonly file: NormalizedReportFile;
 }
 
 /**

@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "1.1",
   "kind": "ad_hoc",
   "report_id": "rpt_01KDVDNA0095SW7YMNXPZ1R2H7",
   "since_kind": "checkpoint_name",
@@ -47,5 +47,12 @@
     ],
     "rollback_available": false,
     "summary": "1 findings: secrets (1)"
-  }
+  },
+  "rule_provenance": [
+    {
+      "rule_id": "secrets.regex",
+      "detector_id": "secrets.regex",
+      "rule_version": 1
+    }
+  ]
 }

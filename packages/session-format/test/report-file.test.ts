@@ -54,9 +54,9 @@ import {
 } from "../src/index.js";
 
 // Type-level assertion: locks that ReportFileSchemaVersion is exported and
-// equals the literal "1.0". If the type alias is removed from the barrel or
+// equals the literal "1.1". If the type alias is removed from the barrel or
 // changes value, this fails to compile (caught by `pnpm typecheck`).
-const _REPORT_FILE_SCHEMA_VERSION_TYPE_CHECK: ReportFileSchemaVersion = "1.0";
+const _REPORT_FILE_SCHEMA_VERSION_TYPE_CHECK: ReportFileSchemaVersion = "1.1";
 void _REPORT_FILE_SCHEMA_VERSION_TYPE_CHECK;
 
 // =============================================================================
@@ -99,6 +99,11 @@ function buildSessionBound(overrides: Record<string, unknown> = {}) {
     since_resolved_sha: "abc123",
     written_at: "2026-05-04T11:00:00Z",
     report: buildInnerReport({ session_id: VALID_SESS_ID }),
+    // Empty because the inner fixture has no findings, which is the correct
+    // value rather than a placeholder: an empty array means "no findings",
+    // never "provenance unknown". That second meaning is `null`, and only the
+    // any-version reader can produce it.
+    rule_provenance: [],
     ...overrides,
   };
 }
@@ -114,6 +119,7 @@ function buildAdHoc(overrides: Record<string, unknown> = {}) {
     since_resolved_sha: "abc123",
     written_at: "2026-05-04T11:00:00Z",
     report: buildInnerReport({ session_id: VALID_RPT_ID }),
+    rule_provenance: [],
     ...overrides,
   };
 }
@@ -155,8 +161,11 @@ function buildSessionReportWithFindings(findings: readonly CheckResult[], riskLe
 // =============================================================================
 
 describe("REPORT_FILE_SCHEMA_VERSION", () => {
-  it("is the string '1.0'", () => {
-    expect(REPORT_FILE_SCHEMA_VERSION).toBe("1.0");
+  it("is the string '1.1'", () => {
+    // Bumped by M 0.9.0 step 13, which added the required `rule_provenance`
+    // array to the wrapper. Reading a 1.0 report is the any-version reader's
+    // job; see report-provenance-compatibility.test.ts.
+    expect(REPORT_FILE_SCHEMA_VERSION).toBe("1.1");
   });
 });
 
@@ -790,6 +799,7 @@ describe("ReportFileJsonSchema", () => {
         "schema_version",
         "since_kind",
         "since_ref",
+        "rule_provenance",
         "since_resolved_sha",
         "written_at",
       ].sort(),
@@ -839,8 +849,8 @@ describe("Barrel surface (M C additions)", () => {
     expect((ReportFileJsonSchema as { type: string }).type).toBe("object");
   });
 
-  it("exports REPORT_FILE_SCHEMA_VERSION as the literal '1.0'", () => {
-    expect(REPORT_FILE_SCHEMA_VERSION).toBe("1.0");
+  it("exports REPORT_FILE_SCHEMA_VERSION as the literal '1.1'", () => {
+    expect(REPORT_FILE_SCHEMA_VERSION).toBe("1.1");
   });
 
   it("exports NOISE_BUDGET_MAX_* constants", () => {

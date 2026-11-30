@@ -283,6 +283,14 @@ function makeReportFile(overrides: MakeReportFileOverrides = {}): ReportFile {
     ...(overrides.staged_only !== undefined ? { staged_only: overrides.staged_only } : {}),
     written_at: overrides.written_at ?? "2026-01-01T00:00:00Z",
     report: reportObject,
+    // M 0.9.0 step 13. Derived from the report body this fixture just built,
+    // since the wrapper schema requires exactly one entry per unique cited
+    // rule id and `overrides.results` varies per test.
+    rule_provenance: [...new Set(reportObject.results.map((r) => r.id))].sort().map((rule_id) => ({
+      rule_id,
+      detector_id: rule_id.split(".")[0] ?? rule_id,
+      rule_version: 1,
+    })),
   };
 
   // Parse-and-return — fixture drift fails LOUDLY here, not later.

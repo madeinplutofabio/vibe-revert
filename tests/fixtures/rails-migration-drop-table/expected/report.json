@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "1.1",
   "kind": "ad_hoc",
   "report_id": "rpt_01KDVDNA0095SW7YMNXPZ1R2H7",
   "since_kind": "checkpoint_name",
@@ -107,5 +107,27 @@
     ],
     "rollback_available": false,
     "summary": "4 findings: database (3), test-gap (1)"
-  }
+  },
+  "rule_provenance": [
+    {
+      "rule_id": "migration.danger-term.rails.drop-table",
+      "detector_id": "migration",
+      "rule_version": 1
+    },
+    {
+      "rule_id": "migration.missing-down",
+      "detector_id": "migration",
+      "rule_version": 1
+    },
+    {
+      "rule_id": "path-classifier.rails.migrations",
+      "detector_id": "path-classifier",
+      "rule_version": 1
+    },
+    {
+      "rule_id": "test-gap.rails.migrations",
+      "detector_id": "test-gap",
+      "rule_version": 1
+    }
+  ]
 }

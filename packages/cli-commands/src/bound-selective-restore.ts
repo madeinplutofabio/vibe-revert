@@ -103,7 +103,7 @@
 import { loadVerifiedSessionContribution, type SessionContributionBinding } from "@viberevert/core";
 import { planSelectiveRestore, type SelectiveRestorePlan } from "@viberevert/git";
 import {
-  ReportFileSchema,
+  ReportFileAnyVersionSchema,
   type RollbackSelectionSource,
   type RollbackSelectors,
   type SessionContributionFile,
@@ -317,7 +317,15 @@ export async function prepareBoundSelectiveRestore(
       return staleReport("report-backed selectors require a report; none was supplied");
     }
     // Throws on a malformed artifact: that is not a selector refusal.
-    const reportFile = ReportFileSchema.parse(opts.report);
+    //
+    // ANY-VERSION on purpose (M 0.9.0 step 13). This report came off disk and
+    // may have been written by 0.8.x. Staying strict on the current wrapper
+    // version would make `--risk` and `--finding` refuse for every user holding
+    // an existing report, with a message about staleness that described the
+    // reader rather than the report. Provenance is irrelevant to selection: the
+    // binding this path needs is `source_contribution_sha256`, which 0.8.0-beta.2
+    // already wrote.
+    const reportFile = ReportFileAnyVersionSchema.parse(opts.report);
 
     const digest = reportFile.source_contribution_sha256;
     if (digest === undefined) {

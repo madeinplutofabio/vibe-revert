@@ -175,6 +175,10 @@ function makeReportFileJson(opts: {
       changed_files: [],
       rollback_available: opts.kind === "session_bound",
     },
+    // M 0.9.0 step 13. Empty because this builder's report carries no
+    // findings, which is the correct value: an empty array means "no
+    // findings", never "provenance unknown".
+    rule_provenance: [],
   });
   return JSON.stringify(file);
 }

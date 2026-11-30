@@ -53,6 +53,7 @@ import type {
   LineChunk,
   RunChecksResult,
 } from "@viberevert/checks";
+import { BUILTIN_CHECKS, detectorIdForRule, ruleVersion } from "@viberevert/checks";
 import {
   CheckpointNotFoundError,
   loadCheckpoint,
@@ -69,6 +70,7 @@ import {
   type ReportFileKind,
   ReportFileSchema,
   type RiskLevel,
+  type RuleProvenance,
   SCHEMA_VERSION,
   type SessionContributionFile,
   type SessionReport,
@@ -251,6 +253,29 @@ export function contributionToRawDiff(contribution: SessionContributionFile): Ra
 // =============================================================================
 // Risk-level + summary aggregates
 // =============================================================================
+
+/**
+ * Build the wrapper's rule provenance from the findings it will carry.
+ *
+ * Derived rather than declared, so the two can never disagree. One entry per
+ * UNIQUE rule id, sorted, which is exactly what the schema's coverage refine
+ * requires: several findings citing one rule share a single entry, because the
+ * provenance describes the rule rather than the occurrence.
+ *
+ * The detector is resolved against the live registry, so a rule id whose
+ * detector is not registered throws rather than being attributed to a guess.
+ * That cannot happen with the registry invariant in place, and throwing is the
+ * right answer if it ever does.
+ */
+function deriveRuleProvenance(results: readonly CheckResult[]): RuleProvenance {
+  const detectorIds = BUILTIN_CHECKS.map((c) => c.id);
+  const ruleIds = [...new Set(results.map((r) => r.id))].sort();
+  return ruleIds.map((ruleId) => ({
+    rule_id: ruleId,
+    detector_id: detectorIdForRule(ruleId, detectorIds),
+    rule_version: ruleVersion(ruleId),
+  }));
+}
 
 /**
  * `SessionReport.risk_level` per D52: `max(...results.level, "low")`
@@ -576,7 +601,15 @@ export function buildReportFile(params: BuildReportFileParams): ReportFile {
     ...(sinceMeta.stagedOnly === true ? { staged_only: true as const } : {}),
     written_at: writtenAt,
     report,
+    // M 0.9.0 step 13. Derived from the findings actually present, so the
+    // declared provenance cannot omit a rule the report itself cites. The
+    // schema enforces that correspondence too; deriving it here means the
+    // producer never has to be trusted to keep two lists in step.
+    rule_provenance: deriveRuleProvenance(report.results),
   };
 
+  // STRICT on purpose. This validates a report we just built, so accepting a
+  // legacy version here would let a writer silently emit one. Disk reads use
+  // ReportFileAnyVersionSchema instead.
   return ReportFileSchema.parse(file);
 }

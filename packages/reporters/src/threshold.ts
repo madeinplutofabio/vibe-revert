@@ -144,5 +144,23 @@ export function applyThreshold(file: ReportFile, threshold?: RiskLevel): ReportF
           summary: newSummary,
         };
 
-  return { ...file, report: newReport };
+  // Provenance follows the findings (M 0.9.0 step 13).
+  //
+  // The wrapper schema requires exactly one provenance entry per unique rule id
+  // cited by `report.results`, with no extras. Carrying the unfiltered
+  // provenance through would therefore produce a document that FAILS its own
+  // schema: `--json --threshold critical` would emit an invalid ReportFile.
+  //
+  // That contract is not incidental. `--json` output is parsed as a ReportFile
+  // by consumers and asserted to be one by the report command's tests, so
+  // keeping it valid is the point of filtering here rather than relaxing the
+  // schema to tolerate extra entries.
+  //
+  // The visible effect is narrow and correct: a threshold-filtered view carries
+  // provenance for exactly the rules it still shows. Nothing is persisted; the
+  // threshold is output-only and the file on disk is untouched.
+  const survivingRuleIds = new Set(filteredResults.map((r) => r.id));
+  const filteredProvenance = file.rule_provenance.filter((p) => survivingRuleIds.has(p.rule_id));
+
+  return { ...file, report: newReport, rule_provenance: filteredProvenance };
 }

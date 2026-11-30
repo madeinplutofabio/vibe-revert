@@ -1,0 +1,66 @@
+{
+  "schema_version": "1.0",
+  "kind": "session_bound",
+  "report_id": "sess_01M8PR5BBRKKMX0EX0F5W29VDZ",
+  "since_kind": "session_id",
+  "since_ref": "sess_01M8PR5BBRKKMX0EX0F5W29VDZ",
+  "since_resolved_sha": "3dcd51cd992da686e81859f928070ec40f981ad8",
+  "source_contribution_sha256": "c84839b95892fc9672f4043d7ae1c67dcc03175b17901529256f6d1ff245737d",
+  "written_at": "2026-11-30T17:31:10Z",
+  "report": {
+    "schema_version": "1.0",
+    "session_id": "sess_01M8PR5BBRKKMX0EX0F5W29VDZ",
+    "started_at": "2026-11-30T17:31:08Z",
+    "ended_at": "2026-11-30T17:31:10Z",
+    "detected_frameworks": [],
+    "task": "0.8 report fixture",
+    "checkpoint_id": "cp_01M8PR5BBS56K9GHAMZAE9FNTB",
+    "risk_level": "high",
+    "changed_files": [
+      {
+        "path": ".github/workflows/deploy.yml",
+        "status": "modified",
+        "risk_tags": ["ci"],
+        "risk_level": "high"
+      }
+    ],
+    "results": [
+      {
+        "id": "path-classifier.generic.gh-actions",
+        "finding_id": "fnd_b23307347b0c0d3b81e18ba40a91ed9b3ccca21e5e2f2759de0bf583806a6bb9",
+        "title": "Deployment path changed",
+        "level": "high",
+        "confidence": "high",
+        "category": "deployment",
+        "message": "File '.github/workflows/deploy.yml' matches path-classifier rule 'generic.gh-actions' for category 'deployment'.",
+        "evidence": [
+          {
+            "detail": "generic.gh-actions",
+            "file": ".github/workflows/deploy.yml"
+          }
+        ],
+        "affected_paths": [".github/workflows/deploy.yml"],
+        "recommendation": "Deployment configuration changes affect how and where the app runs. Verify the change in a non-production environment first, and confirm CI gates still pass before merging."
+      },
+      {
+        "id": "scope-expansion.deployment",
+        "finding_id": "fnd_77b382ac194986a85a01ec3566b1d24bd3793a35414364e604336d5a5cca6791",
+        "title": "Suspicious scope expansion: deployment",
+        "level": "high",
+        "confidence": "medium",
+        "category": "scope-expansion",
+        "message": "1 file in the deployment area had low overlap with the task",
+        "evidence": [
+          {
+            "detail": "overlap: 0.00",
+            "file": ".github/workflows/deploy.yml"
+          }
+        ],
+        "affected_paths": [".github/workflows/deploy.yml"],
+        "recommendation": "Review the listed files against the original task. If they are intentional, document the scope expansion in the change description. If they were unintentional (e.g., the agent over-edited), revert or split into a separate change."
+      }
+    ],
+    "rollback_available": true,
+    "summary": "2 findings: deployment (1), scope-expansion (1)"
+  }
+}

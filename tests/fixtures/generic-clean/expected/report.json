@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "1.1",
   "kind": "ad_hoc",
   "report_id": "rpt_01KDVDNA0095SW7YMNXPZ1R2H7",
   "since_kind": "checkpoint_name",
@@ -16,5 +16,6 @@
     "changed_files": [],
     "results": [],
     "rollback_available": false
-  }
+  },
+  "rule_provenance": []
 }

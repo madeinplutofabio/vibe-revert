@@ -18,6 +18,7 @@
 import { z } from "zod";
 import {
   CHECKPOINT_ID_REGEX,
+  isSortedUniqueStringArray,
   nonBlankString,
   REPORT_ID_REGEX,
   ROLLBACK_ID_REGEX,
@@ -703,9 +704,15 @@ export type ActiveSessionLock = z.infer<typeof ActiveSessionLockSchema>;
  * M B precedent of versioning each persisted-artifact family independently
  * so a bump in one wrapper does not force a bump in the others.
  */
-export const REPORT_FILE_SCHEMA_VERSION = "1.0" as const;
+export const REPORT_FILE_SCHEMA_VERSION = "1.1" as const;
 
 export type ReportFileSchemaVersion = typeof REPORT_FILE_SCHEMA_VERSION;
+
+/**
+ * The superseded 1.0 wrapper version, retained ONLY so the any-version reader
+ * can recognize a report already on disk. Nothing writes it.
+ */
+const REPORT_FILE_SCHEMA_VERSION_1_0 = "1.0" as const;
 
 // The locked `since_kind ↔ kind` consistency rule per D56:
 //   - session_bound  ↔ since_kind ∈ { session_id, active_session }
@@ -718,6 +725,46 @@ const AD_HOC_SINCE_KINDS: ReadonlySet<SinceKind> = new Set([
   "checkpoint_name",
   "git_ref",
 ]);
+
+/**
+ * One rule's provenance: which detector owns it, and which version of it ran.
+ *
+ * M 0.9.0 step 13. Lives on the WRAPPER rather than on each finding, and the
+ * reason is structural: `SessionReportSchema` shares its version constant with
+ * `ManifestSchema`, so adding fields to findings would declare every existing
+ * checkpoint manifest stale for a change about detectors.
+ *
+ * `rule_version` is deliberately NOT part of `rule_id`. `deriveFindingId` hashes
+ * the rule id, so folding a version in would change every finding id on every
+ * increment, breaking `--finding` values recorded in existing receipts.
+ */
+export const RuleProvenanceEntrySchema = z.strictObject({
+  rule_id: nonBlankString,
+  detector_id: nonBlankString,
+  rule_version: z.int().positive(),
+});
+export type RuleProvenanceEntry = z.infer<typeof RuleProvenanceEntrySchema>;
+
+/**
+ * Exactly one entry per unique rule id in `report.results`, sorted by rule id.
+ *
+ * An array rather than a record, because a record's key order is unstable and
+ * this is a persisted artifact; sorted-and-unique is the convention every other
+ * set in these schemas follows.
+ *
+ * REQUIRED on a 1.1 report, and never nullable here. `null` exists only in the
+ * NORMALIZED READ MODEL produced from a legacy 1.0 report, so a 1.1 writer has
+ * no way to emit legacy provenance. An empty array is therefore unambiguous: it
+ * means the report has no findings, never that provenance is unknown.
+ */
+export const RuleProvenanceSchema = z.array(RuleProvenanceEntrySchema).refine(
+  (entries) => {
+    const ids = entries.map((e) => e.rule_id);
+    return isSortedUniqueStringArray(ids);
+  },
+  { message: "rule_provenance must be sorted by rule_id and contain no duplicates" },
+);
+export type RuleProvenance = z.infer<typeof RuleProvenanceSchema>;
 
 export const ReportFileSchema = z
   .strictObject({
@@ -738,7 +785,24 @@ export const ReportFileSchema = z
     staged_only: z.literal(true).optional(),
     written_at: z.iso.datetime({ offset: true, precision: 0 }),
     report: SessionReportSchema,
+    // M 0.9.0 step 13. Required, and exact-coverage against the rule ids in
+    // `report.results` is enforced by the refine below rather than by the
+    // producer alone: a report whose provenance omits a rule its own findings
+    // cite is the defect this field exists to prevent.
+    rule_provenance: RuleProvenanceSchema,
   })
+  .refine(
+    (f) => {
+      const cited = [...new Set(f.report.results.map((r) => r.id))].sort();
+      const declared = f.rule_provenance.map((p) => p.rule_id);
+      return cited.length === declared.length && cited.every((id, i) => id === declared[i]);
+    },
+    {
+      message:
+        "rule_provenance must contain exactly one entry per unique rule id in report.results",
+      path: ["rule_provenance"],
+    },
+  )
   // (1) session_bound report_id must be a real sess_<26-char Crockford ULID>.
   .refine((f) => f.kind !== "session_bound" || SESSION_ID_REGEX.test(f.report_id), {
     message: "session_bound report_id must be a sess_<26-char Crockford ULID>",
@@ -789,6 +853,73 @@ export const ReportFileSchema = z
     path: ["source_contribution_sha256"],
   });
 export type ReportFile = z.infer<typeof ReportFileSchema>;
+
+// =============================================================================
+// Any-version report reader (M 0.9.0 step 13)
+// =============================================================================
+
+/**
+ * A report as a READER sees it, which may predate provenance.
+ *
+ * The only shape in which `rule_provenance` can be `null`, and it is reachable
+ * exclusively through `ReportFileAnyVersionSchema`. The writer schema requires
+ * an array, so no 1.1 producer can emit legacy provenance, and a consumer that
+ * sees `null` knows it is holding a pre-0.9.0 artifact rather than a report
+ * whose rules were somehow unknown.
+ */
+export type NormalizedReportFile = Omit<ReportFile, "rule_provenance"> & {
+  readonly rule_provenance: RuleProvenance | null;
+};
+
+/** The 1.0 wrapper: identical but for the version literal and no provenance. */
+const ReportFileSchema1_0 = z
+  .strictObject({
+    schema_version: z.literal(REPORT_FILE_SCHEMA_VERSION_1_0),
+    kind: ReportFileKindSchema,
+    report_id: nonBlankString,
+    since_kind: SinceKindSchema,
+    since_ref: nonBlankString,
+    since_resolved_sha: nonBlankString,
+    source_contribution_sha256: z.hash("sha256").optional(),
+    staged_only: z.literal(true).optional(),
+    written_at: z.iso.datetime({ offset: true, precision: 0 }),
+    report: SessionReportSchema,
+  })
+  .refine((f) => f.kind !== "session_bound" || SESSION_ID_REGEX.test(f.report_id), {
+    message: "session_bound report_id must be a sess_<26-char Crockford ULID>",
+    path: ["report_id"],
+  });
+
+/**
+ * Reader for a report of ANY supported wrapper version, normalized to the
+ * current one.
+ *
+ * Use this wherever the artifact may predate the running VibeRevert, which in
+ * practice means anything loaded from disk. A PRODUCER, and any read-back of our
+ * own fresh write, must use `ReportFileSchema` and stay strict on 1.1: accepting
+ * 1.0 there would let a writer silently emit a report with no provenance.
+ *
+ * 1.1 is tried first, so the common case does not pay for the legacy branch and
+ * a valid 1.1 report can never be reported as a malformed 1.0 one.
+ *
+ * The 1.0 branch deliberately does NOT restate the 1.1 cross-field refinements
+ * beyond the one that guards `report_id`. A 1.0 report on disk already satisfied
+ * them when it was written, and a second copy of those rules could drift from
+ * the first.
+ */
+export const ReportFileAnyVersionSchema = z.union([
+  ReportFileSchema,
+  ReportFileSchema1_0.transform(
+    (f): NormalizedReportFile => ({
+      ...f,
+      schema_version: REPORT_FILE_SCHEMA_VERSION,
+      // Not `[]`. An empty array means "this report has no findings", and
+      // conflating the two would make a legacy report indistinguishable from a
+      // clean one.
+      rule_provenance: null,
+    }),
+  ),
+]);
 
 // =============================================================================
 // ReceiptFile (strict; M D on-disk wrapper for a rollback receipt artifact)

@@ -88,6 +88,32 @@ started and did not finalize.
 selected path did, and what the two integrity passes and the project's own
 verification commands found.
 
+**Which rule produced each finding, and which version of it ran**, is recorded on
+the report wrapper as `rule_provenance`: one entry per unique rule id cited by
+`report.results`, sorted, each carrying `rule_id`, `detector_id` and
+`rule_version`.
+
+It lives on the WRAPPER rather than on each finding for a structural reason: the
+report body shares its version constant with the checkpoint manifest, so adding
+fields to findings would declare every existing manifest stale for a change about
+detectors.
+
+`rule_version` is deliberately not part of `rule_id`. Finding ids are derived by
+hashing the rule id, so folding a version in would change every finding id on
+every increment and break `--finding` values already recorded in receipts.
+
+Three states, all distinct:
+
+| Value | Meaning |
+|---|---|
+| a non-empty array | provenance recorded |
+| `[]` | the report has no findings |
+| `null` | the report predates provenance. **Readers only**: a current writer cannot produce it |
+
+The wrapper moved to schema version `1.1` for this field. A current reader
+accepts a `1.0` report and normalizes it with `rule_provenance: null`; a `1.0`
+reader rejects a `1.1` report rather than misreading it.
+
 **Why the selection was made** is recorded on both artifacts, as
 `selection.source` on the attempt marker and `selection_source` on the receipt.
 It is a discriminated value, not a bare selector object:
@@ -149,7 +175,7 @@ not force a bump in the others. They happen to share the value `1.0` today.
 |---|---|---:|
 | Session state and active-session lock | `SESSION_STATE_SCHEMA_VERSION` | `1.0` |
 | Checkpoint manifest and report body | `SCHEMA_VERSION` | `1.0` |
-| Report-file wrapper | `REPORT_FILE_SCHEMA_VERSION` | `1.0` |
+| Report-file wrapper | `REPORT_FILE_SCHEMA_VERSION` | `1.1` |
 | Rollback receipt | `RECEIPT_FILE_SCHEMA_VERSION` | `1.0` |
 | Session contribution | `CONTRIBUTION_FILE_SCHEMA_VERSION` | `1.0` |
 | Rollback attempt marker | `ROLLBACK_ATTEMPT_SCHEMA_VERSION` | `1.1` |

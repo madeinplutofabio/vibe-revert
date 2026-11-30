@@ -188,6 +188,49 @@ because the mutation could not legally begin.
 
 ---
 
+## 0.9.0: reports record which rule produced each finding
+
+The report wrapper moved from schema version `1.0` to `1.1` and gained one
+field:
+
+```json
+"rule_provenance": [
+  { "rule_id": "path-classifier.generic.gh-actions",
+    "detector_id": "path-classifier",
+    "rule_version": 1 }
+]
+```
+
+One entry per unique rule id cited by `report.results`, sorted, with no missing
+or extra entries.
+
+**Nothing to do.** 0.9.0 reads a `1.0` report and normalizes it on the way in,
+with `rule_provenance: null` meaning "this report predates provenance". That is
+deliberately distinct from `[]`, which means "this report has no findings". Both
+read paths accept legacy reports: `--risk` and `--finding` keep working against
+a report you already have, and default report resolution keeps finding it.
+
+**Finding ids are unchanged.** They are derived by hashing the rule id, and the
+version is a separate field precisely so an increment cannot move them. Any
+`--finding` value you have recorded still resolves.
+
+**Why the version moved.** These schemas reject unknown fields rather than
+ignoring them, so a 0.8.x reader handed a 0.9.0 report refuses it instead of
+misreading it. The bump makes that refusal explicit rather than accidental.
+
+**Downgrading.** A 0.8.x VibeRevert cannot read a `1.1` report. Re-run
+`viberevert check` under the older version to regenerate one, or keep the older
+version's reports. Sessions, contributions, manifests and receipts are
+unaffected: the checkpoint manifest shares a version constant with the report
+BODY, and neither moved.
+
+**One visible output change.** `--json --threshold <level>` filters findings,
+and now filters their provenance to match. Without that the rendered document
+would cite rules it no longer shows and fail its own schema. The file on disk is
+untouched; the threshold remains output-only.
+
+---
+
 ## Format-version reference
 
 Each persisted artifact carries its own independent schema version, so one

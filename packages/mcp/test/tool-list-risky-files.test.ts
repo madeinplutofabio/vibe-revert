@@ -82,7 +82,7 @@ function makeReport(
   opts: { changedFiles?: ChangedFile[]; results?: CheckResult[] } = {},
 ): ReportFile {
   return {
-    schema_version: "1.0",
+    schema_version: "1.1",
     kind: "ad_hoc",
     report_id: "rpt_01ABCDEFGHJKMNPQRSTVWXYZ12",
     since_kind: "git_ref",
@@ -99,6 +99,16 @@ function makeReport(
       results: opts.results ?? [],
       rollback_available: false,
     },
+    // M 0.9.0 step 13. Derived from the findings this fixture carries, since
+    // the wrapper schema requires exactly one entry per unique cited rule id.
+    // The detector is approximated from the rule-id prefix: these are TOOL
+    // tests, and no assertion depends on the attribution being exact.
+    // M 0.9.0 step 13. Derived from the supplied results.
+    rule_provenance: [...new Set((opts.results ?? []).map((r) => r.id))].sort().map((rule_id) => ({
+      rule_id,
+      detector_id: rule_id.split(".")[0] ?? rule_id,
+      rule_version: 1,
+    })),
   };
 }
 

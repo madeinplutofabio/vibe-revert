@@ -75,7 +75,10 @@ function makeReportFile(opts: {
 }): ReportFile {
   const writtenAt = opts.writtenAt ?? "2026-01-01T00:00:00Z";
   return {
-    schema_version: "1.0",
+    // The WRAPPER version. The inner report body below stays on SCHEMA_VERSION
+    // "1.0", which M 0.9.0 step 13 did not touch: only the wrapper bumped.
+    schema_version: "1.1",
+    rule_provenance: [],
     kind: opts.kind,
     report_id: opts.reportId,
     since_kind: opts.sinceKind,
@@ -393,5 +396,78 @@ describe("resolveReportPaths — default resolution: latest scan", () => {
 
     const result = await resolveReportPaths({ repoRoot });
     expect(result).toBe(validAbs);
+  });
+});
+
+// =============================================================================
+// M 0.9.0 step 13: the wrapper-version bump must not make a 0.8 report INVISIBLE
+// =============================================================================
+//
+// `tryLoadReportFile` collapses every failure to `null`, so its caller cannot
+// tell "no report" from "a report I refused to read". Had the bump been left
+// with a strict parse, every 0.8.x report on disk would have become absent to
+// default resolution: not an error, not a stale-version message, just gone.
+//
+// These three cases pin the distinction the scan must keep. Only the first and
+// third may yield nothing; the middle one MUST resolve.
+
+describe("resolveReportPaths — legacy 1.0 wrapper compatibility", () => {
+  /** A 1.0 report exactly as 0.8.x wrote it: no `rule_provenance` at all. */
+  async function writeLegacySessionReport(sessionId: string): Promise<string> {
+    const dir = join(repoRoot, ".viberevert", "sessions", sessionId);
+    await mkdir(dir, { recursive: true });
+    const current = makeReportFile({
+      reportId: sessionId,
+      kind: "session_bound",
+      sinceKind: "session_id",
+    }) as Record<string, unknown>;
+    const { rule_provenance: _dropped, ...rest } = current;
+    const legacy = { ...rest, schema_version: "1.0" };
+    const abs = join(dir, "report.json");
+    await writeFile(abs, `${JSON.stringify(legacy, null, 2)}\n`, "utf8");
+    return abs;
+  }
+
+  it("MISSING: no report anywhere → ReportNotFoundError", async () => {
+    let caught: unknown;
+    try {
+      await resolveReportPaths({ repoRoot });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(ReportNotFoundError);
+  });
+
+  it("LEGACY: a valid 1.0 report resolves, and is NOT treated as missing", async () => {
+    // The regression this whole case exists for.
+    const abs = await writeLegacySessionReport(VALID_SESSION_ID_A);
+    expect(await resolveReportPaths({ repoRoot })).toBe(abs);
+  });
+
+  it("MALFORMED: an invalid report is still skipped, so tolerance is not leniency", async () => {
+    const corruptDir = join(repoRoot, ".viberevert", "reports", VALID_REPORT_ID_A);
+    await mkdir(corruptDir, { recursive: true });
+    await writeFile(join(corruptDir, "report.json"), "{not valid json", "utf8");
+    let caught: unknown;
+    try {
+      await resolveReportPaths({ repoRoot });
+    } catch (err) {
+      caught = err;
+    }
+    // Skipped, so with nothing else on disk the scan finds nothing. This is the
+    // SAME outcome as "missing", which is exactly why the legacy case above has
+    // to be asserted separately: these two indistinguishable outcomes are what
+    // a silent version regression would have hidden behind.
+    expect(caught).toBeInstanceOf(ReportNotFoundError);
+  });
+
+  it("a legacy report still WINS over a malformed one", async () => {
+    // Discriminating: proves the legacy report is genuinely readable rather
+    // than merely failing in the same direction as the malformed one.
+    const corruptDir = join(repoRoot, ".viberevert", "reports", VALID_REPORT_ID_A);
+    await mkdir(corruptDir, { recursive: true });
+    await writeFile(join(corruptDir, "report.json"), "{not valid json", "utf8");
+    const legacyAbs = await writeLegacySessionReport(VALID_SESSION_ID_A);
+    expect(await resolveReportPaths({ repoRoot })).toBe(legacyAbs);
   });
 });

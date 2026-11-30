@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "1.1",
   "kind": "ad_hoc",
   "report_id": "rpt_01KDVDNA0095SW7YMNXPZ1R2H7",
   "since_kind": "checkpoint_name",
@@ -159,5 +159,37 @@
     ],
     "rollback_available": false,
     "summary": "6 findings: dependencies (4), payments (1), test-gap (1)"
-  }
+  },
+  "rule_provenance": [
+    {
+      "rule_id": "dependencies.install-script",
+      "detector_id": "dependencies",
+      "rule_version": 1
+    },
+    {
+      "rule_id": "dependencies.new-dependencies",
+      "detector_id": "dependencies",
+      "rule_version": 1
+    },
+    {
+      "rule_id": "path-classifier.generic.lockfiles",
+      "detector_id": "path-classifier",
+      "rule_version": 1
+    },
+    {
+      "rule_id": "path-classifier.generic.manifests",
+      "detector_id": "path-classifier",
+      "rule_version": 1
+    },
+    {
+      "rule_id": "path-classifier.next.payment-api-files",
+      "detector_id": "path-classifier",
+      "rule_version": 1
+    },
+    {
+      "rule_id": "test-gap.next.payment-api-files",
+      "detector_id": "test-gap",
+      "rule_version": 1
+    }
+  ]
 }

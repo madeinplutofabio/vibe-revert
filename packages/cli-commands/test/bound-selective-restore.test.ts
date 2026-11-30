@@ -187,6 +187,10 @@ const reportFile = (digest?: string): ReportFile => ({
   ...(digest !== undefined ? { source_contribution_sha256: digest } : {}),
   written_at: "2026-05-04T11:05:00Z",
   report: innerReport(),
+  // Exactly one entry, because the inner report cites exactly one rule. The
+  // wrapper schema enforces that correspondence, so a fixture with an empty
+  // array here would be invalid rather than merely incomplete.
+  rule_provenance: [{ rule_id: RULE_ID, detector_id: "secrets.regex", rule_version: 1 }],
 });
 
 // =============================================================================

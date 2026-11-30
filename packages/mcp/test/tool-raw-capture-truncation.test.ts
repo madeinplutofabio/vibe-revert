@@ -97,7 +97,10 @@ describe("explain_diff D99.W: stdoutTruncated -> MCP_COMMAND_OUTPUT_TOO_LARGE", 
   it("markdown call truncated -> MCP_COMMAND_OUTPUT_TOO_LARGE after JSON succeeded", async () => {
     // First call: JSON success.
     const validReport = {
-      schema_version: "1.0" as const,
+      // The WRAPPER version. M 0.9.0 step 13 bumped it to 1.1 and added the
+      // required rule_provenance array; the inner body below is unchanged.
+      schema_version: "1.1" as const,
+      rule_provenance: [],
       kind: "ad_hoc" as const,
       report_id: "rpt_01ABCDEFGHJKMNPQRSTVWXYZ12",
       since_kind: "git_ref" as const,
@@ -180,7 +183,9 @@ describe("list_risky_files D99.W: stdoutTruncated -> MCP_COMMAND_OUTPUT_TOO_LARG
 
 describe("stderr-only truncation does NOT fail any tool", () => {
   const validReport = {
-    schema_version: "1.0" as const,
+    // Wrapper at 1.1 with its required provenance array; inner body unchanged.
+    schema_version: "1.1" as const,
+    rule_provenance: [],
     kind: "ad_hoc" as const,
     report_id: "rpt_01ABCDEFGHJKMNPQRSTVWXYZ12",
     since_kind: "git_ref" as const,

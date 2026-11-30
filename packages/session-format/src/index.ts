@@ -48,6 +48,7 @@ export type {
   DirtyTreeCheckOutcome,
   Evidence,
   Manifest,
+  NormalizedReportFile,
   ReceiptFile,
   ReceiptFileSchemaVersion,
   ReportFile,
@@ -87,6 +88,7 @@ export {
   RECEIPT_FILE_SCHEMA_VERSION,
   REPORT_FILE_SCHEMA_VERSION,
   ReceiptFileSchema,
+  ReportFileAnyVersionSchema,
   ReportFileKindSchema,
   ReportFileSchema,
   RiskLevelSchema,
@@ -281,3 +283,7 @@ export {
   RuleLayerSchema,
   RuleOriginSchema,
 } from "./policy-decision.js";
+
+// M 0.9.0 step 13: rule provenance on the report wrapper.
+export type { RuleProvenance, RuleProvenanceEntry } from "./schemas.js";
+export { RuleProvenanceEntrySchema, RuleProvenanceSchema } from "./schemas.js";

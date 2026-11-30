@@ -98,7 +98,7 @@ function makeReportFile(
     ...(opts.task !== undefined ? { task: opts.task } : {}),
   };
   return {
-    schema_version: "1.0",
+    schema_version: "1.1",
     kind: "session_bound",
     report_id: SESSION_ID,
     since_kind: "session_id",
@@ -106,6 +106,12 @@ function makeReportFile(
     since_resolved_sha: "0000000000000000000000000000000000000000",
     written_at: "2026-01-01T00:00:00Z",
     report,
+    // Derived, same reason as the ad_hoc builder below.
+    rule_provenance: [...new Set(report.results.map((r) => r.id))].sort().map((rule_id) => ({
+      rule_id,
+      detector_id: rule_id.split(".")[0] ?? rule_id,
+      rule_version: 1,
+    })),
   };
 }
 
@@ -127,7 +133,7 @@ function makeAdHocReportFile(
     rollback_available: false,
   };
   const base = {
-    schema_version: "1.0" as const,
+    schema_version: "1.1" as const,
     kind: "ad_hoc" as const,
     report_id: REPORT_ID,
     since_kind: "git_ref" as const,
@@ -135,6 +141,15 @@ function makeAdHocReportFile(
     since_resolved_sha: "0000000000000000000000000000000000000000",
     written_at: "2026-01-01T00:00:00Z",
     report,
+    // Derived: the wrapper schema requires exactly one entry per unique cited
+    // rule id, and these builders take a varying `results` list. The detector
+    // is approximated from the rule-id prefix; no assertion here depends on the
+    // attribution being exact.
+    rule_provenance: [...new Set(report.results.map((r) => r.id))].sort().map((rule_id) => ({
+      rule_id,
+      detector_id: rule_id.split(".")[0] ?? rule_id,
+      rule_version: 1,
+    })),
   };
   return opts.stagedOnly === true ? { ...base, staged_only: true } : base;
 }

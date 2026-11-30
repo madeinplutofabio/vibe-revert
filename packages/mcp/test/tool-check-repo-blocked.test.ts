@@ -28,7 +28,7 @@ const ABS_REPO_ROOT = "/abs/repo";
 
 function makeBlockerReport(): ReportFile {
   return {
-    schema_version: "1.0",
+    schema_version: "1.1",
     kind: "ad_hoc",
     report_id: "rpt_01ABCDEFGHJKMNPQRSTVWXYZ12",
     since_kind: "git_ref",
@@ -56,6 +56,14 @@ function makeBlockerReport(): ReportFile {
       ],
       rollback_available: false,
     },
+    // M 0.9.0 step 13. Derived from the findings this fixture carries, since
+    // the wrapper schema requires exactly one entry per unique cited rule id.
+    // The detector is approximated from the rule-id prefix: these are TOOL
+    // tests, and no assertion depends on the attribution being exact.
+    // M 0.9.0 step 13. This fixture cites exactly one rule.
+    rule_provenance: [
+      { rule_id: "secrets.regex.aws-key", detector_id: "secrets.regex", rule_version: 1 },
+    ],
   };
 }
 

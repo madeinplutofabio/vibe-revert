@@ -55,7 +55,7 @@ function makeReport(
     overrides.reportId ??
     (kind === "ad_hoc" ? "rpt_01ABCDEFGHJKMNPQRSTVWXYZ12" : "sess_01ABCDEFGHJKMNPQRSTVWXYZ34");
   return {
-    schema_version: "1.0",
+    schema_version: "1.1",
     kind,
     report_id: reportId,
     since_kind: kind === "session_bound" ? "session_id" : "git_ref",
@@ -85,6 +85,17 @@ function makeReport(
       })),
       rollback_available: false,
     },
+    // M 0.9.0 step 13. Derived from the findings this fixture carries, since
+    // the wrapper schema requires exactly one entry per unique cited rule id.
+    // The detector is approximated from the rule-id prefix: these are TOOL
+    // tests, and no assertion depends on the attribution being exact.
+    // M 0.9.0 step 13. Mirrors the generated `rule.${i}` ids above, since the
+    // wrapper schema requires exactly one entry per unique cited rule id.
+    rule_provenance: Array.from({ length: overrides.resultsCount ?? 0 }, (_, i) => ({
+      rule_id: `rule.${i}`,
+      detector_id: "rule",
+      rule_version: 1,
+    })).sort((a, b) => a.rule_id.localeCompare(b.rule_id)),
   };
 }
 

@@ -203,6 +203,13 @@ function makeReportFileJson(opts: {
       changed_files: [],
       rollback_available: opts.kind === "session_bound",
     },
+    // M 0.9.0 step 13. Derived from `results`, which these builders vary by a
+    // flag, so a hardcoded array would be invalid for one branch.
+    rule_provenance: [...new Set(results.map((r) => r.id))].sort().map((rule_id) => ({
+      rule_id,
+      detector_id: rule_id.split(".")[0] ?? rule_id,
+      rule_version: 1,
+    })),
   });
   return JSON.stringify(file);
 }

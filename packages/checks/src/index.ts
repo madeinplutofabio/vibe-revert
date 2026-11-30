@@ -43,7 +43,13 @@ export type { PathRule } from "./classifiers/path-rules.js";
 export { runChecks } from "./engine.js";
 
 export { BUILTIN_CHECKS, CHECKS_TOGGLE_MAP, deriveEnabledCategories } from "./registry.js";
-
+// M 0.9.0 step 13: rule versions and detector attribution.
+export {
+  ALL_RULE_IDS,
+  detectorIdForRule,
+  RULE_VERSION_OVERRIDE_IDS,
+  ruleVersion,
+} from "./rule-versions.js";
 export {
   CLUSTER_CAP_LOW,
   CLUSTER_CAP_PER_CATEGORY,
