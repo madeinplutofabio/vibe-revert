@@ -103,7 +103,7 @@ describe("the eight representative policies", () => {
 
   it("covers every input predicate key that has a spelling", () => {
     // The other direction of representativeness: an example set that never
-    // exercised `adds_dependency` or `scope_classification` would leave those
+    // exercised `scope_classification` or `protected_groups` would leave those
     // input spellings unproven against a real file.
     const seen = new Set<string>();
     for (const name of FIXTURES) {
@@ -116,7 +116,6 @@ describe("the eight representative policies", () => {
       }
     }
     expect([...seen].sort()).toEqual([
-      "adds_dependency",
       "change_types",
       "match_all",
       "paths",

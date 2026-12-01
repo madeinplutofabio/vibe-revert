@@ -81,13 +81,6 @@ const nonEmptyWrittenPatternList = writtenPatternList.refine((values) => values.
   message: "must not be empty: omit the key instead of declaring an empty list",
 });
 
-const writtenStringList = z
-  .array(z.string().refine((s) => s.trim().length > 0, { message: "must not be blank" }))
-  .refine((values) => values.length > 0, {
-    message: "must not be empty: omit the key instead of declaring an empty list",
-  })
-  .refine((values) => !hasDuplicates(values), { message: "must not repeat an entry" });
-
 /**
  * The three path rules as written.
  *
@@ -131,22 +124,9 @@ export const ScopeLimitsInputSchema = z
     { message: "declares no limit: omit the key instead of declaring an empty block" },
   );
 
-const DEPENDENCY_CONSTRAINTS_INPUT_SHAPE = {
-  additions: z.enum(["allowed", "denied"]),
-  addition_allowlist: writtenStringList.optional(),
-} as const;
-
-export const DependencyConstraintsInputSchema = z
-  .strictObject(DEPENDENCY_CONSTRAINTS_INPUT_SHAPE)
-  .refine((deps) => deps.additions === "denied" || deps.addition_allowlist === undefined, {
-    message: "addition_allowlist is only meaningful when additions is 'denied'",
-    path: ["addition_allowlist"],
-  });
-
 const SESSION_SCOPE_INPUT_SHAPE = {
   paths: ScopePathRulesInputSchema.optional(),
   limits: ScopeLimitsInputSchema.optional(),
-  dependencies: DependencyConstraintsInputSchema.optional(),
 } as const;
 
 /**
@@ -164,11 +144,10 @@ export const SessionScopeInputSchema = z
       (scope.paths?.allowed?.length ?? 0) > 0 ||
       (scope.paths?.denied?.length ?? 0) > 0 ||
       (scope.paths?.protected?.length ?? 0) > 0 ||
-      scope.limits !== undefined ||
-      scope.dependencies !== undefined,
+      scope.limits !== undefined,
     {
       message:
-        "declares nothing: a scope with no patterns, no limits and no dependency constraints must not exist. Omit session_scope instead",
+        "declares nothing: a scope with no patterns and no limits must not exist. Omit session_scope instead",
     },
   );
 export type SessionScopeInput = z.infer<typeof SessionScopeInputSchema>;
@@ -217,16 +196,6 @@ export function resolveSessionScopeContract(input: SessionScopeInput): SessionSc
               : {}),
             ...(input.limits.deletion_denied !== undefined
               ? { deletion_denied: sortedCopy(input.limits.deletion_denied) }
-              : {}),
-          },
-        }
-      : {}),
-    ...(input.dependencies !== undefined
-      ? {
-          dependencies: {
-            additions: input.dependencies.additions,
-            ...(input.dependencies.addition_allowlist !== undefined
-              ? { addition_allowlist: sortedCopy(input.dependencies.addition_allowlist) }
               : {}),
           },
         }

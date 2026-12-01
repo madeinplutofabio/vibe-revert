@@ -237,9 +237,13 @@ describe("an invalid scope leaves NOTHING on disk", () => {
       "declares nothing",
     ],
     [
-      "an allowlist without a denial",
-      "session_scope:\n  dependencies:\n    additions: allowed\n    addition_allowlist:\n      - zod\n",
-      "only meaningful",
+      // M 0.9.0: the dependency authority axis was removed, so this is now an
+      // unknown key rather than a coupling violation. Kept as a start-path
+      // case because it proves the removed vocabulary is REFUSED at the
+      // boundary a user actually hits, not merely absent from the schema.
+      "a removed dependency block",
+      "session_scope:\n  paths:\n    allowed:\n      - src/**\n  dependencies:\n    additions: denied\n",
+      "dependencies",
     ],
     [
       "an unknown key",

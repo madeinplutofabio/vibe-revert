@@ -82,6 +82,18 @@ viberevert-effective-scope-v1    viberevert-authority-snapshot-v1
 viberevert-expansion-event-v1
 ```
 
+> **Corrected 2026-12-02 (0.9.0, dependency-axis removal).** Every fixed vector
+> in `authority-digest.test.ts` was recomputed when the dependency authority
+> axis was removed, and unlike the step 6 and step 7 recomputations there was NO
+> unchanged control digest: `scopeContractParts` emitted both `dependencies.*`
+> parts UNCONDITIONALLY, as `null` when absent, and `projectPolicyParts` emitted
+> one `adds_dependency` part per rule, so the scope, effective-scope, policy,
+> initial-authority and expansion-event digests all moved. The substitute
+> control is structural and asserted in that file: `scopeContractParts` went
+> from 9 parts to 7, `projectPolicyParts` from 30 to 28 over two rules, and no
+> remaining part names a dependency. `SCOPE_CONTRACT_COVERAGE.covered_keys`
+> dropped to `["limits", "paths"]`.
+
 > **Corrected 2026-12-01 (0.9.0 step 7).** This ADR originally listed six
 > domains, including `viberevert-scope-proposal-v1`. That domain existed only to
 > digest a `ScopeProposal` for `ScopeAcceptance.proposal_digest` to reference.

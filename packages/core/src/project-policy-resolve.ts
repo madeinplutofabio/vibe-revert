@@ -119,7 +119,6 @@ function resolveRule(rule: ProjectPolicyRuleInput): unknown {
         : {}),
       ...(when.change_types !== undefined ? { change_types: sortedCopy(when.change_types) } : {}),
       ...(when.risk_at_or_above !== undefined ? { risk_at_or_above: when.risk_at_or_above } : {}),
-      ...(when.adds_dependency !== undefined ? { adds_dependency: when.adds_dependency } : {}),
       // Each reference is rewritten to the namespaced form, because the group
       // it points at was namespaced too. The resolved schema's
       // reference-integrity refinement is what catches a half-applied rewrite.
@@ -236,14 +235,13 @@ function canonicalPredicateTuple(predicate: PolicyPredicate): readonly Predicate
     predicate.change_types ?? ABSENT,
     predicate.risk_categories ?? ABSENT,
     predicate.risk_at_or_above ?? ABSENT,
-    predicate.adds_dependency ?? ABSENT,
     predicate.protected_groups ?? ABSENT,
     predicate.match_all ?? ABSENT,
   ];
 }
 
 /** The tuple width, exported so the drift test can compare it to the schema. */
-export const CANONICAL_PREDICATE_TUPLE_WIDTH = 8;
+export const CANONICAL_PREDICATE_TUPLE_WIDTH = 7;
 
 function slotsEqual(left: PredicateSlot, right: PredicateSlot): boolean {
   const leftIsArray = Array.isArray(left);
@@ -318,9 +316,6 @@ function renderMatchesOn(predicate: PolicyPredicate): readonly string[] {
   }
   if (predicate.risk_at_or_above !== undefined) {
     parts.push(`risk at or above ${predicate.risk_at_or_above}`);
-  }
-  if (predicate.adds_dependency !== undefined) {
-    parts.push(`adds a dependency: ${String(predicate.adds_dependency)}`);
   }
   if (predicate.protected_groups !== undefined) {
     parts.push(`protected groups ${predicate.protected_groups.join(", ")}`);
@@ -439,11 +434,6 @@ export const INPUT_TO_RESOLVED_CLASSIFICATION: readonly PolicyKeyClassification[
     treatment: "direct",
     input: "rules[].when.risk_at_or_above",
     resolved: "rules[].predicate.risk_at_or_above",
-  },
-  {
-    treatment: "direct",
-    input: "rules[].when.adds_dependency",
-    resolved: "rules[].predicate.adds_dependency",
   },
   {
     treatment: "direct",

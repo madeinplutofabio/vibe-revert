@@ -300,7 +300,6 @@ export {
 // The session scope contract, INPUT form (M 0.9.0 step 7).
 export type { SessionScopeInput } from "./session-scope-input.js";
 export {
-  DependencyConstraintsInputSchema,
   resolveSessionScopeContract,
   ScopeLimitsInputSchema,
   ScopePathRulesInputSchema,

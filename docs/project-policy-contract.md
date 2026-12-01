@@ -95,7 +95,6 @@ A predicate narrows on one or more of:
 | `change_types` | `added`, `modified`, `deleted`, `renamed`, `type_changed` |
 | `risk_categories` | Finding categories from the risk taxonomy |
 | `risk_at_or_above` | A risk level, inclusive |
-| `adds_dependency` | Whether the change adds a dependency |
 | `protected_groups` | Named groups declared in the same policy |
 | `match_all` | Everything. Exclusive with every other key |
 
@@ -161,7 +160,6 @@ able to hold only one would discard evidence VibeRevert already has.
 | Namespace | Codes |
 |---|---|
 | `scope` | `path_within_declared_scope`, `path_outside_declared_scope`, `path_denied`, `path_protected`, `path_unclassified`, `budget_files_exceeded`, `budget_change_groups_exceeded`, `deletion_limit_exceeded`, `deletion_denied_path` |
-| `dependency` | `addition_allowed`, `addition_denied` |
 | `policy` | `rule_matched`, `not_evaluable_without_scope` |
 | `expansion` | `user_approved`, `user_refused`, `policy_allowed`, `policy_denied`, `approval_required` |
 
@@ -184,8 +182,10 @@ won is already answered by `provenance.rule_id`.
 
 Every scope-contract constraint field is classified as either **directly
 evaluated**, with the codes it can produce, or a **modifier** of another field's
-evaluation, naming its target. `dependencies.addition_allowlist` is a modifier:
-it changes what `dependencies.additions` concludes and produces no verdict of
+evaluation, naming its target. The modifier table is currently EMPTY, because
+the only entry was `dependencies.addition_allowlist` changing what
+`dependencies.additions` concluded, and that axis was removed. A modifier
+produces no verdict of
 its own.
 
 That classification is tested in both directions against the constraint fields
@@ -196,7 +196,7 @@ A new constraint field fails the build until it is classified.
 ## A rule decides about CHANGES, never about a scope request
 
 Every predicate above describes a change: paths, scope classification, change
-types, risk, dependency additions, protected groups, match-all. **None of them
+types, risk, protected groups, match-all. **None of them
 describes a proposed scope contract**, and that is a boundary rather than a gap
 to fill later.
 

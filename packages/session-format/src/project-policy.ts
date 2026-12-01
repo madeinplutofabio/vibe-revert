@@ -233,7 +233,6 @@ const POLICY_PREDICATE_SHAPE = {
   change_types: sortedUniqueChangeTypes.optional(),
   risk_categories: nonEmptySortedUniqueStringArray.optional(),
   risk_at_or_above: RiskLevelSchema.optional(),
-  adds_dependency: z.boolean().optional(),
   protected_groups: nonEmptySortedUniqueNamespacedPolicyIdArray.optional(),
   match_all: z.literal(true).optional(),
 } as const;
@@ -253,7 +252,6 @@ export const POLICY_PREDICATE_NARROWING_KEYS = [
   "change_types",
   "risk_categories",
   "risk_at_or_above",
-  "adds_dependency",
   "protected_groups",
 ] as const;
 
@@ -272,7 +270,6 @@ export interface PolicyPredicateFields {
   readonly change_types?: readonly string[] | undefined;
   readonly risk_categories?: readonly string[] | undefined;
   readonly risk_at_or_above?: string | undefined;
-  readonly adds_dependency?: boolean | undefined;
   readonly protected_groups?: readonly string[] | undefined;
   readonly match_all?: true | undefined;
 }

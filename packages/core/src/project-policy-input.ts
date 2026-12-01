@@ -183,7 +183,6 @@ const PREDICATE_INPUT_SHAPE = {
   scope_classification: uniqueClassificationList.optional(),
   change_types: uniqueChangeTypeList.optional(),
   risk_at_or_above: RiskLevelSchema.optional(),
-  adds_dependency: z.boolean().optional(),
   protected_groups: uniqueGroupReferenceList.optional(),
   match_all: z.literal(true).optional(),
 } as const;

@@ -130,7 +130,7 @@ export interface DigestCoverage {
 
 export const SCOPE_CONTRACT_COVERAGE: DigestCoverage = {
   domain: SCOPE_CONTRACT_DOMAIN,
-  covered_keys: ["dependencies", "limits", "paths"],
+  covered_keys: ["limits", "paths"],
   external_inputs: [],
   nested_digests: [],
 };
@@ -162,7 +162,7 @@ export const EXPANSION_EVENT_COVERAGE: DigestCoverage = {
  */
 export const EFFECTIVE_SCOPE_COVERAGE: DigestCoverage = {
   domain: EFFECTIVE_SCOPE_DOMAIN,
-  covered_keys: ["dependencies", "limits", "paths"],
+  covered_keys: ["limits", "paths"],
   external_inputs: [],
   nested_digests: [],
 };
@@ -210,11 +210,6 @@ export function scopeContractParts(contract: SessionScopeContract): readonly str
     framedPart("limits.max_change_groups", contract.limits?.max_change_groups ?? null),
     framedPart("limits.max_deletions", contract.limits?.max_deletions ?? null),
     framedPart("limits.deletion_denied", contract.limits?.deletion_denied ?? null),
-    framedPart("dependencies.additions", contract.dependencies?.additions ?? null),
-    framedPart(
-      "dependencies.addition_allowlist",
-      contract.dependencies?.addition_allowlist ?? null,
-    ),
   ];
 }
 
@@ -268,9 +263,6 @@ export function projectPolicyParts(policy: ResolvedProjectPolicy): readonly stri
     );
     parts.push(
       framedPart("rule.predicate.risk_at_or_above", rule.predicate.risk_at_or_above ?? null),
-    );
-    parts.push(
-      framedPart("rule.predicate.adds_dependency", rule.predicate.adds_dependency ?? null),
     );
     parts.push(
       framedPart("rule.predicate.protected_groups", rule.predicate.protected_groups ?? null),

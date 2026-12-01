@@ -3,7 +3,7 @@
 
 // M H8.1: docs/config.md coverage invariant. ConfigSchema is the authority. A
 // fail-loud structural walk of ConfigSchema (Zod 4.4.1) derives the canonical
-// user-settable surface: 45 assignable leaf keys + 16 parent containers. The node
+// user-settable surface: 42 assignable leaf keys + 15 parent containers. The node
 // shapes were inspected before writing this walker; it supports only the shapes
 // ConfigSchema actually uses and throws (with the dotted path + encountered
 // constructor name) on anything else, so a later schema change to an unhandled
@@ -73,7 +73,7 @@ const ARRAY = "ZodArray";
 // The scalar leaf shapes actually present in ConfigSchema (verified by
 // inspection): ZodLiteral (version, llm.enabled), ZodString (profile,
 // project.*, project_policy ids and patterns), ZodEnum (risk.*, decisions),
-// ZodBoolean (checks.*, rollback flags, adds_dependency), ZodNumberFormat
+// ZodBoolean (checks.*, rollback flags), ZodNumberFormat
 // (project_policy.rules[].priority, which is z.int()).
 //
 // ZodArray is deliberately NOT here: arrays are handled explicitly below so
@@ -268,6 +268,6 @@ describe("derived surface size (M 0.9.0 step 6 tripwire)", () => {
     expect({
       leaves: CANONICAL_LEAF_KEYS.length,
       containers: CANONICAL_CONTAINERS.length,
-    }).toEqual({ leaves: 45, containers: 16 });
+    }).toEqual({ leaves: 42, containers: 15 });
   });
 });

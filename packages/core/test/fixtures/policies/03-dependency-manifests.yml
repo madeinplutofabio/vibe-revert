@@ -1,0 +1,49 @@
+# Representative policy 3: dependency manifests are reviewed by PATH.
+#
+# This fixture replaced one built on `adds_dependency`, and the replacement is
+# the point rather than a workaround.
+#
+# M 0.9.0 removed the dependency authority axis because the evidence it needed
+# did not exist in machine-readable form: a package name survived only inside
+# an evidence `detail` string as display prose, AND that list is capped, with
+# the remainder summarized as a count. An allowlist needs the complete set of
+# added packages, so no amount of parsing could have made it sound.
+#
+# What IS sound is matching the manifest itself, which is an ordinary path. The
+# rule says less than `adds_dependency` would have: it fires when the manifest
+# changes at all, not only when a dependency is added. Saying less truthfully
+# beats saying more on evidence that cannot support it.
+version: 1
+
+project_policy:
+  rules:
+    - id: review-manifest-changes
+      priority: 30
+      when:
+        paths:
+          - package.json
+          - "*/package.json"
+          - packages/*/package.json
+          - composer.json
+          - requirements.txt
+          - pyproject.toml
+          - Gemfile
+      decision: WARN
+
+    - id: deny-lockfile-only-rewrites
+      priority: 40
+      when:
+        change_types:
+          - deleted
+        paths:
+          - pnpm-lock.yaml
+          - package-lock.json
+          - composer.lock
+          - poetry.lock
+      decision: DENY
+
+    - id: baseline
+      priority: 900
+      when:
+        match_all: true
+      decision: ALLOW

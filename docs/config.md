@@ -146,10 +146,6 @@ session_scope:
   limits:
     max_files: 40
     max_deletions: 0
-  dependencies:
-    additions: denied
-    addition_allowlist:
-      - "@sentry/node"
 ```
 
 **Why a config key and not a flag.** The envelope is bound at session start and
@@ -182,11 +178,8 @@ of 100.
 | `session_scope.limits.max_change_groups` | integer | none | Maximum distinct change groups. Must be positive. |
 | `session_scope.limits.max_deletions` | integer | none | Maximum deletions. `0` is meaningful, so this may be zero. |
 | `session_scope.limits.deletion_denied` | list of strings | none | Paths that may be modified but never deleted. Non-empty when present. |
-| `session_scope.dependencies.additions` | `allowed` \| `denied` | none | Whether the session may add dependencies. Required when a `dependencies` block is present. |
-| `session_scope.dependencies.addition_allowlist` | list of strings | none | Package names permitted even when `additions` is `denied`. Refused when `additions` is `allowed`, where it would express nothing. |
 
-A `session_scope` block must declare at least one pattern, one limit or a
-dependency constraint. One that declares nothing is refused rather than treated
+A `session_scope` block must declare at least one pattern or one limit. One that declares nothing is refused rather than treated
 as no scope.
 
 ### Project policy
@@ -273,7 +266,6 @@ refused when the config loads, with the limit named.
 | `project_policy.rules[].when.scope_classification` | list of `within_scope` \| `outside_scope` \| `protected` \| `unclassified` | none | How the change stands relative to the session's scope contract. |
 | `project_policy.rules[].when.change_types` | list of `added` \| `modified` \| `deleted` \| `renamed` \| `type_changed` | none | Change operations the rule matches. |
 | `project_policy.rules[].when.risk_at_or_above` | `low` \| `medium` \| `high` \| `critical` | none | Matches a change whose risk is at or above this level. |
-| `project_policy.rules[].when.adds_dependency` | boolean | none | Matches on whether the change adds a dependency. `false` is a declared value, not an absent one. |
 | `project_policy.rules[].when.protected_groups` | list of strings | none | Group names declared under `protected_paths`. A reference to an undeclared group is refused. |
 | `project_policy.rules[].when.match_all` | literal `true` | none | Matches every change. Exclusive: a rule cannot both match everything and narrow. The only way to write a catch-all, so a rule never matches everything by forgetting a key. |
 

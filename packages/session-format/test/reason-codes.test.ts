@@ -152,11 +152,16 @@ describe("constraint coverage is exact in both directions", () => {
   });
 
   it("does NOT claim a one-to-one field-to-code mapping", () => {
-    // Recorded as an assertion because an earlier design did claim it. Two
-    // facts make it false: `paths.allowed` yields three codes, and
-    // `addition_allowlist` yields none.
+    // Recorded as an assertion because an earlier design did claim it.
+    // `paths.allowed` yields THREE codes, which is enough on its own to make
+    // the mapping not one-to-one.
     expect((DIRECTLY_EVALUATED["paths.allowed"] ?? []).length).toBeGreaterThan(1);
-    expect(Object.keys(CONSTRAINT_MODIFIERS).length).toBeGreaterThan(0);
+    // The second supporting fact was `addition_allowlist`, a field that
+    // produced no code of its own. M 0.9.0 removed the dependency authority
+    // axis, so the modifier table is now EMPTY, and that is asserted rather
+    // than left as an untested side effect: an entry reappearing here is a new
+    // classification that the coverage partition above must account for.
+    expect(CONSTRAINT_MODIFIERS).toEqual({});
   });
 });
 
@@ -199,5 +204,16 @@ describe("the not-evaluable code", () => {
     // bound scope reports this and is never read as satisfied.
     expect(CODES).toContain(NOT_EVALUABLE_WITHOUT_SCOPE);
     expect(NOT_EVALUABLE_WITHOUT_SCOPE).toBe("policy.not_evaluable_without_scope");
+  });
+});
+
+describe("the dependency reason codes are gone (M 0.9.0)", () => {
+  it("refuses both codes, rather than keeping them unproduced", () => {
+    expect(ReasonCodeSchema.safeParse("dependency.addition_allowed").success).toBe(false);
+    expect(ReasonCodeSchema.safeParse("dependency.addition_denied").success).toBe(false);
+  });
+
+  it("leaves no code in the dependency namespace at all", () => {
+    expect(CODES.filter((code) => code.startsWith("dependency."))).toEqual([]);
   });
 });

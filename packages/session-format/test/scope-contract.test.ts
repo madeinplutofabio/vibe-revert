@@ -12,7 +12,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   AuthoritativeScopeSchema,
-  DependencyConstraintsSchema,
   isScopePattern,
   nonEmptySortedUniqueScopePatternArray,
   persistedFreeText,
@@ -219,38 +218,6 @@ describe("ScopeLimits", () => {
   });
 });
 
-describe("DependencyConstraints", () => {
-  it("accepts a bare constraint either way", () => {
-    expect(DependencyConstraintsSchema.safeParse({ additions: "allowed" }).success).toBe(true);
-    expect(DependencyConstraintsSchema.safeParse({ additions: "denied" }).success).toBe(true);
-  });
-
-  it("allows an allowlist only with 'denied'", () => {
-    expect(
-      DependencyConstraintsSchema.safeParse({
-        additions: "denied",
-        addition_allowlist: ["left-pad"],
-      }).success,
-    ).toBe(true);
-    // An allowlist beside "allowed" expresses nothing, so it is a producer bug
-    // rather than a harmless extra.
-    expect(
-      DependencyConstraintsSchema.safeParse({
-        additions: "allowed",
-        addition_allowlist: ["left-pad"],
-      }).success,
-    ).toBe(false);
-  });
-
-  it("carries no decision vocabulary", () => {
-    // Locked decision 5: a contract states constraints, policy decides. A
-    // `requires_approval` here would have already decided.
-    expect(DependencyConstraintsSchema.safeParse({ additions: "requires_approval" }).success).toBe(
-      false,
-    );
-  });
-});
-
 describe("SessionScopeContract", () => {
   it("accepts a contract that declares only protected paths", () => {
     const parsed = SessionScopeContractSchema.safeParse({
@@ -415,8 +382,6 @@ describe("ScopeAcceptance is narrowed to one arm (M 0.9.0 step 7)", () => {
 describe("derived key lists", () => {
   it("SCOPE_CONSTRAINT_FIELDS enumerates every constraint the contract expresses", () => {
     expect(SCOPE_CONSTRAINT_FIELDS).toEqual([
-      "dependencies.addition_allowlist",
-      "dependencies.additions",
       "limits.deletion_denied",
       "limits.max_change_groups",
       "limits.max_deletions",
@@ -428,6 +393,39 @@ describe("derived key lists", () => {
   });
 
   it("exposes the top-level keys the digest coverage test compares against", () => {
-    expect(SESSION_SCOPE_CONTRACT_KEYS).toEqual(["dependencies", "limits", "paths"]);
+    expect(SESSION_SCOPE_CONTRACT_KEYS).toEqual(["limits", "paths"]);
+  });
+});
+
+describe("the dependency authority axis is REFUSED, not ignored (M 0.9.0)", () => {
+  // Requirement: removed vocabulary must be rejected rather than silently
+  // dropped. The schemas are strict, so an unknown key is a parse failure, and
+  // these assertions are what prove it instead of assuming it.
+  const PATHS = { allowed: ["src/**"], denied: [], protected: [] };
+
+  it("refuses a contract carrying a dependencies block", () => {
+    expect(
+      SessionScopeContractSchema.safeParse({
+        paths: PATHS,
+        dependencies: { additions: "denied" },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("refuses a dependencies block even when it is the only declaration", () => {
+    // The case that would have been a VALID contract before the removal, so it
+    // is the one that proves the axis is gone rather than merely optional.
+    expect(
+      SessionScopeContractSchema.safeParse({
+        paths: { allowed: [], denied: [], protected: [] },
+        dependencies: { additions: "denied", addition_allowlist: ["left-pad"] },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("drops the two dependency fields from the constraint registry", () => {
+    expect(SCOPE_CONSTRAINT_FIELDS).not.toContain("dependencies.additions");
+    expect(SCOPE_CONSTRAINT_FIELDS).not.toContain("dependencies.addition_allowlist");
+    expect(SESSION_SCOPE_CONTRACT_KEYS).not.toContain("dependencies");
   });
 });

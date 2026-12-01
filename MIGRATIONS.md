@@ -554,6 +554,80 @@ moved to the expansion module, which is its only consumer. Exports removed from
 
 ---
 
+## 0.9.0: the dependency authority axis is removed
+
+If you read the 0.9 schemas before 2026-12-02, three declarable fields are gone:
+
+- `session_scope.dependencies.additions`
+- `session_scope.dependencies.addition_allowlist`
+- `project_policy.rules[].when.adds_dependency`
+
+with the `dependency.addition_allowed` and `dependency.addition_denied` reason
+codes and the `DependencyConstraintsSchema` export.
+
+**Nothing to do, and nothing to migrate.** No release ever wrote any of it: live
+`latest` and `beta` are both `0.8.0-beta.2`, which has no authority snapshot at
+all. `SESSION_STATE_SCHEMA_VERSION` stays at the unreleased `1.1`.
+
+**Developer-only break, recorded like the earlier 1.1 shape changes.** An
+unreleased `1.1` session snapshot built from `main` that carries a `dependencies`
+block or an `adds_dependency` predicate **no longer parses**. Delete the session
+directory or rebuild it; there is no public migration because there is no public
+artifact.
+
+### Why they were removed rather than left unevaluated
+
+The evidence they needed does not exist in machine-readable form. A package name
+survives only inside a finding's evidence `detail` string, as display prose, and
+**that list is capped**, with the remainder summarized as `+N more added`. An
+allowlist needs the **complete** set of added packages, so parsing the prose
+could not have made it sound either.
+
+Keeping them would have repeated a defect `0.8.0-beta.2` shipped: fields that
+are declarable, documented, and unable to fire. They were deleted rather than
+marked permanently not-evaluable, the same ruling applied to the scope-proposal
+acceptance arms.
+
+### What still works, and what a policy can do instead
+
+**The dependency detector is unchanged** and still reports dependency changes.
+Its findings reach policy through the generic risk predicates, which says less
+but says it truthfully.
+
+A policy can also match the manifest by **path**, which is an ordinary path
+predicate and needs no new evidence:
+
+```yaml
+project_policy:
+  rules:
+    - id: review-manifest-changes
+      when:
+        paths:
+          - package.json
+          - packages/*/package.json
+      decision: WARN
+```
+
+A worked version is committed at
+`packages/core/test/fixtures/policies/03-dependency-manifests.yml`.
+
+**Restoring the axis** requires complete structured evidence, either a new
+finding field or a contribution facet, carrying the applicable artifact version
+bumps. Until that exists the axis stays out.
+
+### Digest vectors all moved, and the control is structural
+
+`scopeContractParts` emitted both `dependencies.*` parts **unconditionally**, as
+`null` when absent, and `projectPolicyParts` emitted one `adds_dependency` part
+per rule. So the scope-contract, effective-scope, project-policy,
+initial-authority and expansion-event digests **all changed**, with no unchanged
+control digest to compare against. The substitute control is asserted in
+`authority-digest.test.ts`: `scopeContractParts` went from 9 parts to 7,
+`projectPolicyParts` from 30 to 28 over two rules, and no remaining part names a
+dependency. This affects no persisted artifact, because none exists.
+
+---
+
 ## Format-version reference
 
 Each persisted artifact carries its own independent schema version, so one

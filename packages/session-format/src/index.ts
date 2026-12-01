@@ -426,7 +426,6 @@ export {
 // The scope contract, its atoms, and the proposal/acceptance split.
 export type {
   AuthoritativeScope,
-  DependencyConstraints,
   ScopeAcceptance,
   ScopeClassification,
   ScopeLimits,
@@ -435,7 +434,6 @@ export type {
 } from "./scope-contract.js";
 export {
   AuthoritativeScopeSchema,
-  DependencyConstraintsSchema,
   isScopePattern,
   nonEmptySortedUniqueScopePatternArray,
   nonEmptySortedUniqueStringArray,

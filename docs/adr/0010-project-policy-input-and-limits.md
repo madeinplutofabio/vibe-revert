@@ -275,6 +275,29 @@ rests on, so an unconditional load there would have broken the invariant this
 release exists to prove. A session-bound check is judged against its snapshot, so
 warning about today's file would point at something with no bearing on the result.
 
+## Amended 2026-12-02: the dependency axis is removed
+
+`adds_dependency` was listed above as one of the seven exposed predicate
+fields. It is **gone**, together with the scope contract's
+`dependencies.additions` and `dependencies.addition_allowlist` and the
+`dependency.addition_allowed` / `dependency.addition_denied` reason codes.
+
+The evidence they required does not exist in machine-readable form. A package
+name survives only inside a finding's evidence `detail` string as display
+prose, **and that list is capped**, with the remainder summarized as a count.
+An allowlist needs the complete set of added packages, so parsing the prose
+could not have made it sound either.
+
+Shipping them would have repeated the `0.8.0-beta.2` defect: declarable,
+documented, unable to fire. They were deleted rather than marked permanently
+not-evaluable, which is the same ruling step 7 applied to the proposal
+acceptance arms.
+
+So the input predicate surface is now **six** fields, not seven, and
+`risk_categories` remains the one resolved field with no input spelling.
+Restoring the dependency axis requires complete structured evidence and the
+artifact version bumps that implies.
+
 ## Consequences
 
 Two configuration keys coexist through 0.9, one of them inert and documented as

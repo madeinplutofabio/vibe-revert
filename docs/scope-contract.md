@@ -23,7 +23,7 @@ how a path is classified against it.
 ## What a scope contract is, and what it is not
 
 It is the **authoritative envelope**: the set of changes a session was permitted
-to make, as paths, budgets and dependency constraints.
+to make, as paths and budgets.
 
 It is **not** a set of decisions. There is no "requires approval" anywhere in
 it. A contract states what the limits are; [project
@@ -52,10 +52,6 @@ input.
     "max_deletions": 0,
     "deletion_denied": ["migrations/**"]
   },
-  "dependencies": {
-    "additions": "denied",
-    "addition_allowlist": ["left-pad"]
-  }
 }
 ```
 
@@ -68,10 +64,8 @@ input.
 | `limits.max_change_groups` | no | Maximum distinct change groups |
 | `limits.max_deletions` | no | Maximum deletions. **May be 0**, meaning delete nothing |
 | `limits.deletion_denied` | no | Paths that may be modified but never deleted |
-| `dependencies.additions` | required if `dependencies` is present | `allowed` or `denied` |
-| `dependencies.addition_allowlist` | no | Packages permitted even when additions are denied. Only valid with `denied` |
 
-`limits` and `dependencies` are optional, and when present must declare at least
+`limits` is optional, and when present must declare at least
 one constraint: an empty object is refused rather than treated as no constraint.
 
 ### Why the budget units are these three
@@ -91,7 +85,7 @@ mean change nothing, which is not a budget, so it is refused as a producer bug.
 
 ## An empty contract cannot exist
 
-A contract with no patterns, no limits and no dependency constraints is
+A contract with no patterns and no limits is
 **refused**. "No scope" is expressed by the **absence** of a scope, never by a
 contract that declares nothing.
 
@@ -242,7 +236,7 @@ and the reason is worth stating plainly, because it is the kind of mistake that
 looks like a feature:
 
 > Every project-policy predicate describes a **change**: paths, scope
-> classification, change types, risk, dependency additions, protected groups,
+> classification, change types, risk, protected groups,
 > match-all. A proposed **contract** is not a change, so no rule can be
 > evaluated against one. The schema could only ever check that the cited rule
 > existed in the bound policy and that its decision permitted, never that the
@@ -288,6 +282,32 @@ agent-controlled snapshot. What the narrowing bounds is the damage: no acceptanc
 arm exists that would let an injected snapshot cite a policy rule as its
 authorization.
 
+## The dependency axis was REMOVED (M 0.9.0)
+
+A scope contract once carried `dependencies.additions` and
+`dependencies.addition_allowlist`, and project policy carried a matching
+`adds_dependency` predicate. **All three are gone**, and the reason is worth
+stating because the fields read as useful:
+
+> The evidence they needed does not exist in machine-readable form. A package
+> name survives only inside a finding's evidence `detail` string, as display
+> prose, **and that list is capped**, with the remainder summarized as a count.
+> An allowlist needs the COMPLETE set of added packages, so no amount of
+> parsing could have made it sound.
+
+Shipping them would have repeated a defect `0.8.0-beta.2` already shipped:
+fields that are declarable, documented, and unable to fire. They were deleted
+rather than marked permanently not-evaluable.
+
+**The dependency DETECTOR is unaffected** and still reports dependency changes.
+Its findings can still reach policy through the generic risk predicates, which
+is a weaker but honest statement. What a policy can also do today is match the
+manifest by PATH, which is an ordinary path predicate; see
+`packages/core/test/fixtures/policies/03-dependency-manifests.yml`.
+
+Restoring the axis requires complete structured evidence, either a new finding
+field or a contribution facet, plus the artifact version bumps that implies.
+
 ## Expanding scope mid-session
 
 Expansion is a **recorded operation evaluated through the normal policy
@@ -301,7 +321,7 @@ given".
 
 A request carries the **complete proposed contract** plus the effective scope it
 was computed against, not a list of paths. Two reasons: a path list cannot
-express a budget or dependency relaxation, and the recorded base is what makes a
+express a budget relaxation, and the recorded base is what makes a
 stale request detectable after another expansion has landed.
 
 An application is either:

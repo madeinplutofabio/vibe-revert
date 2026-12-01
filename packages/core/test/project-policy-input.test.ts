@@ -77,7 +77,6 @@ describe("the written shape", () => {
     expect(RULE_INPUT_KEYS).toEqual(["decision", "id", "priority", "when"]);
     expect(PROTECTED_PATH_GROUP_INPUT_KEYS).toEqual(["group", "patterns"]);
     expect(PREDICATE_INPUT_KEYS).toEqual([
-      "adds_dependency",
       "change_types",
       "match_all",
       "paths",

@@ -153,9 +153,6 @@ describe("resolveProjectPolicy", () => {
       SIMPLE,
       input({ rules: [{ id: "a", when: { match_all: true }, decision: "DENY" }] }),
       input({
-        rules: [{ id: "a", when: { adds_dependency: false }, decision: "WARN" }],
-      }),
-      input({
         rules: [{ id: "a", when: { risk_at_or_above: "critical" }, decision: "REQUIRE_APPROVAL" }],
       }),
     ];
@@ -173,15 +170,6 @@ describe("resolveProjectPolicy", () => {
     }
   });
 
-  it("preserves a declared `adds_dependency: false`", () => {
-    const resolved = resolveProjectPolicy(
-      input({ rules: [{ id: "r", when: { adds_dependency: false }, decision: "WARN" }] }),
-    );
-    expect(resolved.rules[0]?.predicate.adds_dependency).toBe(false);
-  });
-});
-
-describe("precedence", () => {
   it("orders by priority ascending, then rule_id ascending", () => {
     const resolved = resolveProjectPolicy(
       input({
@@ -279,21 +267,17 @@ describe("predicate equality", () => {
     expect(predicatesEqual(left, right)).toBe(true);
   });
 
-  it("distinguishes a present false from an absent field", () => {
+  it("distinguishes a present value from an absent field", () => {
+    // The `??` in the canonical tuple rather than a truthiness test is what
+    // makes this hold. It used to be shown with `adds_dependency: false`, the
+    // only boolean predicate field; M 0.9.0 removed the dependency axis, so
+    // `match_all` carries the case now. A future boolean field should get the
+    // `false` version of this assertion back.
     expect(
-      predicatesEqual(predicateOf({ adds_dependency: false }), predicateOf({ paths: ["a/**"] })),
+      predicatesEqual(predicateOf({ match_all: true }), predicateOf({ paths: ["a/**"] })),
     ).toBe(false);
     expect(
-      predicatesEqual(
-        predicateOf({ adds_dependency: false }),
-        predicateOf({ adds_dependency: true }),
-      ),
-    ).toBe(false);
-    expect(
-      predicatesEqual(
-        predicateOf({ adds_dependency: false }),
-        predicateOf({ adds_dependency: false }),
-      ),
+      predicatesEqual(predicateOf({ match_all: true }), predicateOf({ match_all: true })),
     ).toBe(true);
   });
 
@@ -503,8 +487,8 @@ describe("INPUT_TO_RESOLVED_CLASSIFICATION", () => {
   it("derives both key sets without duplicates", () => {
     expect(new Set(inputPaths).size).toBe(inputPaths.length);
     expect(new Set(resolvedPaths).size).toBe(resolvedPaths.length);
-    expect(inputPaths).toHaveLength(15);
-    expect(resolvedPaths).toHaveLength(19);
+    expect(inputPaths).toHaveLength(14);
+    expect(resolvedPaths).toHaveLength(18);
   });
 
   it("classifies every INPUT key exactly once", () => {

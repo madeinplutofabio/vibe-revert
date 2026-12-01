@@ -96,7 +96,6 @@ describe("canonical resolution", () => {
         session_scope: {
           paths: { allowed: ["src/**", "db/**"], protected: [".env", ".github/**"] },
           limits: { max_files: 40, deletion_denied: ["z/**", "a/**"] },
-          dependencies: { additions: "denied", addition_allowlist: ["zod", "ulid"] },
         },
       }),
       AT,
@@ -104,7 +103,6 @@ describe("canonical resolution", () => {
     const shuffled = resolveAuthoritySnapshot(
       config({
         session_scope: {
-          dependencies: { addition_allowlist: ["ulid", "zod"], additions: "denied" },
           limits: { deletion_denied: ["a/**", "z/**"], max_files: 40 },
           paths: { protected: [".github/**", ".env"], allowed: ["db/**", "src/**"] },
         },
@@ -125,7 +123,6 @@ describe("canonical resolution", () => {
       { paths: { allowed: ["src/**", "src/**"] } },
       { paths: { protected: [".env", ".env"] } },
       { limits: { deletion_denied: ["a/**", "a/**"] } },
-      { dependencies: { additions: "denied", addition_allowlist: ["zod", "zod"] } },
     ]) {
       const parsed = ConfigSchema.safeParse({ version: 1, session_scope: scope });
       expect(parsed.success, JSON.stringify(scope)).toBe(false);
@@ -160,7 +157,6 @@ describe("the digests the snapshot carries", () => {
       { session_scope: SCOPE },
       { project_policy: POLICY },
       { session_scope: SCOPE, project_policy: POLICY },
-      { session_scope: { dependencies: { additions: "allowed" } } },
       { session_scope: { limits: { max_deletions: 0 } } },
     ]) {
       const snapshot = resolveAuthoritySnapshot(config(raw), AT);
@@ -241,3 +237,48 @@ describe("the only acceptance that exists", () => {
 function never(): never {
   throw new Error("expected a resolved authority snapshot");
 }
+
+describe("the dependency axis is REFUSED at the config boundary (M 0.9.0)", () => {
+  // The user-facing half of the removal. `ConfigSchema` is strict, so a config
+  // still carrying the old fields fails to LOAD rather than loading with them
+  // quietly dropped, which is what "refused, not ignored" means in practice.
+  it("refuses session_scope.dependencies", () => {
+    const parsed = ConfigSchema.safeParse({
+      version: 1,
+      session_scope: { paths: { allowed: ["src/**"] }, dependencies: { additions: "denied" } },
+    });
+    expect(parsed.success).toBe(false);
+    expect(JSON.stringify(parsed.error?.issues)).toContain("dependencies");
+  });
+
+  it("refuses a rule predicate carrying adds_dependency", () => {
+    const parsed = ConfigSchema.safeParse({
+      version: 1,
+      project_policy: {
+        rules: [{ id: "r", when: { adds_dependency: true }, decision: "WARN" }],
+      },
+    });
+    expect(parsed.success).toBe(false);
+    expect(JSON.stringify(parsed.error?.issues)).toContain("adds_dependency");
+  });
+
+  it("refuses a scope whose ONLY declaration was the dependency block", () => {
+    // Previously a valid contract. Now it fails twice over: the unknown key,
+    // and the declares-nothing refusal with its reworded message.
+    expect(
+      ConfigSchema.safeParse({
+        version: 1,
+        session_scope: { dependencies: { additions: "denied" } },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("still accepts a scope declaring only limits, so the reword is not a removal", () => {
+    expect(
+      ConfigSchema.safeParse({
+        version: 1,
+        session_scope: { limits: { max_files: 10 } },
+      }).success,
+    ).toBe(true);
+  });
+});

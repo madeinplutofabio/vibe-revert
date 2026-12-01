@@ -60,8 +60,6 @@ import { SCOPE_CONSTRAINT_FIELDS } from "./scope-contract.js";
  * coverage partition below is built on.
  */
 export const REASON_CODES = [
-  "dependency.addition_allowed",
-  "dependency.addition_denied",
   "expansion.approval_required",
   "expansion.policy_allowed",
   "expansion.policy_denied",
@@ -145,7 +143,6 @@ export function reasonCodesForApproval(outcome: "granted" | "refused"): readonly
 
 /** Constraint fields that are evaluated directly, and the codes each can yield. */
 export const DIRECTLY_EVALUATED: Readonly<Record<string, readonly ReasonCode[]>> = {
-  "dependencies.additions": ["dependency.addition_allowed", "dependency.addition_denied"],
   "limits.deletion_denied": ["scope.deletion_denied_path"],
   "limits.max_change_groups": ["scope.budget_change_groups_exceeded"],
   "limits.max_deletions": ["scope.deletion_limit_exceeded"],
@@ -159,10 +156,21 @@ export const DIRECTLY_EVALUATED: Readonly<Record<string, readonly ReasonCode[]>>
   "paths.protected": ["scope.path_protected"],
 };
 
-/** Constraint fields that modify another field's evaluation, and which one. */
-export const CONSTRAINT_MODIFIERS: Readonly<Record<string, string>> = {
-  "dependencies.addition_allowlist": "dependencies.additions",
-};
+/**
+ * Constraint fields that modify another field's evaluation, and which one.
+ *
+ * EMPTY as of M 0.9.0, and that is a true statement rather than a placeholder:
+ * no remaining constraint field modifies another. Its only entry was
+ * `dependencies.addition_allowlist` modifying `dependencies.additions`, and the
+ * dependency authority axis was removed because its required evidence was both
+ * unstructured and deliberately incomplete.
+ *
+ * The table itself stays, because the coverage invariant partitions
+ * `SCOPE_CONSTRAINT_FIELDS` into directly-evaluated and modifier fields, and
+ * subtracting an empty set is what makes "every field is directly evaluated" an
+ * assertion rather than an assumption. A future modifier lands here.
+ */
+export const CONSTRAINT_MODIFIERS: Readonly<Record<string, string>> = {};
 
 /**
  * Codes that no constraint field produces: the decision-level and

@@ -63,7 +63,6 @@ const CONTRACT_FULL = SessionScopeContractSchema.parse({
     max_deletions: 0,
     deletion_denied: ["migrations/**"],
   },
-  dependencies: { additions: "denied", addition_allowlist: ["left-pad"] },
 });
 
 const CONTRACT_MINIMAL = SessionScopeContractSchema.parse({
@@ -133,12 +132,28 @@ describe("fixed vectors", () => {
     }
   });
 
+  it("explains the M 0.9.0 vector change STRUCTURALLY, by part count", () => {
+    // Every vector in this file moved when the dependency authority axis was
+    // removed, so unlike the step 6 and step 7 recomputations there is NO
+    // unchanged control digest to compare against. The substitute is a
+    // structural one: `scopeContractParts` emitted the two `dependencies.*`
+    // parts UNCONDITIONALLY, as `null` when absent, and `projectPolicyParts`
+    // emitted one `adds_dependency` part PER RULE. So the counts below are
+    // what make the digest movement attributable to the removal rather than to
+    // an unintended change elsewhere.
+    expect(scopeContractParts(CONTRACT_FULL)).toHaveLength(7); // was 9
+    expect(scopeContractParts(CONTRACT_MINIMAL)).toHaveLength(7); // absent is still a part
+    expect(projectPolicyParts(POLICY)).toHaveLength(28); // was 30, two rules
+    const everyPart = [...scopeContractParts(CONTRACT_FULL), ...projectPolicyParts(POLICY)];
+    expect(everyPart.filter((part) => part.includes("dependenc"))).toEqual([]);
+  });
+
   it("pins the scope-contract digest", () => {
     expect(scopeContractDigest(CONTRACT_FULL)).toBe(
-      "24f0c1e52e4c7e0e4d06e50cad1b9cbae2556ab347b0d7b775d3b59d7d7f9bba",
+      "e05b227fe2098bd1ac38a8c40bbaf28a400fa876dfc2396fe3d15b64c8842e58",
     );
     expect(scopeContractDigest(CONTRACT_MINIMAL)).toBe(
-      "7c554e5bb575eb2cea5231313f185c3fc4b06b88d64a13ccf16de08b7e126eee",
+      "79f90b74b04c3fca60fba613f2f91b1c952e3b0b78bbfa95d986505680b0bf74",
     );
   });
 
@@ -149,7 +164,7 @@ describe("fixed vectors", () => {
     // change, and the control that proves it is the scope-contract vector
     // above, which stayed byte-identical across the same commit.
     expect(projectPolicyDigest(POLICY)).toBe(
-      "4753194ce2278ace5eee64cb93c42e90d040790fbca13e2752730c9e5367fa06",
+      "112211b9aa0b3575c2899573e3e637b5edab62d597966e45f971481304bd2dfa",
     );
   });
 
@@ -165,13 +180,13 @@ describe("fixed vectors", () => {
     // reads an acceptance, so a change in any of them would have meant the
     // narrowing reached further than intended.
     expect(initialAuthorityDigest(SESSION_A, SNAPSHOT)).toBe(
-      "b05b712ca9b7b1884c566b72fba9592a9d4a4aeaf934ff766124df579d1a0c4b",
+      "1292a1fc6dbd183affe51480fff1d47efe4eb1eb40f6af2a37087075b2998b78",
     );
   });
 
   it("pins the expansion-event digest", () => {
     expect(expansionEventDigest(EVENT_REQUEST)).toBe(
-      "feff4e2eb89b87fbc64b161f4b653c7702686e0c99f2c5530b3166f4e2f4a284",
+      "ff3d99e2f312d2586f389122c5348254da8382c6cb3692b8e33ce1db765ae89b",
     );
   });
 });
@@ -187,7 +202,7 @@ describe("domain separation", () => {
     // the wrong position.
     expect(effectiveScopeDigest(CONTRACT_FULL)).not.toBe(scopeContractDigest(CONTRACT_FULL));
     expect(effectiveScopeDigest(CONTRACT_FULL)).toBe(
-      "476b21aa10b7a78a85ecc4ee01b9ef38bea56299433ff1a8ac82f06a83b0dc8b",
+      "620962c2ecf0c71804718e1703a8e8915720d7b3bc3b2a1512664c996561fb7d",
     );
   });
 
@@ -206,7 +221,7 @@ describe("domain separation", () => {
     const a = initialAuthorityDigest(SESSION_A, SNAPSHOT);
     const b = initialAuthorityDigest(SESSION_B, SNAPSHOT);
     expect(a).not.toBe(b);
-    expect(b).toBe("00b8bdbfd760fb0967c0590dd54627b2f9ca326ef187e092055e013393307b4c");
+    expect(b).toBe("bb25d0ab579f42d939ac9b08ea9d62f8f6b06db28884ca24a504d39f6fd7069a");
   });
 });
 
@@ -313,10 +328,10 @@ describe("framing", () => {
       // out NFD. Documented as a known property rather than discovered later.
       expect(scopeContractDigest(NFC)).not.toBe(scopeContractDigest(NFD));
       expect(scopeContractDigest(NFC)).toBe(
-        "b3966531d534038986339119e770db92793e0437763646dd7b693296e2a65259",
+        "f0eeebed293eb41a027778a9629bd08a40e8d0eab1210ebec01fcc35d4bd65d5",
       );
       expect(scopeContractDigest(NFD)).toBe(
-        "f9575ea576ff73eb28081c28c904258ec904f85584fdcbe9eaa52e9d599bffde",
+        "0a2906a5dab7832a5f9f4f2bec9e973af911d44af387ed7ade2f03f0f16194ca",
       );
     });
 
@@ -418,14 +433,6 @@ describe("every covered contract field changes the digest", () => {
       { ...CONTRACT_FULL, limits: { ...CONTRACT_FULL.limits, deletion_denied: ["db/**"] } },
     ],
     ["limits absent", { ...CONTRACT_FULL, limits: undefined }],
-    ["dependencies.additions", { ...CONTRACT_FULL, dependencies: { additions: "allowed" } }],
-    [
-      "dependencies.addition_allowlist",
-      {
-        ...CONTRACT_FULL,
-        dependencies: { additions: "denied", addition_allowlist: ["right-pad"] },
-      },
-    ],
   ];
 
   it.each(MUTATIONS)("changes when %s changes", (_label, mutated) => {

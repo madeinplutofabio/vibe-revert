@@ -378,32 +378,9 @@ export const ScopeLimitsSchema = z
   );
 export type ScopeLimits = z.infer<typeof ScopeLimitsSchema>;
 
-const DEPENDENCY_CONSTRAINTS_SHAPE = {
-  /** Whether the session may add dependencies at all. */
-  additions: z.enum(["allowed", "denied"]),
-  /** Package names permitted even when `additions` is `denied`. */
-  addition_allowlist: nonEmptySortedUniqueStringArray.optional(),
-} as const;
-
-/**
- * Dependency constraints.
- *
- * `additions` is a binary CONSTRAINT, not a decision: what happens when it is
- * violated is project policy's answer. An allowlist beside `allowed` would
- * express nothing, so it is refused there.
- */
-export const DependencyConstraintsSchema = z
-  .strictObject(DEPENDENCY_CONSTRAINTS_SHAPE)
-  .refine((deps) => deps.additions === "denied" || deps.addition_allowlist === undefined, {
-    message: "addition_allowlist is only meaningful when additions is 'denied'",
-    path: ["addition_allowlist"],
-  });
-export type DependencyConstraints = z.infer<typeof DependencyConstraintsSchema>;
-
 const SESSION_SCOPE_CONTRACT_SHAPE = {
   paths: ScopePathRulesSchema,
   limits: ScopeLimitsSchema.optional(),
-  dependencies: DependencyConstraintsSchema.optional(),
 } as const;
 
 /**
@@ -425,11 +402,10 @@ export const SessionScopeContractSchema = z
       contract.paths.allowed.length > 0 ||
       contract.paths.denied.length > 0 ||
       contract.paths.protected.length > 0 ||
-      contract.limits !== undefined ||
-      contract.dependencies !== undefined,
+      contract.limits !== undefined,
     {
       message:
-        "declares nothing: a contract with no patterns, no limits and no dependency constraints must not exist. Omit the scope instead",
+        "declares nothing: a contract with no patterns and no limits must not exist. Omit the scope instead",
     },
   );
 export type SessionScopeContract = z.infer<typeof SessionScopeContractSchema>;
@@ -445,7 +421,6 @@ export type SessionScopeContract = z.infer<typeof SessionScopeContractSchema>;
 export const SCOPE_CONSTRAINT_FIELDS: readonly string[] = [
   ...Object.keys(SCOPE_PATH_RULES_SHAPE).map((key) => `paths.${key}`),
   ...Object.keys(SCOPE_LIMITS_SHAPE).map((key) => `limits.${key}`),
-  ...Object.keys(DEPENDENCY_CONSTRAINTS_SHAPE).map((key) => `dependencies.${key}`),
 ].sort();
 
 /**
@@ -474,8 +449,8 @@ export const SESSION_SCOPE_CONTRACT_KEYS: readonly string[] = Object.keys(
  * cited rule EXISTED in the bound policy and that its decision permitted; it
  * could never check that the rule had been evaluated against the proposal, and
  * NO predicate in the project-policy vocabulary can be. `paths`,
- * `scope_classification`, `change_types`, the risk fields, `adds_dependency`,
- * `protected_groups` and `match_all` all describe a CHANGE. A proposed contract
+ * `scope_classification`, `change_types`, the risk fields, `protected_groups`
+ * and `match_all` all describe a CHANGE. A proposed contract
  * is not a change, so there was nothing for a rule to match. Six of the eight
  * documented example policies end in `match_all: true -> ALLOW`, so each of
  * them would have authorized any agent-authored scope: the examples would have

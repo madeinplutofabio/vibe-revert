@@ -49,7 +49,6 @@ function rule(overrides: Record<string, unknown> = {}): Record<string, unknown> 
 describe("PolicyPredicate", () => {
   it("accepts any single narrowing key", () => {
     expect(PolicyPredicateSchema.safeParse({ paths: ["src/**"] }).success).toBe(true);
-    expect(PolicyPredicateSchema.safeParse({ adds_dependency: true }).success).toBe(true);
     expect(PolicyPredicateSchema.safeParse({ risk_at_or_above: "high" }).success).toBe(true);
     expect(PolicyPredicateSchema.safeParse({ change_types: ["deleted"] }).success).toBe(true);
     expect(
@@ -361,7 +360,6 @@ describe("shared predicate rules", () => {
       { change_types: ["added"] },
       { risk_categories: ["secrets"] },
       { risk_at_or_above: "high" },
-      { adds_dependency: true },
       { protected_groups: ["project.ci"] },
     ];
     expect(present).toHaveLength(POLICY_PREDICATE_NARROWING_KEYS.length);
@@ -370,8 +368,6 @@ describe("shared predicate rules", () => {
       expect(predicateMatchAllIsExclusive({ ...predicate, match_all: true })).toBe(false);
     }
 
-    // `false` is a DECLARED value, not an absent one.
-    expect(predicateDeclaresSomething({ adds_dependency: false })).toBe(true);
     expect(predicateDeclaresSomething({ match_all: true })).toBe(true);
     expect(predicateMatchAllIsExclusive({ match_all: true })).toBe(true);
   });
@@ -381,5 +377,26 @@ describe("shared predicate rules", () => {
     expect(PolicyPredicateSchema.safeParse({ match_all: true, paths: ["a/**"] }).success).toBe(
       false,
     );
+  });
+});
+
+describe("adds_dependency is REFUSED, not ignored (M 0.9.0)", () => {
+  it("refuses a predicate carrying it", () => {
+    expect(PolicyPredicateSchema.safeParse({ adds_dependency: true }).success).toBe(false);
+    expect(PolicyPredicateSchema.safeParse({ adds_dependency: false }).success).toBe(false);
+  });
+
+  it("refuses it beside a valid key, so it is not merely dropped", () => {
+    // A strict object rejects the whole value rather than keeping the good
+    // half, which is the difference between refused and ignored.
+    expect(
+      PolicyPredicateSchema.safeParse({ paths: ["src/**"], adds_dependency: true }).success,
+    ).toBe(false);
+  });
+
+  it("drops it from the predicate key registry and the narrowing list", () => {
+    expect(POLICY_PREDICATE_KEYS).not.toContain("adds_dependency");
+    expect([...POLICY_PREDICATE_NARROWING_KEYS]).not.toContain("adds_dependency");
+    expect(POLICY_PREDICATE_KEYS).toHaveLength(7);
   });
 });
