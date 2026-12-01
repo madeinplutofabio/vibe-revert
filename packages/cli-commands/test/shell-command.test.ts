@@ -608,7 +608,7 @@ describe("viberevert shell (integration matrix)", () => {
         await readFile(join(tmpRoot, ".viberevert", "sessions", sessionId, "session.json"), "utf8"),
       ),
     );
-    expect(session.task).toBe("refactor auth");
+    expect(session.intent).toEqual({ channel: "cli", text: "refactor auth" });
   });
 
   it("(16b) empty/whitespace --task -> exit 1 before the loop, no session state", async () => {

@@ -97,12 +97,17 @@ import {
   SessionAlreadyActiveError,
 } from "@viberevert/core";
 import { EndStateChangedDuringCaptureError } from "@viberevert/git";
+import type { FreshSessionIntent } from "@viberevert/session-format";
 
 import type { CommandsPolicyConfig } from "../command-guard.js";
 import { truncateIdForDisplay } from "../format.js";
 import { ConcurrentOperationError, formatConcurrentOperationRefusal } from "../locks.js";
 import { endSessionOperation } from "../operations/end-session.js";
-import { START_LOCK_REL, startSessionOperation } from "../operations/start-session.js";
+import {
+  cliCapturedIntent,
+  START_LOCK_REL,
+  startSessionOperation,
+} from "../operations/start-session.js";
 import { RuntimeEnvInvalidError, resolveNowForCliTimestamp } from "../runtime-env.js";
 import { createHostExecutablePathResolver } from "./executable-probe.js";
 import {
@@ -1231,7 +1236,12 @@ export interface G3BackedPtyShellSessionOps {
   readonly startSessionOperation: (input: {
     readonly cwd: string;
     readonly lockCommand: string;
-    readonly task?: string;
+    // M 0.9.0 step 5b: structured intent, matching
+    // `StartSessionOperationOpts`. This interface is a hand-written structural
+    // duplicate of that type, so it does NOT fail to compile when the real one
+    // changes shape: the conditional spread at the call site means TypeScript
+    // never runs an excess-property check. The ops test is what caught it.
+    readonly intent?: FreshSessionIntent;
     readonly loadedConfig?: Config;
   }) => Promise<{ readonly sessionId: string }>;
   readonly endSessionOperation: (input: {
@@ -1417,7 +1427,7 @@ export function createG3BackedPtyShellSession(
         cwd,
         lockCommand: PTY_LOCK_COMMAND,
         loadedConfig: config,
-        ...(task !== undefined ? { task } : {}),
+        ...(task !== undefined ? { intent: cliCapturedIntent(task) } : {}),
       });
       sessionId = started.sessionId;
     } catch (err) {

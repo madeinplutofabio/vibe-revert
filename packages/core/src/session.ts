@@ -108,6 +108,8 @@ import {
   ActiveSessionLockSchema,
   type AuthoritySnapshot,
   type EvaluationSnapshot,
+  type FreshSessionIntent,
+  FreshSessionIntentSchema,
   initialAuthorityDigest,
   isSafeStoredRelativePath,
   SESSION_STATE_SCHEMA_VERSION,
@@ -183,8 +185,21 @@ export interface StartSessionOpts {
    * core never calls `new Date()` internally.
    */
   readonly startedAt: string;
-  /** Optional human task description from `--task "..."`. */
-  readonly task?: string;
+  /**
+   * M 0.9.0 step 5b: what the session was asked to do, and through which
+   * capture channel it arrived. Replaces the former bare `task?: string`.
+   *
+   * `FreshSessionIntent`, so `legacy_unattributed` is UNREACHABLE here: that
+   * channel exists only on records lifted from 1.0, and a fresh session
+   * claiming it would be asserting that its own capture route is unknown.
+   * Validated on the start path, not merely typed.
+   *
+   * The CALLER names the channel, which is the whole point of the structure:
+   * the CLI declares `cli` and the MCP tool declares `integration`. Core
+   * resolves nothing. The channel is caller-declared and unverified, so it is
+   * context and never provenance.
+   */
+  readonly intent?: FreshSessionIntent;
   /** Raw `git status --porcelain=v1` text (per D8 — fetched by CLI from git). */
   readonly beforeStatusText: string;
   /** Optional agent command (reserved for M G2 wrapper mode). */
@@ -620,7 +635,9 @@ export async function startSessionWithIo(
     session_id: opts.sessionId,
     checkpoint_id: opts.checkpointId,
     started_at: opts.startedAt,
-    ...(opts.task !== undefined ? { task: opts.task } : {}),
+    // Validated, not just typed: the type keeps `legacy_unattributed` out at
+    // compile time, and this keeps it out of a JavaScript caller too.
+    ...(opts.intent !== undefined ? { intent: FreshSessionIntentSchema.parse(opts.intent) } : {}),
     ...(opts.agentCommand !== undefined ? { agent_command: opts.agentCommand } : {}),
     before_status_path: beforeStatusPathRel,
     commands_log_path: commandsLogPathRel,
@@ -694,7 +711,10 @@ export async function startSessionWithIo(
     session_id: opts.sessionId,
     checkpoint_id: opts.checkpointId,
     started_at: opts.startedAt,
-    ...(opts.task !== undefined ? { task: opts.task } : {}),
+    // The lock's `task` is a DISPLAY PROJECTION of the record's intent text,
+    // taken from `validated` rather than from `opts` so the two cannot disagree
+    // about what was stored. A test asserts the equality.
+    ...(validated.intent !== undefined ? { task: validated.intent.text } : {}),
   };
   const validatedLock = ActiveSessionLockSchema.parse(lock);
   const lockBytes = Buffer.from(JSON.stringify(validatedLock, null, 2), "utf8");
@@ -1301,7 +1321,11 @@ export async function listSessions(repoRoot: string): Promise<ListSessionsResult
       status: isEnded ? "ended" : "active",
       started_at: session.started_at,
       ended_at: session.ended_at ?? null,
-      task: session.task ?? null,
+      // A display projection of the intent text. The summary deliberately does
+      // NOT surface the capture channel: `viberevert sessions` is a one-line-
+      // per-session listing, and the channel is caller-declared context rather
+      // than something a reader can act on.
+      task: session.intent?.text ?? null,
       path: sessionDirRel,
     });
   }

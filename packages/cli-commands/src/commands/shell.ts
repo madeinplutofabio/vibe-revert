@@ -124,7 +124,11 @@ import { type CommandsPolicyConfig, evaluateCommandPolicy } from "../command-gua
 import { truncateIdForDisplay } from "../format.js";
 import { ConcurrentOperationError, formatConcurrentOperationRefusal } from "../locks.js";
 import { endSessionOperation } from "../operations/end-session.js";
-import { START_LOCK_REL, startSessionOperation } from "../operations/start-session.js";
+import {
+  cliCapturedIntent,
+  START_LOCK_REL,
+  startSessionOperation,
+} from "../operations/start-session.js";
 import { RuntimeEnvInvalidError, resolveNowForCliTimestamp } from "../runtime-env.js";
 import { createRunPtyShellDeps, runPtyShell } from "./shell-pty.js";
 import { tokenizeShellLine } from "./shell-tokenize.js";
@@ -365,7 +369,7 @@ export class ShellCommand extends Command {
         cwd: invocationCwd,
         lockCommand: "viberevert shell",
         loadedConfig,
-        ...(task !== undefined ? { task } : {}),
+        ...(task !== undefined ? { intent: cliCapturedIntent(task) } : {}),
       });
       sessionId = started.sessionId;
     } catch (err) {

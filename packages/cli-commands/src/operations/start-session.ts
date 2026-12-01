@@ -64,8 +64,8 @@
 // Input validation boundary
 // =============================================================================
 //
-// This operation accepts `opts.task` as-is. CLI flag-parse and MCP Zod
-// `inputSchema` MUST reject empty/whitespace-only task BEFORE calling.
+// This operation accepts `opts.intent` as-is. CLI flag-parse and MCP Zod
+// `inputSchema` MUST reject empty/whitespace-only task text BEFORE calling.
 // The operation remains defensive-light to avoid double-validation
 // drift between the two callers.
 
@@ -86,6 +86,7 @@ import { createCheckpoint, getStatusPorcelainText } from "@viberevert/git";
 import {
   type EvaluationSnapshot,
   EvaluationSnapshotSchema,
+  type FreshSessionIntent,
   normalizeStringArray,
 } from "@viberevert/session-format";
 
@@ -182,13 +183,43 @@ async function buildEvaluationSnapshot(
   return EvaluationSnapshotSchema.parse(snapshot);
 }
 
+/**
+ * Build the intent record for a task captured through the VibeRevert CLI.
+ *
+ * One place declares the `cli` channel, so the four CLI entry points
+ * (`start`, `run`, `shell`, and the PTY shell) cannot drift to different
+ * labels for the same route.
+ *
+ * `cli` is the capture CHANNEL, not an actor: an agent can invoke
+ * `viberevert start --task`, so this asserts how the text arrived and nothing
+ * about who supplied it. Caller-declared and unverified.
+ */
+export function cliCapturedIntent(text: string): FreshSessionIntent {
+  return { channel: "cli", text };
+}
+
 export type StartSessionOperationOpts = {
   /** Directory to resolve the repo root from. Caller-supplied; the
    *  operation MUST NOT read `process.cwd()`. */
   cwd: string;
-  /** Optional human-readable task description. Caller MUST pre-validate
-   *  (non-empty, non-whitespace) — operation does not re-validate. */
-  task?: string;
+  /**
+   * M 0.9.0 step 5b: what the session was asked to do, and the capture channel
+   * it arrived through. Replaces the former `task?: string`.
+   *
+   * Structured HERE rather than one layer down, because this is the layer where
+   * the CLI and the MCP tool diverge: the CLI declares `cli`, the MCP tool
+   * declares `integration` with id `mcp`. A bare string would have forced the
+   * channel to be guessed inside core, which is exactly the fabricated
+   * attribution the design avoids.
+   *
+   * `FreshSessionIntent`, so `legacy_unattributed` is unreachable: only a 1.0
+   * lift produces that channel. The channel is CALLER-DECLARED and unverified,
+   * so it is context and never provenance.
+   *
+   * Caller MUST pre-validate the text as non-blank; core re-validates the whole
+   * intent against `FreshSessionIntentSchema` on the start path.
+   */
+  intent?: FreshSessionIntent;
   /** Optional agent command for M G2 wrapper mode (`viberevert run`):
    *  the normalized joined child command. Threads into core's
    *  `StartSessionOpts.agentCommand` and persists as
@@ -319,7 +350,7 @@ export async function startSessionOperation(
         startedAt,
         beforeStatusText,
         evaluationSnapshot,
-        ...(opts.task !== undefined ? { task: opts.task } : {}),
+        ...(opts.intent !== undefined ? { intent: opts.intent } : {}),
         ...(opts.agentCommand !== undefined ? { agentCommand: opts.agentCommand } : {}),
       });
     } catch (err) {
@@ -341,10 +372,14 @@ export async function startSessionOperation(
   // byte-identical lock metadata to the pre-extraction StartCommand.
   // MCP handlers pass `lockCommand: "viberevert mcp start_session"` to
   // keep D22 concurrent-operation refusal copy truthful.
+  // The label embeds the intent TEXT, JSON-encoded, which is what it did with
+  // `task` before step 5b. Byte-identical for the same input, so D22 lock
+  // metadata is unchanged. The capture channel is deliberately not included:
+  // this string exists to tell a user which command holds the lock.
   const command =
     opts.lockCommand ??
-    (opts.task !== undefined
-      ? `viberevert start --task ${JSON.stringify(opts.task)}`
+    (opts.intent !== undefined
+      ? `viberevert start --task ${JSON.stringify(opts.intent.text)}`
       : "viberevert start");
   const lockInfo: LockInfo = {
     pid: process.pid,

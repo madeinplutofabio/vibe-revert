@@ -120,17 +120,21 @@ describe("start_session handler: input validation", () => {
     // check is what actually locks the "omit task entirely when
     // absent" decision in the handler.
     const opts = mockedStartSession.mock.calls[0]?.[0];
+    expect(opts).not.toHaveProperty("intent");
+    // The pre-5b spelling must not reappear either.
     expect(opts).not.toHaveProperty("task");
   });
 
-  it("non-empty task passes; operation called exactly once with cwd + task + lockCommand", async () => {
+  it("non-empty task passes; operation called once with cwd + integration intent + lockCommand", async () => {
     mockedStartSession.mockResolvedValueOnce(DEFAULT_RESULT);
     const env = await handler({ task: "fix auth bug" }, { repoRoot: ABS_REPO_ROOT });
     expect(env.ok).toBe(true);
     expect(mockedStartSession).toHaveBeenCalledTimes(1);
     expect(mockedStartSession).toHaveBeenCalledWith({
       cwd: ABS_REPO_ROOT,
-      task: "fix auth bug",
+      // M 0.9.0 step 5b: the MCP tool declares the `integration` CHANNEL, which
+      // is what distinguishes a task captured here from one typed at the CLI.
+      intent: { channel: "integration", integration_id: "mcp", text: "fix auth bug" },
       lockCommand: "viberevert mcp start_session",
     });
   });
@@ -149,6 +153,24 @@ describe("start_session handler: input validation", () => {
 
   it("tab/newline-only task rejected with INVALID_TOOL_INPUT", async () => {
     const env = await handler({ task: "\t\n " }, { repoRoot: ABS_REPO_ROOT });
+    expectInvalidToolInput(env);
+    expect(mockedStartSession).not.toHaveBeenCalled();
+  });
+
+  it("task containing a NUL rejected with INVALID_TOOL_INPUT; operation not called", async () => {
+    // M 0.9.0 step 5b. A JSON string can carry `\u0000`, and core would refuse
+    // it too, but as a late internal validation error. Rejecting it HERE makes
+    // it the INVALID_TOOL_INPUT an agent can act on, and keeps the operation
+    // from being entered at all.
+    const env = await handler({ task: `audit${"\u0000"}payments` }, { repoRoot: ABS_REPO_ROOT });
+    expectInvalidToolInput(env);
+    expect(mockedStartSession).not.toHaveBeenCalled();
+  });
+
+  it("surrounding non-whitespace text does not excuse an embedded NUL", async () => {
+    // The `/\S/` check above passes on this input, so without the explicit NUL
+    // refusal it would reach the operation.
+    const env = await handler({ task: `a${"\u0000"}b` }, { repoRoot: ABS_REPO_ROOT });
     expectInvalidToolInput(env);
     expect(mockedStartSession).not.toHaveBeenCalled();
   });
@@ -178,7 +200,8 @@ describe("start_session handler: input validation", () => {
     expect(mockedStartSession).toHaveBeenCalledTimes(1);
     expect(mockedStartSession).toHaveBeenCalledWith({
       cwd: ABS_REPO_ROOT,
-      task: "fix auth bug",
+      // Trimmed before the intent is built, so the stored text is clean.
+      intent: { channel: "integration", integration_id: "mcp", text: "fix auth bug" },
       lockCommand: "viberevert mcp start_session",
     });
   });

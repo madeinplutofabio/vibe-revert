@@ -31,6 +31,7 @@ import { AuthoritySnapshotSchema } from "./authority-snapshot.js";
 import { EvaluationSnapshotSchema } from "./evaluation-snapshot.js";
 import { deriveFindingId, FindingIdSchema } from "./finding-identity.js";
 import { RiskLevelSchema } from "./risk-level.js";
+import { liftLegacyTaskToIntent, SessionIntentSchema } from "./session-intent.js";
 import { SCHEMA_VERSION } from "./version.js";
 
 // Re-exported so `src/index.ts` keeps sourcing the public helpers from this
@@ -574,7 +575,15 @@ const SessionStateBaseSchema = z.strictObject({
   checkpoint_id: nonBlankString,
   started_at: z.iso.datetime({ offset: true, precision: 0 }),
   ended_at: z.iso.datetime({ offset: true, precision: 0 }).optional(),
-  task: nonBlankString.optional(),
+  // M 0.9.0 step 5b: replaces the bare optional `task`, which recorded the text
+  // and nothing about where it came from.
+  //
+  // CONTEXT, never authority. It lives here and NOT inside
+  // `authority_snapshot`, and `initialAuthorityDigest` does not cover it, so
+  // changing the intent text cannot change what the session is judged against.
+  //
+  // The channel is CALLER-DECLARED and unverified. See `session-intent.ts`.
+  intent: SessionIntentSchema.optional(),
   agent_command: nonBlankString.optional(),
   before_status_path: safeStoredRelativePath,
   after_status_path: safeStoredRelativePath.optional(),
@@ -690,16 +699,26 @@ export const SessionStateSchema = SessionStateBaseSchema.refine(
 export type SessionState = z.infer<typeof SessionStateSchema>;
 
 /**
- * The 1.0 session record: everything 1.1 has except `authority_snapshot`, with
- * the older version literal.
+ * The 1.0 session record: no `authority_snapshot`, no `intent`, a bare
+ * optional `task` instead, and the older version literal.
  *
- * Strict, and the omission is load-bearing. A file claiming `1.0` while
- * carrying an `authority_snapshot` is REJECTED by both branches of the reader
- * below: this one refuses the unknown key, and the 1.1 branch refuses the
- * version. A mislabeled artifact is never quietly accepted as legacy.
+ * Strict, and both omissions are load-bearing. A file claiming `1.0` while
+ * carrying an `authority_snapshot` or an `intent` is REJECTED by both branches
+ * of the reader below: this one refuses the unknown key, and the 1.1 branch
+ * refuses the version. A mislabeled artifact is never quietly accepted as
+ * legacy.
+ *
+ * `task` keeps `nonBlankString`, the validator that shipped. It accepts a NUL,
+ * so tightening it here would make a schema-valid 1.0 artifact unreadable.
  */
-const SessionStateSchema1_0 = SessionStateBaseSchema.omit({ authority_snapshot: true })
-  .extend({ schema_version: z.literal(SESSION_STATE_SCHEMA_VERSION_1_0) })
+const SessionStateSchema1_0 = SessionStateBaseSchema.omit({
+  authority_snapshot: true,
+  intent: true,
+})
+  .extend({
+    schema_version: z.literal(SESSION_STATE_SCHEMA_VERSION_1_0),
+    task: nonBlankString.optional(),
+  })
   .refine(endedAtPairedWithAfterStatus, ENDED_AT_PAIRING)
   .refine(zSnapshotOnlyOnEndedSession, Z_SNAPSHOT_COUPLING)
   .refine(contributionPathPairedWithDigest, CONTRIBUTION_PAIRING)
@@ -714,10 +733,17 @@ const SessionStateSchema1_0 = SessionStateBaseSchema.omit({ authority_snapshot: 
  * that emitted `1.0` would be silently normalized and pass a version check it
  * should have failed.
  *
- * The lift sets the version and nothing else. Unlike the report wrapper's
- * normalization, the result is an ordinary `SessionState` with no separate read
- * model, because a `1.1` session with no authority is a legitimate persistable
- * state while a report's legacy `rule_provenance: null` was not.
+ * The lift sets the version and relabels `task` as an intent on the
+ * `legacy_unattributed` channel, carrying the text through unchanged. It does
+ * nothing else. Unlike the report wrapper's normalization, the result is an
+ * ordinary `SessionState` with no separate read model, because a `1.1` session
+ * with no authority is a legitimate persistable state while a report's legacy
+ * `rule_provenance: null` was not.
+ *
+ * The channel is `legacy_unattributed` rather than `cli` because a 1.0 record
+ * cannot say which route it came through: the published 0.8 MCP
+ * `start_session` tool wrote `task` as well. Guessing would fabricate
+ * attribution.
  *
  * That choice is forced by keeping writers strict: `endSession` rebuilds the
  * record and parses it with `SessionStateSchema`, so a lift that preserved
@@ -731,12 +757,14 @@ const SessionStateSchema1_0 = SessionStateBaseSchema.omit({ authority_snapshot: 
  */
 export const SessionStateAnyVersionSchema = z.union([
   SessionStateSchema,
-  SessionStateSchema1_0.transform(
-    (legacy): SessionState => ({
-      ...legacy,
+  SessionStateSchema1_0.transform((legacy): SessionState => {
+    const { task, ...rest } = legacy;
+    return {
+      ...rest,
       schema_version: SESSION_STATE_SCHEMA_VERSION,
-    }),
-  ),
+      ...(task !== undefined ? { intent: liftLegacyTaskToIntent(task) } : {}),
+    };
+  }),
 ]);
 
 /**
@@ -749,14 +777,24 @@ export const SessionStateAnyVersionSchema = z.union([
  * and duplicating it into the lock would create two copies of a
  * safety-critical record that could drift. The lock carries the session id,
  * which is all a reader needs to load the authoritative record.
+ *
+ * M 0.9.0 step 5b: `task` is now declared HERE rather than picked from the
+ * base, because the base carries a structured `intent` instead. The lock keeps
+ * the flat text because it is a DISPLAY PROJECTION, read only for refusal copy
+ * such as "a session is already active", where the channel is noise. A test
+ * asserts a freshly written lock's `task` equals `SessionState.intent.text`, so
+ * the projection cannot drift from the record it mirrors.
+ *
+ * `nonBlankString`, not `persistedFreeText`: this schema also reads 1.0 locks
+ * through the any-version reader below, and tightening it would reject a
+ * schema-valid shipped artifact.
  */
 export const ActiveSessionLockSchema = SessionStateBaseSchema.pick({
   schema_version: true,
   session_id: true,
   checkpoint_id: true,
   started_at: true,
-  task: true,
-});
+}).extend({ task: nonBlankString.optional() });
 export type ActiveSessionLock = z.infer<typeof ActiveSessionLockSchema>;
 
 /** The 1.0 lock: identical fields, older version literal. */

@@ -482,7 +482,14 @@ async function resolveFromSessionId(
     startedAt: session.started_at,
     reportId: sessionId, // D31 identity: session_bound reuses session id
     stagedOnly: false,
-    ...(session.task !== undefined ? { task: session.task } : {}),
+    // M 0.9.0 step 5b: the evaluation task DEFAULTS to the stored intent text.
+    // Only the text, because an evaluation task is a string the checks engine
+    // tokenizes; the capture channel is not an input to anything.
+    //
+    // `check --task` still overrides this downstream, and that override does
+    // NOT rewrite the stored intent. Step 12 owes the report the provenance to
+    // tell the two apart, because `SessionReport.task` alone cannot.
+    ...(session.intent !== undefined ? { task: session.intent.text } : {}),
     sessionContext: {
       // Conditional spread, not `evaluationSnapshot: session.evaluation_snapshot`:
       // under exactOptionalPropertyTypes an explicitly-present `undefined` is a

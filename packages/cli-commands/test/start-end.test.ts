@@ -157,7 +157,9 @@ async function setupActiveSession(opts: {
     session_id: opts.sessionId,
     checkpoint_id: checkpointId,
     started_at: opts.startedAt,
-    ...(opts.task !== undefined ? { task: opts.task } : {}),
+    // M 0.9.0 step 5b: the session record carries structured intent; the
+    // lock fixture below still carries the flat `task` projection.
+    ...(opts.task !== undefined ? { intent: { channel: "cli" as const, text: opts.task } } : {}),
     before_status_path: `.viberevert/sessions/${opts.sessionId}/before-status.txt`,
     commands_log_path: `.viberevert/sessions/${opts.sessionId}/commands.log`,
   };
@@ -326,7 +328,7 @@ describe("end command", () => {
     expect(session.session_id).toBe(SESSION_ID);
     expect(session.checkpoint_id).toBe(checkpointId);
     expect(session.started_at).toBe(STARTED_AT);
-    expect(session.task).toBe("Add yearly billing");
+    expect(session.intent).toEqual({ channel: "cli", text: "Add yearly billing" });
 
     // after-status.txt exists and is readable
     const afterStatus = await readFile(
@@ -514,7 +516,7 @@ describe("start command", () => {
     expect(session.session_id).toBe(sessionId);
     expect(session.checkpoint_id).toBe(lock.checkpoint_id);
     expect(session.ended_at).toBeUndefined();
-    expect(session.task).toBeUndefined();
+    expect(session.intent).toBeUndefined();
 
     // No leftover .tmp-sess_* dir
     const tmpEntries = entries.filter((e) => e.startsWith(".tmp-"));
@@ -544,7 +546,7 @@ describe("start command", () => {
     const session = SessionStateSchema.parse(
       JSON.parse(await readFile(join(sessionsDir, sessionId, "session.json"), "utf8")),
     );
-    expect(session.task).toBe("Add yearly billing");
+    expect(session.intent).toEqual({ channel: "cli", text: "Add yearly billing" });
   });
 
   it("refuses with exit 1 when .viberevert.yml is missing (D19)", async () => {

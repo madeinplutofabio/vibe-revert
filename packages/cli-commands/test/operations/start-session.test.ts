@@ -43,6 +43,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { LockInfo } from "../../src/locks.js";
 import {
+  cliCapturedIntent,
   type StartSessionOperationResult,
   startSessionOperation,
 } from "../../src/operations/start-session.js";
@@ -266,14 +267,17 @@ describe("startSessionOperation — D22 lock metadata (mocked locks boundary)", 
   });
 
   it("uses the JSON-stringified --task literal when task is supplied without lockCommand", async () => {
-    const info = await captureLockInfoOnce({ cwd: tmpRoot, task: "fix auth flow" });
+    const info = await captureLockInfoOnce({
+      cwd: tmpRoot,
+      intent: cliCapturedIntent("fix auth flow"),
+    });
     expect(info.command).toBe('viberevert start --task "fix auth flow"');
   });
 
   it("uses the lockCommand override when supplied (MCP path), ignoring task entirely for label purposes", async () => {
     const info = await captureLockInfoOnce({
       cwd: tmpRoot,
-      task: "fix auth flow",
+      intent: cliCapturedIntent("fix auth flow"),
       lockCommand: "viberevert mcp start_session",
     });
     expect(info.command).toBe("viberevert mcp start_session");

@@ -67,6 +67,7 @@ describe("ShellCommand REPL captured-task (M G4 Step 4f)", () => {
     expect(vi.mocked(startSessionOperation)).toHaveBeenCalledTimes(1);
     expect(captured).toBeDefined();
     expect(taskReads).toBe(1); // this.task read exactly once across the whole method
-    expect(captured?.task).toBe("repl task"); // captured value threaded into session start
+    // The captured value is threaded into session start AS A cli-CHANNEL INTENT.
+    expect(captured?.intent).toEqual({ channel: "cli", text: "repl task" });
   });
 });

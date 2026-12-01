@@ -230,6 +230,38 @@ The authority expansion event does get its own axis, because it is a standalone
 artifact that no older reader has ever seen, which is why it starts at `1.0`
 with no any-version reader.
 
+### Session intent replaced the bare `task` field
+
+`session.json` records what the session was asked to do as a structured
+`intent`, not the flat `task` string it carried through 0.8:
+
+```json
+"intent": { "channel": "cli", "text": "fix the auth flow" }
+```
+
+`channel` is the **capture channel**: `cli`, `integration` (with an
+`integration_id`, for example `mcp`), or `legacy_unattributed`.
+
+**It is a channel, not an actor.** An agent can invoke
+`viberevert start --task`, so `cli` says how the text arrived and nothing about
+who supplied it. **It is also caller-declared and unverified**: a program
+calling `@viberevert/core` directly can label the channel however it likes, so
+treat it as context, never as provenance or authority.
+
+`legacy_unattributed` appears only on a record **lifted from 1.0**, where the
+channel was never recorded. A fresh session cannot declare it. The lift uses it
+rather than guessing `cli`, because 0.8's MCP `start_session` tool wrote `task`
+too, so a 1.0 record genuinely cannot say which route it came through.
+
+**Intent is context, never authority.** It lives beside `authority_snapshot`,
+never inside it, and the authority digest does not cover it, so changing the
+intent text cannot change what a session is judged against.
+
+Two surfaces still spell it `task`, and both are display projections of
+`intent.text`: `active-session.json`, for the "a session is already active"
+refusal, and the task field on a report. The `--task` flag and the MCP `task`
+input are unchanged.
+
 ### The 0.9.0 scope and policy vocabulary is PROVISIONAL during the beta series
 
 The scope contract, the project-policy rule vocabulary and the reason-code names

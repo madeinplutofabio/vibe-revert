@@ -60,6 +60,20 @@ const INFLIGHT = fixture("session-inflight.json");
 const ENDED = fixture("session-ended.json");
 const LOCK = fixture("active-session.json");
 
+/**
+ * The in-flight fixture as a CURRENT record: version bumped, and the bare
+ * `task` replaced by structured intent.
+ *
+ * Built by hand rather than taken from the lift, so a test comparing the two
+ * is comparing independent values.
+ */
+const { task: INFLIGHT_TASK, ...INFLIGHT_WITHOUT_TASK } = INFLIGHT;
+const CURRENT = {
+  ...INFLIGHT_WITHOUT_TASK,
+  schema_version: SESSION_STATE_SCHEMA_VERSION,
+  intent: { channel: "cli" as const, text: String(INFLIGHT_TASK) },
+};
+
 const CONTRACT = SessionScopeContractSchema.parse({
   paths: { allowed: ["src/**"], denied: [], protected: [] },
 });
@@ -111,11 +125,11 @@ describe("the any-version readers lift 1.0 to 1.1", () => {
   });
 
   it("preserves every other field verbatim", () => {
-    // The lift touches the version and nothing else. A normalization that
-    // dropped `contribution_sha256` would break selective rollback for exactly
-    // the sessions this exists to keep readable.
+    // The lift touches the version and relabels `task` as an intent. Nothing
+    // else moves: a normalization that dropped `contribution_sha256` would
+    // break selective rollback for exactly the sessions this keeps readable.
     const parsed = SessionStateAnyVersionSchema.parse(ENDED);
-    const { schema_version: _dropped, ...rest } = ENDED;
+    const { schema_version: _version, task: _task, ...rest } = ENDED;
     for (const [key, value] of Object.entries(rest)) {
       expect(parsed[key as keyof typeof parsed], `${key} must survive the lift`).toEqual(value);
     }
@@ -128,6 +142,60 @@ describe("the any-version readers lift 1.0 to 1.1", () => {
     expect(parsed.authority_snapshot).toBeUndefined();
   });
 
+  it("relabels a legacy task as an UNATTRIBUTED intent", () => {
+    // Not `cli`. A 1.0 record cannot say which route it came through, because
+    // the published 0.8 MCP `start_session` tool wrote `task` as well, so
+    // guessing would fabricate attribution.
+    const parsed = SessionStateAnyVersionSchema.parse(INFLIGHT);
+    expect(parsed.intent).toEqual({
+      channel: "legacy_unattributed",
+      text: INFLIGHT.task,
+    });
+    expect(parsed).not.toHaveProperty("task");
+  });
+
+  it("leaves intent absent when the legacy record had no task", () => {
+    const { task: _dropped, ...noTask } = INFLIGHT;
+    const parsed = SessionStateAnyVersionSchema.parse(noTask);
+    expect(parsed.intent).toBeUndefined();
+  });
+
+  it("carries a NUL-bearing legacy task through the lift VERBATIM", () => {
+    // Synthetic, because the captured fixture will not contain one, and the
+    // escape rather than a raw byte so this source file stays text.
+    //
+    // This is the case that forced the legacy intent arm to keep
+    // `nonBlankString`: the shipped 1.0 schema accepted a NUL in `task`, so
+    // routing legacy text through the stricter atom would make a schema-valid
+    // artifact unreadable.
+    const task = `audit${"\u0000"}payments`;
+    const parsed = SessionStateAnyVersionSchema.parse({ ...INFLIGHT, task });
+    expect(parsed.intent).toEqual({ channel: "legacy_unattributed", text: task });
+  });
+
+  it("refuses a legacy record carrying BOTH task and intent", () => {
+    // A mislabeled artifact: the 1.0 branch has no `intent` key and is strict,
+    // and the 1.1 branch refuses the version.
+    expect(
+      SessionStateAnyVersionSchema.safeParse({
+        ...INFLIGHT,
+        intent: { channel: "cli", text: "x" },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("refuses a 1.1 record still carrying a bare task", () => {
+    // The shape a developer could hold between step 5a and 5b. Deliberately
+    // NOT lifted: an any-version branch for an unreleased intermediate shape
+    // would be permanent complexity bought for a transient state.
+    expect(
+      SessionStateAnyVersionSchema.safeParse({
+        ...INFLIGHT,
+        schema_version: SESSION_STATE_SCHEMA_VERSION,
+      }).success,
+    ).toBe(false);
+  });
+
   it("lifts the active lock too, which is the second artifact this constant moves", () => {
     const parsed = ActiveSessionLockAnyVersionSchema.parse(LOCK);
     expect(parsed.schema_version).toBe(SESSION_STATE_SCHEMA_VERSION);
@@ -138,19 +206,15 @@ describe("the any-version readers lift 1.0 to 1.1", () => {
   it("passes a genuine 1.1 record through untouched", () => {
     // The union tries the current branch first. If that order regressed, a
     // valid 1.1 record could be reported as a malformed 1.0 one.
-    const current = { ...INFLIGHT, schema_version: SESSION_STATE_SCHEMA_VERSION };
-    expect(SessionStateAnyVersionSchema.parse(current)).toEqual(current);
+    expect(SessionStateAnyVersionSchema.parse(CURRENT)).toEqual(CURRENT);
 
+    // The lock keeps the flat `task`: it is a display projection.
     const currentLock = { ...LOCK, schema_version: SESSION_STATE_SCHEMA_VERSION };
     expect(ActiveSessionLockAnyVersionSchema.parse(currentLock)).toEqual(currentLock);
   });
 
   it("accepts a 1.1 session carrying authority", () => {
-    const withAuthority = {
-      ...INFLIGHT,
-      schema_version: SESSION_STATE_SCHEMA_VERSION,
-      authority_snapshot: AUTHORITY,
-    };
+    const withAuthority = { ...CURRENT, authority_snapshot: AUTHORITY };
     expect(SessionStateSchema.safeParse(withAuthority).success).toBe(true);
     expect(SessionStateAnyVersionSchema.safeParse(withAuthority).success).toBe(true);
   });

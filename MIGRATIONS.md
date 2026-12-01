@@ -255,6 +255,62 @@ fix.
 need to go back, do it before starting new sessions under 0.9.0. Checkpoints,
 contributions, reports and rollback receipts are unaffected by this bump.
 
+### The same `1.1` also carries structured session intent
+
+`session.json` records what the session was asked to do as a structured
+`intent` rather than the flat `task` string, and both changes share the one
+version bump:
+
+```json
+"intent": { "channel": "cli", "text": "fix the auth flow" }
+```
+
+`channel` is `cli`, `integration` (with an `integration_id` such as `mcp`), or
+`legacy_unattributed`. It describes **how the text arrived**, not who supplied
+it: an agent can invoke `viberevert start --task`. It is **caller-declared and
+unverified**, so it is context rather than provenance.
+
+**Nothing to do.** A `1.0` session's `task` is lifted to
+`{ "channel": "legacy_unattributed", "text": <your task, unchanged> }`. The
+channel is `legacy_unattributed` rather than `cli` because 0.8's MCP
+`start_session` tool wrote `task` as well, so the record cannot say which route
+it came through, and guessing would invent attribution. Your text is carried
+through exactly, with no trimming or normalization.
+
+**`--task` and the MCP `task` input are unchanged.** So is the task shown by
+`viberevert sessions`, `viberevert end` and the "a session is already active"
+refusal: those read the intent text.
+
+**One tightening on new input.** A task containing a NUL character is now
+refused at the CLI and at the MCP tool boundary. Existing records containing one
+remain readable, because the 0.8 schema accepted them.
+
+**Two version constants did NOT move together, deliberately.** This bump is on
+the session axis. A revision inside an unreleased version is allowed because
+`1.1` has never shipped: the latest released VibeRevert is `0.8.0-beta.2`, which
+writes `1.0`. **Once `0.9.0-beta.N` ships, `1.1` is frozen** and any further
+change to it needs `1.2`.
+
+### Programmatic API changes, for consumers of the published packages
+
+No CLI flag and no MCP wire input changed, but two exported function signatures
+did. If you call the packages directly:
+
+| Package | Was | Now |
+|---|---|---|
+| `@viberevert/core` | `startSession({ task: "..." })` | `startSession({ intent: { channel: "cli", text: "..." } })` |
+| `@viberevert/cli-commands` | `startSessionOperation({ task: "..." })` | `startSessionOperation({ intent: cliCapturedIntent("...") })` |
+
+Both take a **fresh** intent, so `legacy_unattributed` is rejected: that channel
+exists only on lifted records. `cliCapturedIntent` is exported from
+`@viberevert/cli-commands` for the CLI channel; build the integration form
+directly as `{ channel: "integration", integration_id: "...", text: "..." }`.
+
+The structure stops at the operation layer rather than one level deeper, because
+that is where the CLI and the MCP tool diverge: a bare string would force the
+channel to be guessed inside core, which is exactly the invented attribution the
+lift avoids.
+
 **Verification at start, and what a failure leaves behind.** `viberevert start`
 now writes the session record, reads it back, and compares the exact bytes
 before the session becomes visible. Two outcomes are worth knowing:

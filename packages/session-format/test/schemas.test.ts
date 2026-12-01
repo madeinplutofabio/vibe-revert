@@ -812,7 +812,8 @@ describe("SessionStateSchema (D14)", () => {
     ...validInFlight,
     ended_at: "2026-05-04T11:15:42Z",
     after_status_path: ".viberevert/sessions/sess_01JV8Z0N6E9QABCDEFGHIJKLMN/after-status.txt",
-    task: "Add yearly billing",
+    // M 0.9.0 step 5b: structured intent replaced the bare `task`.
+    intent: { channel: "cli" as const, text: "Add yearly billing" },
     agent_command: "claude",
   };
 
@@ -824,8 +825,12 @@ describe("SessionStateSchema (D14)", () => {
     expect(SessionStateSchema.parse(validEnded)).toEqual(validEnded);
   });
 
-  it("accepts in-flight session WITH task and agent_command (still no ended_at/after_status_path)", () => {
-    const v = { ...validInFlight, task: "Add yearly billing", agent_command: "claude" };
+  it("accepts in-flight session WITH intent and agent_command (still no ended_at/after_status_path)", () => {
+    const v = {
+      ...validInFlight,
+      intent: { channel: "cli" as const, text: "Add yearly billing" },
+      agent_command: "claude",
+    };
     expect(SessionStateSchema.parse(v)).toEqual(v);
   });
 
@@ -860,8 +865,17 @@ describe("SessionStateSchema (D14)", () => {
     expect(() => SessionStateSchema.parse({ ...validInFlight, checkpoint_id: "   " })).toThrow();
   });
 
-  it("rejects whitespace-only optional task when supplied", () => {
-    expect(() => SessionStateSchema.parse({ ...validInFlight, task: "   " })).toThrow();
+  it("rejects whitespace-only optional intent text when supplied", () => {
+    expect(() =>
+      SessionStateSchema.parse({
+        ...validInFlight,
+        intent: { channel: "cli", text: "   " },
+      }),
+    ).toThrow();
+  });
+
+  it("rejects a bare task, which structured intent replaced", () => {
+    expect(() => SessionStateSchema.parse({ ...validInFlight, task: "x" })).toThrow();
   });
 
   it("rejects whitespace-only optional agent_command when supplied", () => {
@@ -1062,7 +1076,7 @@ describe("JSON Schema exports", () => {
       "checkpoint_id",
       "started_at",
       "ended_at",
-      "task",
+      "intent",
       "agent_command",
       "before_status_path",
       "after_status_path",

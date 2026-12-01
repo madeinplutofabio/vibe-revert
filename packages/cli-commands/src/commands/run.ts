@@ -114,7 +114,11 @@ import { type CommandsPolicyConfig, evaluateCommandPolicy } from "../command-gua
 import { truncateIdForDisplay } from "../format.js";
 import { ConcurrentOperationError, formatConcurrentOperationRefusal } from "../locks.js";
 import { endSessionOperation } from "../operations/end-session.js";
-import { START_LOCK_REL, startSessionOperation } from "../operations/start-session.js";
+import {
+  cliCapturedIntent,
+  START_LOCK_REL,
+  startSessionOperation,
+} from "../operations/start-session.js";
 import { RuntimeEnvInvalidError } from "../runtime-env.js";
 import { classifyResolvedTarget, type ResolvedTargetKind } from "./command-launcher.js";
 import { createHostExecutablePathResolver } from "./executable-probe.js";
@@ -360,7 +364,7 @@ export class RunCommand extends Command {
         lockCommand,
         agentCommand: decision.normalized,
         loadedConfig,
-        ...(this.task !== undefined ? { task: this.task } : {}),
+        ...(this.task !== undefined ? { intent: cliCapturedIntent(this.task) } : {}),
       });
       sessionId = started.sessionId;
       startedAt = started.startedAt;

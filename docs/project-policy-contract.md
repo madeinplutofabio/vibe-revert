@@ -226,6 +226,54 @@ automatic weakening, and no side effect of an approved expansion on future
 sessions: after a session in which expansions were requested, approved and
 applied, the resolved policy for the next session is byte-identical to before.
 
+## Intent must not become authority, and one route is still open
+
+Session intent (what the session was asked to do) is **context and display
+material**. Drift is computed against the [scope contract](scope-contract.md),
+never from interpreting the intent text. That is enforced structurally today:
+intent is not part of the authority snapshot and the authority digest does not
+cover it.
+
+**One transitive route is not yet closed, and it is recorded rather than
+glossed.** The task-text-drift detector reads the intent text and emits
+findings. A policy predicate that consumes findings could therefore reach a
+decision influenced by intent, and refusing one category name would not close
+it, because `risk_at_or_above` reaches the same findings without naming a
+category.
+
+**The structural fix, owed before 0.9.0 ships:**
+
+1. Every finding rule is classified `authoritative_policy_eligible` or
+   `context_only`, with exact coverage over the rule registry.
+2. Task-text-drift rules are `context_only`.
+3. **Every detector that reads the intent text may emit only `context_only`
+   rules**, enforced by an architectural invariant over an exact allowlist of
+   intent-reading detectors, so a future one cannot become eligible by
+   omission.
+4. Every policy predicate that consumes findings receives only eligible
+   findings: category, risk threshold, aggregate risk, and any future finding
+   predicate.
+5. A report containing only task-text-drift findings cannot change any
+   decision, including under a generic `risk_at_or_above` rule.
+6. Policy explanation **names context-only findings as excluded**, not silently
+   absent.
+
+Nothing evaluates project policy today, so there is no live exposure.
+
+## Report task provenance, owed before 0.9.0 ships
+
+A report's task field can hold **either** the stored session intent **or** an
+explicit `check --task` override, and nothing in the artifact distinguishes
+them. The report must not present both as "what the session intended".
+
+Machine output must distinguish three things: the **stored session intent**, the
+**evaluation task inherited** from it, and an **explicit check-time override**.
+Until then, **a report's task field alone is never authoritative session
+intent**; the session record is.
+
+An explicit `check --task` override is an override only. It does not rewrite
+stored intent.
+
 ## Still owed by the configuration increment
 
 Recorded here because they are conditions on accepting public policy

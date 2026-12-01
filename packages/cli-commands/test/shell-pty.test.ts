@@ -2198,9 +2198,14 @@ describe("createG3BackedPtyShellSession -- open refusals (byte-identical G3 copy
 });
 
 describe("createG3BackedPtyShellSession -- open success + one-shot", () => {
-  it("records cwd + lockCommand + task and returns the session id", async () => {
+  it("records cwd + lockCommand + cli-channel intent and returns the session id", async () => {
     let recorded:
-      | { cwd: string; lockCommand: string; task?: string; loadedConfig?: Config }
+      | {
+          cwd: string;
+          lockCommand: string;
+          intent?: { channel: string; text: string };
+          loadedConfig?: Config;
+        }
       | undefined;
     const session = createG3BackedPtyShellSession({
       cwd: "/repo",
@@ -2221,14 +2226,21 @@ describe("createG3BackedPtyShellSession -- open success + one-shot", () => {
     expect(recorded).toEqual({
       cwd: "/repo",
       lockCommand: "viberevert shell --pty",
-      task: "do things",
+      // M 0.9.0 step 5b: the PTY shell is a CLI entry point, so it declares the
+      // `cli` capture channel like `start`, `run` and `shell`.
+      intent: { channel: "cli", text: "do things" },
       loadedConfig: OPS_DEFAULT_CONFIG,
     });
   });
 
-  it("omits task from the start call when none is given", async () => {
+  it("omits intent from the start call when no task is given", async () => {
     let recorded:
-      | { cwd: string; lockCommand: string; task?: string; loadedConfig?: Config }
+      | {
+          cwd: string;
+          lockCommand: string;
+          intent?: { channel: string; text: string };
+          loadedConfig?: Config;
+        }
       | undefined;
     const session = createG3BackedPtyShellSession({
       cwd: "/repo",
@@ -2245,6 +2257,8 @@ describe("createG3BackedPtyShellSession -- open success + one-shot", () => {
       lockCommand: "viberevert shell --pty",
       loadedConfig: OPS_DEFAULT_CONFIG,
     });
+    expect("intent" in (recorded ?? {})).toBe(false);
+    // The pre-5b spelling must not reappear either.
     expect("task" in (recorded ?? {})).toBe(false);
   });
 

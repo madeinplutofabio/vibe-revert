@@ -285,10 +285,24 @@ export {
   RuleLayerSchema,
   RuleOriginSchema,
 } from "./policy-decision.js";
-
 // M 0.9.0 step 13: rule provenance on the report wrapper.
 export type { RuleProvenance, RuleProvenanceEntry } from "./schemas.js";
 export { RuleProvenanceEntrySchema, RuleProvenanceSchema } from "./schemas.js";
+// M 0.9.0 step 5b: stored session intent, replacing `SessionState.task`.
+//
+// Intent is CONTEXT, never authority: it is not in `authority_snapshot` and
+// `initialAuthorityDigest` does not cover it. The `channel` and
+// `integration_id` are CALLER-DECLARED and unverified, so they describe a
+// capture route and must never be read as provenance.
+export type { FreshSessionIntent, SessionIntent } from "./session-intent.js";
+export {
+  FRESH_SESSION_INTENT_CHANNELS,
+  FreshSessionIntentSchema,
+  LIFT_ONLY_INTENT_CHANNEL,
+  liftLegacyTaskToIntent,
+  SESSION_INTENT_CHANNELS,
+  SessionIntentSchema,
+} from "./session-intent.js";
 
 // =============================================================================
 // M 0.9.0 step 0B: the scope and project-policy vocabulary

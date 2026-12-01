@@ -126,7 +126,7 @@ describe("byte equality catches the shape-valid mutations", () => {
   const MUTATIONS: readonly [string, SessionState][] = [
     ["checkpoint_id", sessionState({ checkpoint_id: "cp_01JV8Y7W2M7AABCDEFGHJKMNPR" })],
     ["started_at", sessionState({ started_at: "2026-12-01T12:30:30Z" })],
-    ["task appearing", sessionState({ task: "injected" })],
+    ["intent appearing", sessionState({ intent: { channel: "cli", text: "injected" } })],
     [
       "evaluation_snapshot",
       sessionState({

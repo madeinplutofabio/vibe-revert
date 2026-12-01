@@ -85,6 +85,13 @@ const startSessionInputSchema = z
       .regex(/\S/, {
         message: "task must not be empty or whitespace-only",
       })
+      // M 0.9.0 step 5b: a JSON string can carry `\u0000`, so the NUL is
+      // rejected HERE, at the tool boundary, as invalid tool input. Core would
+      // refuse it too, but as a late internal validation error rather than as
+      // the INVALID_TOOL_INPUT an agent can act on.
+      .refine((value) => !value.includes("\u0000"), {
+        message: "task must not contain a NUL character",
+      })
       .optional(),
   })
   .strict();
@@ -219,15 +226,22 @@ export const handler: ToolHandler<StartSessionData> = async (
   const task = parsed.data.task?.trim();
 
   try {
-    // Build operation opts. Omit `task` key entirely when absent so
-    // the field is undefined on the resulting object (cleaner TS
-    // than passing `task: undefined`). lockCommand is a fixed
-    // literal -- never templated with the raw task -- so D22 lock
-    // metadata cannot carry user input bytes.
+    // Build operation opts. Omit `intent` entirely when absent so the field is
+    // undefined on the resulting object (cleaner TS than passing
+    // `intent: undefined`). lockCommand is a fixed literal -- never templated
+    // with the raw task -- so D22 lock metadata cannot carry user input bytes.
+    //
+    // M 0.9.0 step 5b: the channel is `integration` with id `mcp`, which is
+    // what distinguishes a task captured here from one typed at the CLI. A 1.0
+    // record could not make that distinction, which is why its lift says
+    // `legacy_unattributed` rather than guessing. Both fields are
+    // caller-declared and unverified: context, never provenance.
     const result = await startSessionOperation({
       cwd: context.repoRoot,
       lockCommand: "viberevert mcp start_session",
-      ...(task !== undefined ? { task } : {}),
+      ...(task !== undefined
+        ? { intent: { channel: "integration" as const, integration_id: "mcp", text: task } }
+        : {}),
     });
     return {
       ok: true,

@@ -35,6 +35,7 @@ import { Command, Option } from "clipanion";
 import { truncateIdForDisplay } from "../format.js";
 import { ConcurrentOperationError } from "../locks.js";
 import {
+  cliCapturedIntent,
   START_LOCK_REL,
   type StartSessionOperationResult,
   startSessionOperation,
@@ -65,7 +66,7 @@ export class StartCommand extends Command {
     try {
       result = await startSessionOperation({
         cwd: process.cwd(),
-        ...(this.task !== undefined ? { task: this.task } : {}),
+        ...(this.task !== undefined ? { intent: cliCapturedIntent(this.task) } : {}),
       });
     } catch (err) {
       if (err instanceof RepoRootNotFoundError) {

@@ -373,7 +373,7 @@ describe("startSession", () => {
     expect(session.checkpoint_id).toBe(CHECKPOINT_ID);
     expect(session.started_at).toBe(NEWER_TS);
     expect(session.ended_at).toBeUndefined();
-    expect(session.task).toBeUndefined();
+    expect(session.intent).toBeUndefined();
     expect(session.agent_command).toBeUndefined();
     expect(session.before_status_path).toBe(`.viberevert/sessions/${NEWER_ID}/before-status.txt`);
     expect(session.commands_log_path).toBe(`.viberevert/sessions/${NEWER_ID}/commands.log`);
@@ -411,7 +411,7 @@ describe("startSession", () => {
       checkpointId: CHECKPOINT_ID,
       startedAt: NEWER_TS,
       beforeStatusText: "",
-      task: "Add yearly billing",
+      intent: { channel: "cli", text: "Add yearly billing" },
       agentCommand: "claude --dangerous",
       evaluationSnapshot: EVALUATION_SNAPSHOT,
     });
@@ -421,7 +421,7 @@ describe("startSession", () => {
         await readFile(join(repoRoot, ".viberevert", "sessions", NEWER_ID, "session.json"), "utf8"),
       ),
     );
-    expect(session.task).toBe("Add yearly billing");
+    expect(session.intent).toEqual({ channel: "cli", text: "Add yearly billing" });
     expect(session.agent_command).toBe("claude --dangerous");
 
     const lockRaw = await readFile(join(repoRoot, ".viberevert", "active-session.json"), "utf8");

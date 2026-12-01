@@ -162,7 +162,9 @@ async function writeSessionFixture(opts: {
           after_status_path: `.viberevert/sessions/${opts.sessionId}/after-status.txt`,
         }
       : {}),
-    ...(opts.task !== undefined ? { task: opts.task } : {}),
+    // M 0.9.0 step 5b: the session record carries structured intent; the
+    // lock fixture below still carries the flat `task` projection.
+    ...(opts.task !== undefined ? { intent: { channel: "cli" as const, text: opts.task } } : {}),
     before_status_path: `.viberevert/sessions/${opts.sessionId}/before-status.txt`,
     commands_log_path: `.viberevert/sessions/${opts.sessionId}/commands.log`,
   };

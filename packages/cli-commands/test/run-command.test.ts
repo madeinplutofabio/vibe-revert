@@ -397,7 +397,7 @@ describe("viberevert run (integration matrix)", () => {
         await readFile(join(tmpRoot, ".viberevert", "sessions", sessionId, "session.json"), "utf8"),
       ),
     );
-    expect(session.task).toBe("before label");
+    expect(session.intent).toEqual({ channel: "cli", text: "before label" });
     // --task did NOT leak into the child's recorded argv.
     const entries = await readCommandsLog(sessionId);
     expect(entries[0]?.["argv"]).toEqual(argv);
@@ -421,7 +421,7 @@ describe("viberevert run (integration matrix)", () => {
       ),
     );
     // run did NOT consume --task; the session carries no task.
-    expect(session.task).toBeUndefined();
+    expect(session.intent).toBeUndefined();
     // The child received --task after-label as its own args.
     const childArgv = JSON.parse(await readFile(join(tmpRoot, "child-argv.json"), "utf8"));
     expect(childArgv).toEqual(["--task", "after-label"]);
