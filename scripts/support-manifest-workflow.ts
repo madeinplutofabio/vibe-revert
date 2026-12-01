@@ -23,7 +23,22 @@ const MATRIX_OS_EXPRESSION = "${{ matrix.os }}";
 const MATRIX_NODE_EXPRESSION = "${{ matrix.node }}";
 const SOURCE_BUILD_IF = "matrix.source_build";
 const RELEASE_SMOKE_IF = "matrix.release_smoke";
-const COMPAT_CELL_KEYS = ["label", "os", "node", "source_build", "release_smoke"] as const;
+const COMPAT_CELL_KEYS = [
+  "label",
+  "os",
+  "node",
+  "queue_group",
+  "source_build",
+  "release_smoke",
+] as const;
+// The one platform whose cells are deliberately serialized against each other.
+// Everything else must have a group of its own, so a copy-paste that silently
+// serialized Linux or Windows is a violation rather than a slow build.
+const SERIALIZED_PLATFORM_PREFIX = "macos";
+// biome-ignore lint/suspicious/noTemplateCurlyInString: literal GitHub Actions expression, not a JS template
+const RUN_ID_EXPRESSION = "${{ github.run_id }}";
+// biome-ignore lint/suspicious/noTemplateCurlyInString: literal GitHub Actions expression, not a JS template
+const QUEUE_GROUP_EXPRESSION = "${{ matrix.queue_group }}";
 
 // The exact flag-gated steps the compat job must contain: step identity (name)
 // bound to its reserved condition. Each must occur exactly once, and NO other
@@ -95,6 +110,8 @@ interface ProfileEvidence {
 interface CellEvidence {
   readonly os: string;
   readonly node: string;
+  /** The per-cell serialization queue; see `validateCompatQueueGroups`. */
+  readonly queueGroup: string;
   readonly sourceBuild: boolean;
   readonly releaseSmoke: boolean;
 }
@@ -162,6 +179,90 @@ function validateCompatFlagSteps(steps: readonly unknown[], err: Err): void {
         `expected exactly one jobs.compat step named ${JSON.stringify(step.name)} gated by \`if: ${step.condition}\` (found ${count})`,
       );
     }
+  }
+}
+
+/**
+ * The per-cell serialization queue.
+ *
+ * `jobs.compat.concurrency.group` embeds `matrix.queue_group`, so cells sharing
+ * a value run one at a time while cells with distinct values stay parallel.
+ * That is what lets exactly one platform be serialized without throttling the
+ * whole matrix the way `strategy.max-parallel` would.
+ *
+ * It is ENFORCED here rather than merely permitted in `COMPAT_CELL_KEYS`,
+ * because a field the gate accepts and ignores is exactly how the grouping
+ * would stop serializing without anything noticing. Four things are checked:
+ *
+ *   1. every cell of the serialized platform shares one group;
+ *   2. no other cell shares a group with anything, so a copy-paste that
+ *      silently serialized Linux or Windows fails instead of running slowly;
+ *   3. the concurrency group embeds BOTH `github.run_id` and
+ *      `matrix.queue_group`. Without the run id, separate runs would queue
+ *      behind each other; without the matrix value, every cell would collapse
+ *      into one group and the matrix would serialize entirely;
+ *   4. `cancel-in-progress` is FALSE, so the waiting cell waits rather than
+ *      being discarded, which would reintroduce the missing-coverage this
+ *      mitigation exists to remove.
+ */
+function validateCompatQueueGroups(
+  cells: readonly { readonly os: string; readonly queueGroup: string }[],
+  workflow: unknown,
+  err: (code: string, message: string) => void,
+): void {
+  const byGroup = new Map<string, string[]>();
+  for (const cell of cells) {
+    byGroup.set(cell.queueGroup, [...(byGroup.get(cell.queueGroup) ?? []), cell.os]);
+  }
+
+  const serialized = cells.filter((c) => c.os.startsWith(SERIALIZED_PLATFORM_PREFIX));
+  const serializedGroups = [...new Set(serialized.map((c) => c.queueGroup))];
+  if (serialized.length === 0) {
+    err(
+      "compat.queue",
+      `no ${SERIALIZED_PLATFORM_PREFIX} cell found: the serialization mitigation has nothing to apply to`,
+    );
+  } else if (serializedGroups.length !== 1) {
+    err(
+      "compat.queue",
+      `all ${SERIALIZED_PLATFORM_PREFIX} cells must share ONE queue_group (found ${JSON.stringify(serializedGroups)})`,
+    );
+  }
+
+  for (const [group, oses] of byGroup) {
+    const allSerialized = oses.every((os) => os.startsWith(SERIALIZED_PLATFORM_PREFIX));
+    if (oses.length > 1 && !allSerialized) {
+      err(
+        "compat.queue",
+        `queue_group ${JSON.stringify(group)} is shared by ${JSON.stringify(oses)}: only ${SERIALIZED_PLATFORM_PREFIX} cells may share a group`,
+      );
+    }
+  }
+
+  const group = readPath(workflow, ["jobs", "compat", "concurrency", "group"]);
+  if (!isNonBlankString(group)) {
+    err("compat.queue", "workflow jobs.compat.concurrency.group must be a non-blank string");
+  } else {
+    if (!group.includes(RUN_ID_EXPRESSION)) {
+      err(
+        "compat.queue",
+        `jobs.compat.concurrency.group must embed ${JSON.stringify(RUN_ID_EXPRESSION)} so separate runs do not queue behind each other`,
+      );
+    }
+    if (!group.includes(QUEUE_GROUP_EXPRESSION)) {
+      err(
+        "compat.queue",
+        `jobs.compat.concurrency.group must embed ${JSON.stringify(QUEUE_GROUP_EXPRESSION)} or every cell collapses into one group and the whole matrix serializes`,
+      );
+    }
+  }
+
+  const cancel = readPath(workflow, ["jobs", "compat", "concurrency", "cancel-in-progress"]);
+  if (cancel !== false) {
+    err(
+      "compat.queue",
+      "jobs.compat.concurrency.cancel-in-progress must be false, so the waiting cell waits instead of being discarded",
+    );
   }
 }
 
@@ -278,6 +379,9 @@ export function validateWorkflowMapping(
     if (!isNonBlankString(readProp(cell, "label"))) {
       err("compat", `include[${i}].label must be a non-blank string`);
     }
+    if (!isNonBlankString(readProp(cell, "queue_group"))) {
+      err("compat", `include[${i}].queue_group must be a non-blank string`);
+    }
     const os = readProp(cell, "os");
     const node = readProp(cell, "node");
     if (!isNonBlankString(os)) {
@@ -299,9 +403,14 @@ export function validateWorkflowMapping(
       if (cellByKey.has(key)) {
         err("compat", `duplicate (os, node) cell: (${os}, ${node})`);
       }
+      const queueGroupRaw = readProp(cell, "queue_group");
       cellByKey.set(key, {
         os,
         node,
+        // Recorded even when blank, so the queue validator reports the real
+        // grouping rather than a silently normalized one. The per-cell check
+        // above has already flagged a blank value.
+        queueGroup: isNonBlankString(queueGroupRaw) ? queueGroupRaw : "",
         sourceBuild: sourceBuildRaw === true,
         releaseSmoke: releaseSmokeRaw === true,
       });
@@ -376,6 +485,12 @@ export function validateWorkflowMapping(
       );
     }
   }
+
+  validateCompatQueueGroups(
+    [...cellByKey.values()].map((c) => ({ os: c.os, queueGroup: c.queueGroup })),
+    workflow,
+    err,
+  );
 
   return violations;
 }

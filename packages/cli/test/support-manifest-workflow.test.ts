@@ -66,6 +66,80 @@ interface NegativeCase {
 }
 
 const NEGATIVE_CASES: NegativeCase[] = [
+  // --- M 0.9.0 CI mitigation: the per-cell serialization queue ---------------
+  //
+  // `queue_group` serializes only the macOS cells, via
+  // `jobs.compat.concurrency.group`. Every one of these mutations was run
+  // against the validator before being written down, so each case is known to
+  // be caught rather than assumed to be. A field the gate accepted and ignored
+  // is precisely how the grouping would stop serializing unnoticed.
+  {
+    name: "macOS cells given DIFFERENT queue groups (serialization silently lost)",
+    mutate: ({ workflow }) => {
+      const cells = workflow.jobs.compat.strategy.matrix.include;
+      cells.find(
+        (c: { os: string; node: string }) => c.os.startsWith("macos") && c.node === "24.x",
+      ).queue_group = "macos-24";
+    },
+    code: "compat.queue",
+  },
+  {
+    name: "a non-macOS cell made to share a queue group (Linux or Windows throttled)",
+    mutate: ({ workflow }) => {
+      const cells = workflow.jobs.compat.strategy.matrix.include;
+      cells.find(
+        (c: { os: string; node: string }) => c.os.startsWith("windows") && c.node === "24.x",
+      ).queue_group = "linux-node24";
+    },
+    code: "compat.queue",
+  },
+  {
+    name: "queue_group removed from a cell",
+    mutate: ({ workflow }) => {
+      delete workflow.jobs.compat.strategy.matrix.include[0].queue_group;
+    },
+    code: "compat",
+  },
+  {
+    name: "concurrency group missing github.run_id (runs queue behind each other)",
+    mutate: ({ workflow }) => {
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal GitHub Actions expression, not a JS template
+      workflow.jobs.compat.concurrency.group = "compat-${{ matrix.queue_group }}";
+    },
+    code: "compat.queue",
+  },
+  {
+    name: "concurrency group missing matrix.queue_group (whole matrix serializes)",
+    mutate: ({ workflow }) => {
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal GitHub Actions expression, not a JS template
+      workflow.jobs.compat.concurrency.group = "compat-${{ github.run_id }}";
+    },
+    code: "compat.queue",
+  },
+  {
+    name: "cancel-in-progress flipped to true (the waiting cell is discarded)",
+    mutate: ({ workflow }) => {
+      workflow.jobs.compat.concurrency["cancel-in-progress"] = true;
+    },
+    code: "compat.queue",
+  },
+  {
+    name: "the concurrency block removed entirely",
+    mutate: ({ workflow }) => {
+      delete workflow.jobs.compat.concurrency;
+    },
+    code: "compat.queue",
+  },
+  {
+    name: "every macOS cell removed (the mitigation has nothing to apply to)",
+    mutate: ({ workflow }) => {
+      workflow.jobs.compat.strategy.matrix.include =
+        workflow.jobs.compat.strategy.matrix.include.filter(
+          (c: { os: string }) => !c.os.startsWith("macos"),
+        );
+    },
+    code: "compat.queue",
+  },
   {
     name: "engines mismatch (package.json drifts from manifest minimum)",
     mutate: ({ pkg }) => {

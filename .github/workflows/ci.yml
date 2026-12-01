@@ -85,32 +85,79 @@ jobs:
     name: Build and test (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    # Per-cell serialization queue. `queue_group` is a matrix field, so cells
+    # that share a value share a job-level concurrency group and run one at a
+    # time, while cells with distinct values stay fully parallel. That is the
+    # difference from `strategy.max-parallel`, which would throttle every cell.
+    #
+    # WHY: macOS Node 22.23.1 was left without a runner on three of four pushes
+    # (runs 46678086520, 46747082651 attempt 1, 46754181855). All three were
+    # `cancelled` with an EMPTY runner name, ZERO steps, and a queue duration of
+    # 0:15:01 to the second, while the gap after the last sibling finished
+    # varied from 0:37 to 2:32. So it is a 15-minute QUEUE rule, not a
+    # run-completion artifact. Ruled out by inspection: `timeout-minutes` (45
+    # below), the run-scoped `concurrency` at the top of this file (it cancels
+    # whole runs, and the siblings passed), cross-workflow demand (this is the
+    # only workflow requesting macOS), and GitHub's documented 45-minute
+    # discard and five-concurrent-macOS limit, which this contradicts. The
+    # MECHANISM IS NOT DETERMINED.
+    #
+    # What IS measured: on `--failed` reruns a LONE queued macOS job waited 10,
+    # 18 and 96 minutes and was never killed. Serializing the two macOS cells
+    # therefore matches the only configuration observed to survive a long wait.
+    # It is a mitigation chosen on correlation, not a fix for a known cause, and
+    # it is stated that way on purpose.
+    #
+    # `github.run_id` scopes the group to this run, so one run never queues
+    # behind another, and `cancel-in-progress: false` makes the second macOS
+    # cell WAIT rather than be discarded. Exactly two cells share a group, so
+    # GitHub's one-running-plus-one-pending allowance is sufficient.
+    #
+    # Observable failure mode if `matrix` is ever unavailable in this context:
+    # the expression resolves empty, all six cells share one group and the whole
+    # matrix serializes. CI would still pass, slowly, which is why that is a
+    # degradation to notice rather than a break.
+    concurrency:
+      group: compat-${{ github.run_id }}-${{ matrix.queue_group }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
         # Node 22.23.1 is the exact release toolchain.
         # Node 24.x tracks the latest available Node 24 patch for compatibility detection.
+        #
+        # `queue_group` is REQUIRED on every cell and is validated by
+        # `pnpm check:support-manifest`: the two macOS cells must share one
+        # group and every other cell must have a unique one. It is enforced
+        # rather than merely permitted, because a field the gate accepts and
+        # ignores is how the grouping would silently stop serializing.
         include:
           - os: ubuntu-24.04
             label: Linux, Node 22.23.1
             node: 22.23.1
+            queue_group: linux-node22
             source_build: true
           - os: ubuntu-24.04
             label: Linux, Node 24
             node: 24.x
+            queue_group: linux-node24
           - os: macos-latest
             label: macOS, Node 22.23.1
             node: 22.23.1
+            queue_group: macos
           - os: macos-latest
             label: macOS, Node 24
             node: 24.x
+            queue_group: macos
           - os: windows-latest
             label: Windows, Node 22.23.1
             node: 22.23.1
+            queue_group: windows-node22
             release_smoke: true
           - os: windows-latest
             label: Windows, Node 24
             node: 24.x
+            queue_group: windows-node24
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
