@@ -27,6 +27,7 @@ import {
   sortedUniquePathArray,
   sortedUniqueStringArray,
 } from "./atoms.js";
+import { AuthoritySnapshotSchema } from "./authority-snapshot.js";
 import { EvaluationSnapshotSchema } from "./evaluation-snapshot.js";
 import { deriveFindingId, FindingIdSchema } from "./finding-identity.js";
 import { RiskLevelSchema } from "./risk-level.js";
@@ -539,9 +540,26 @@ export type SessionReport = z.infer<typeof SessionReportSchema>;
  * MIGRATIONS.md (when that file exists) and corresponding zod schema changes
  * here.
  */
-export const SESSION_STATE_SCHEMA_VERSION = "1.0" as const;
+export const SESSION_STATE_SCHEMA_VERSION = "1.1" as const;
 
 export type SessionStateSchemaVersion = typeof SESSION_STATE_SCHEMA_VERSION;
+
+/**
+ * The 1.0 session record, kept private so only the any-version readers below
+ * can reach it.
+ *
+ * M 0.9.0 step 5 moved this axis from `1.0` to `1.1` for `authority_snapshot`.
+ * The bump is required rather than cosmetic: `SessionStateBaseSchema` is
+ * `z.strictObject`, so a 0.8 reader handed a record carrying an unknown
+ * `authority_snapshot` key refuses it either way, and the version makes that
+ * refusal name its cause instead of naming a field.
+ *
+ * ONE constant, TWO artifacts. `ActiveSessionLockSchema` is a `.pick()` of the
+ * same base, so this bump moves `session.json` AND `active-session.json`
+ * together, and an in-flight 0.8 session still active at upgrade carries a 1.0
+ * lock. Both get an any-version reader below.
+ */
+const SESSION_STATE_SCHEMA_VERSION_1_0 = "1.0" as const;
 
 /**
  * Internal base object for SessionStateSchema and ActiveSessionLockSchema.
@@ -582,48 +600,144 @@ const SessionStateBaseSchema = z.strictObject({
   // because `.viberevert.yml` is a file the agent can rewrite mid-session.
   // Written at start, so it is legitimately present on an in-flight session.
   evaluation_snapshot: EvaluationSnapshotSchema.optional(),
+  // M 0.9.0 step 5: the scope this session was authorized to change and the
+  // project policy it is judged against, recorded once at `viberevert start`.
+  //
+  // A SIBLING of `evaluation_snapshot`, never inside it: that module's own
+  // header states it carries no policy decisions, no reason codes and no
+  // digest, so putting authority there would falsify its stated contract rather
+  // than extend it.
+  //
+  // Optional, and its absence is a legitimate, supported state: the
+  // zero-configuration path records no authority, and gate 2's two-sided rule
+  // says that with no recorded authority NO authoritative scope or
+  // project-policy decision may be manufactured from live configuration. A
+  // session that predates 0.9 and a 1.1 session with no authority are
+  // behaviourally identical, which is why the lift below does not need to
+  // distinguish them.
+  authority_snapshot: AuthoritySnapshotSchema.optional(),
 });
 
+// =============================================================================
+// The four cross-field couplings, as shared predicates
+//
+// M 0.9.0 step 5 extracted these from inline arrows so the 1.1 chain and the
+// 1.0 chain below cannot diverge. The CHAINING is written twice because zod's
+// refined wrapper is not an object schema and cannot be re-derived; the LOGIC
+// and the messages are defined once here, which is the half that would
+// otherwise rot.
+// =============================================================================
+
+interface SessionStateCouplings {
+  readonly ended_at?: string | undefined;
+  readonly after_status_path?: string | undefined;
+  readonly after_status_z_path?: string | undefined;
+  readonly contribution_path?: string | undefined;
+  readonly contribution_sha256?: string | undefined;
+}
+
+const endedAtPairedWithAfterStatus = (s: SessionStateCouplings): boolean =>
+  (s.ended_at === undefined) === (s.after_status_path === undefined);
+const ENDED_AT_PAIRING = {
+  message:
+    "ended_at and after_status_path must both be present (session ended) or both absent (session in-flight)",
+  path: ["after_status_path"],
+};
+
+// M D Option A one-way coupling: presence of after_status_z_path implies
+// the session has ended (ended_at + after_status_path also present). The
+// reverse is NOT required: legacy sessions ended without the z-snapshot
+// still validate. Prevents corrupt session.json from carrying a z-snapshot
+// path on an in-flight session, which would be incoherent (the snapshot
+// is written exclusively by endSession).
+const zSnapshotOnlyOnEndedSession = (s: SessionStateCouplings): boolean =>
+  s.after_status_z_path === undefined ||
+  (s.ended_at !== undefined && s.after_status_path !== undefined);
+const Z_SNAPSHOT_COUPLING = {
+  message: "after_status_z_path is valid only on ended sessions with after_status_path",
+  path: ["after_status_z_path"],
+};
+
+// M 0.8.0: the contribution path and its digest are a matched pair. A path
+// without a digest is unverifiable evidence; a digest without a path names
+// nothing. Neither half is useful alone, so neither may appear alone.
+const contributionPathPairedWithDigest = (s: SessionStateCouplings): boolean =>
+  (s.contribution_path === undefined) === (s.contribution_sha256 === undefined);
+const CONTRIBUTION_PAIRING = {
+  message: "contribution_path and contribution_sha256 must both be present or both absent",
+  path: ["contribution_sha256"],
+};
+
+// M 0.8.0: a contribution exists only for an ENDED session, because the
+// end-of-session capture transaction is what writes it. Same one-way coupling
+// as after_status_z_path: an in-flight session carrying a contribution is
+// incoherent, while an ended session without one is the legitimate legacy
+// case.
+const contributionOnlyOnEndedSession = (s: SessionStateCouplings): boolean =>
+  s.contribution_path === undefined || s.ended_at !== undefined;
+const CONTRIBUTION_ENDED_COUPLING = {
+  message: "contribution_path is valid only on ended sessions",
+  path: ["contribution_path"],
+};
+
 export const SessionStateSchema = SessionStateBaseSchema.refine(
-  (s) => (s.ended_at === undefined) === (s.after_status_path === undefined),
-  {
-    message:
-      "ended_at and after_status_path must both be present (session ended) or both absent (session in-flight)",
-    path: ["after_status_path"],
-  },
+  endedAtPairedWithAfterStatus,
+  ENDED_AT_PAIRING,
 )
-  .refine(
-    // M D Option A one-way coupling: presence of after_status_z_path implies
-    // the session has ended (ended_at + after_status_path also present). The
-    // reverse is NOT required — legacy sessions ended without the z-snapshot
-    // still validate. Prevents corrupt session.json from carrying a z-snapshot
-    // path on an in-flight session, which would be incoherent (the snapshot
-    // is written exclusively by endSession).
-    (s) =>
-      s.after_status_z_path === undefined ||
-      (s.ended_at !== undefined && s.after_status_path !== undefined),
-    {
-      message: "after_status_z_path is valid only on ended sessions with after_status_path",
-      path: ["after_status_z_path"],
-    },
-  )
-  // M 0.8.0: the contribution path and its digest are a matched pair. A path
-  // without a digest is unverifiable evidence; a digest without a path names
-  // nothing. Neither half is useful alone, so neither may appear alone.
-  .refine((s) => (s.contribution_path === undefined) === (s.contribution_sha256 === undefined), {
-    message: "contribution_path and contribution_sha256 must both be present or both absent",
-    path: ["contribution_sha256"],
-  })
-  // M 0.8.0: a contribution exists only for an ENDED session, because the
-  // end-of-session capture transaction is what writes it. Same one-way coupling
-  // as after_status_z_path: an in-flight session carrying a contribution is
-  // incoherent, while an ended session without one is the legitimate legacy
-  // case.
-  .refine((s) => s.contribution_path === undefined || s.ended_at !== undefined, {
-    message: "contribution_path is valid only on ended sessions",
-    path: ["contribution_path"],
-  });
+  .refine(zSnapshotOnlyOnEndedSession, Z_SNAPSHOT_COUPLING)
+  .refine(contributionPathPairedWithDigest, CONTRIBUTION_PAIRING)
+  .refine(contributionOnlyOnEndedSession, CONTRIBUTION_ENDED_COUPLING);
 export type SessionState = z.infer<typeof SessionStateSchema>;
+
+/**
+ * The 1.0 session record: everything 1.1 has except `authority_snapshot`, with
+ * the older version literal.
+ *
+ * Strict, and the omission is load-bearing. A file claiming `1.0` while
+ * carrying an `authority_snapshot` is REJECTED by both branches of the reader
+ * below: this one refuses the unknown key, and the 1.1 branch refuses the
+ * version. A mislabeled artifact is never quietly accepted as legacy.
+ */
+const SessionStateSchema1_0 = SessionStateBaseSchema.omit({ authority_snapshot: true })
+  .extend({ schema_version: z.literal(SESSION_STATE_SCHEMA_VERSION_1_0) })
+  .refine(endedAtPairedWithAfterStatus, ENDED_AT_PAIRING)
+  .refine(zSnapshotOnlyOnEndedSession, Z_SNAPSHOT_COUPLING)
+  .refine(contributionPathPairedWithDigest, CONTRIBUTION_PAIRING)
+  .refine(contributionOnlyOnEndedSession, CONTRIBUTION_ENDED_COUPLING);
+
+/**
+ * Read a session record written by ANY version this package has shipped.
+ *
+ * For HISTORICAL DISK READERS ONLY. Fresh-write verification uses the strict
+ * `SessionStateSchema`, and that separation is a rule rather than a
+ * preference: this reader LIFTS a `1.0` record to `1.1`, so a buggy writer
+ * that emitted `1.0` would be silently normalized and pass a version check it
+ * should have failed.
+ *
+ * The lift sets the version and nothing else. Unlike the report wrapper's
+ * normalization, the result is an ordinary `SessionState` with no separate read
+ * model, because a `1.1` session with no authority is a legitimate persistable
+ * state while a report's legacy `rule_provenance: null` was not.
+ *
+ * That choice is forced by keeping writers strict: `endSession` rebuilds the
+ * record and parses it with `SessionStateSchema`, so a lift that preserved
+ * `1.0` would fail that parse, and making the WRITER version-tolerant would be
+ * exactly backwards. The visible consequence is recorded in MIGRATIONS.md:
+ * ending a session started before 0.9 rewrites its record at `1.1`, with the
+ * data unchanged.
+ *
+ * Version tolerance is NOT general leniency. A malformed legacy record is
+ * refused, not repaired.
+ */
+export const SessionStateAnyVersionSchema = z.union([
+  SessionStateSchema,
+  SessionStateSchema1_0.transform(
+    (legacy): SessionState => ({
+      ...legacy,
+      schema_version: SESSION_STATE_SCHEMA_VERSION,
+    }),
+  ),
+]);
 
 /**
  * In-flight subset of SessionState persisted to .viberevert/active-session.json.
@@ -644,6 +758,33 @@ export const ActiveSessionLockSchema = SessionStateBaseSchema.pick({
   task: true,
 });
 export type ActiveSessionLock = z.infer<typeof ActiveSessionLockSchema>;
+
+/** The 1.0 lock: identical fields, older version literal. */
+const ActiveSessionLockSchema1_0 = ActiveSessionLockSchema.extend({
+  schema_version: z.literal(SESSION_STATE_SCHEMA_VERSION_1_0),
+});
+
+/**
+ * Read an active-session lock written by ANY version this package has shipped.
+ *
+ * The lock is the SECOND artifact this one constant moves, so it needs its own
+ * reader: a session started under 0.8 and still active when the user upgrades
+ * has a `1.0` lock on disk, and refusing it would make an in-flight session
+ * unreadable at exactly the moment the user is working in it.
+ *
+ * HISTORICAL DISK READER ONLY, for the same reason as the session reader
+ * above. `startSession`'s own verification of the lock it just wrote uses the
+ * strict `ActiveSessionLockSchema`.
+ */
+export const ActiveSessionLockAnyVersionSchema = z.union([
+  ActiveSessionLockSchema,
+  ActiveSessionLockSchema1_0.transform(
+    (legacy): ActiveSessionLock => ({
+      ...legacy,
+      schema_version: SESSION_STATE_SCHEMA_VERSION,
+    }),
+  ),
+]);
 
 // =============================================================================
 // ReportFile (strict; M C on-disk wrapper for a written report)

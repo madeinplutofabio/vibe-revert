@@ -161,9 +161,23 @@ tar, and `commands.log` is JSON Lines.
 - `before-status.txt`, `after-status.txt` — `git status --porcelain=v1` text, for audit only.
 - `after-status.z` — `git status --porcelain=v1 -z` bytes, used for the rollback dirty-tree comparison.
 - `commands.log` — one JSON object per line, per guarded command.
+- `failed-active-session-lock.json`: present only after a failed session start, and **quarantined bytes rather than a format**. See below.
 
 Internal advisory locks under `.viberevert/.locks/` are an implementation detail,
 not a persisted format.
+
+### `failed-active-session-lock.json`
+
+If `viberevert start` writes `active-session.json` and then cannot verify what
+it wrote, and the file on disk cannot be identified as belonging to this
+session, those exact bytes are moved into the session directory under this name
+and the start is reported as failed.
+
+It carries **no `schema_version`, has no schema, and is never parsed by
+anything.** It exists so the failed bytes survive for diagnosis while
+`active-session.json` is unblocked, which lets the next `viberevert start`
+proceed. The session directory it sits in has already been verified and is
+never deleted; it appears in `viberevert sessions` as `crash_interrupted`.
 
 ## Schema versions
 
@@ -173,7 +187,7 @@ not force a bump in the others.
 
 | Format axis | Version constant | Current version |
 |---|---|---:|
-| Session state and active-session lock | `SESSION_STATE_SCHEMA_VERSION` | `1.0` |
+| Session state and active-session lock | `SESSION_STATE_SCHEMA_VERSION` | `1.1` |
 | Checkpoint manifest and report body | `SCHEMA_VERSION` | `1.0` |
 | Report-file wrapper | `REPORT_FILE_SCHEMA_VERSION` | `1.1` |
 | Rollback receipt | `RECEIPT_FILE_SCHEMA_VERSION` | `1.0` |
@@ -194,16 +208,23 @@ producers today.
 > written by `viberevert end`, and the rollback attempt marker and both receipts
 > are written by `viberevert rollback`. Corrected here.
 
-### The session-start authority will carry no constant of its own
+### The session-start authority carries no constant of its own
 
-0.9.0 also declares an authority snapshot: the scope a session was authorized to
-change and the project policy it is judged against. It is **not** in
-`session.json` yet; a later 0.9.0 increment writes it.
+0.9.0 adds an authority snapshot to the session record: the scope a session was
+authorized to change and the project policy it is judged against. It is
+**nested inside `session.json`**, as a sibling of the evaluation snapshot, so it
+rides `SESSION_STATE_SCHEMA_VERSION` and adds no separate axis.
 
-When it lands it will be **nested inside the session record**, as a sibling of
-the evaluation snapshot, so it rides `SESSION_STATE_SCHEMA_VERSION` and adds no
-separate axis. That bump has not happened yet and will arrive with its own
-migration note.
+**That one constant moves TWO artifacts.** `active-session.json` is a strict
+subset of the same base schema, so the move from `1.0` to `1.1` applies to the
+lock as well. Both have an any-version reader, because a session started under
+0.8 and still active when you upgrade has a `1.0` lock on disk and must stay
+readable.
+
+The field is optional, and its absence is a supported state rather than a
+defect: the zero-configuration path records no authority at all. A session that
+predates 0.9 and a `1.1` session with no authority behave identically, which is
+why the reader lifts the version and adds nothing else.
 
 The authority expansion event does get its own axis, because it is a standalone
 artifact that no older reader has ever seen, which is why it starts at `1.0`

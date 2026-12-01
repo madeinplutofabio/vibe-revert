@@ -128,8 +128,11 @@ function expectInvalidToolInputDetails(
 // ============================================================================
 
 describe("envelope: MCP_ERROR_CODE_MAP registry integrity", () => {
-  it("MCP_ERROR_CODE_ENTRIES contains exactly 19 entries (14 cli-commands + 5 core)", () => {
-    expect(MCP_ERROR_CODE_ENTRIES.length).toBe(19);
+  it("MCP_ERROR_CODE_ENTRIES contains exactly 21 entries (14 cli-commands + 7 core)", () => {
+    // M 0.9.0 step 5 added the two session-start verification failures. The
+    // count is pinned so a new mapped error class cannot be added without the
+    // author noticing that agents now see a new code.
+    expect(MCP_ERROR_CODE_ENTRIES.length).toBe(21);
   });
 
   it("MCP_ERROR_CODE_ENTRIES values are unique (no duplicate code strings)", () => {

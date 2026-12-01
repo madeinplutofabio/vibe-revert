@@ -201,6 +201,7 @@ export {
   sessionRollbacksDir,
 } from "./rollback-attempt.js";
 export type {
+  ActiveLockDisposition,
   AppendCommandsLogEntryOpts,
   EndSessionOpts,
   ListSessionsResult,
@@ -209,7 +210,14 @@ export type {
   SessionSummary,
   StartSessionOpts,
 } from "./session.js";
+// `startSessionWithIo` is DELIBERATELY ABSENT. Its read-back seam exists so a
+// test can fail verification deterministically; exported, it would be a
+// verification bypass, because a caller could hand back bytes matching what was
+// intended while the disk held something else. The public `startSession` binds
+// the real filesystem reader with no override. Asserted by
+// `packages/core/test/session-record-verification-surface.test.ts`.
 export {
+  ActiveSessionLockVerificationFailedError,
   appendCommandsLogEntry,
   ContributionBindingError,
   ContributionDigestMismatchError,
@@ -222,5 +230,6 @@ export {
   NoActiveSessionError,
   SessionAlreadyActiveError,
   SessionNotFoundError,
+  SessionRecordVerificationFailedError,
   startSession,
 } from "./session.js";

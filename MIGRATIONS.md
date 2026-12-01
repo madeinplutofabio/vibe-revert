@@ -231,6 +231,45 @@ untouched; the threshold remains output-only.
 
 ---
 
+## 0.9.0: the session record carries the authority it was started with
+
+`session.json` moved from schema version `1.0` to `1.1` and gained one optional
+field, `authority_snapshot`: the scope a session was authorized to change and
+the project policy it is judged against, recorded once at `viberevert start`.
+
+**One version constant, two artifacts.** `active-session.json` is a strict
+subset of the same schema, so it moved to `1.1` as well.
+
+**Nothing to do.** 0.9.0 reads a `1.0` session and a `1.0` lock and lifts them
+on the way in. A session you started under 0.8 and are still working in when you
+upgrade keeps working, and `viberevert sessions` lists your older sessions
+exactly as before.
+
+**Ending a session started before 0.9 rewrites its record at `1.1`.** The data
+is unchanged; only the version label moves. This is a consequence of keeping
+writers strict: the end-of-session write rebuilds the whole record and validates
+it against the current schema, and a version-tolerant writer would be the wrong
+fix.
+
+**Downgrading.** A 0.8.x VibeRevert cannot read a `1.1` session or lock. If you
+need to go back, do it before starting new sessions under 0.9.0. Checkpoints,
+contributions, reports and rollback receipts are unaffected by this bump.
+
+**Verification at start, and what a failure leaves behind.** `viberevert start`
+now writes the session record, reads it back, and compares the exact bytes
+before the session becomes visible. Two outcomes are worth knowing:
+
+- **If the session record fails verification, nothing is published.** No session
+  is created and none is active. Re-run `viberevert start`.
+- **If the active-session marker fails verification, the session record is
+  already written and verified, and is never deleted.** It appears in
+  `viberevert sessions` as `crash_interrupted`. The marker is cleared so you can
+  start again; if it could not be read at all, its exact bytes are preserved
+  beside the session as `failed-active-session-lock.json` for diagnosis. The
+  command tells you which happened and what to do next.
+
+---
+
 ## 0.9.0: the scope and project-policy vocabulary arrives, declared only
 
 0.9.0 adds the schemas for the session scope contract, project policy, the

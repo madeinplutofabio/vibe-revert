@@ -3461,8 +3461,11 @@ describe("Architectural invariants -- M G1a Step 2 D99.M @viberevert/mcp boundar
     // The MCP src tree may import EXACTLY the names listed in
     // ALLOWED below from @viberevert/core. Current breakdown by
     // consumer:
-    //   - 5 error classes (in envelope.ts) keyed into
-    //     MCP_ERROR_CODE_MAP by constructor identity per D99.I.
+    //   - 7 error classes (in envelope.ts) keyed into
+    //     MCP_ERROR_CODE_MAP by constructor identity per D99.I. Two were
+    //     added in M 0.9.0 step 5: the session-start verification
+    //     failures, which agents must be able to distinguish from a
+    //     generic internal error because their next safe action differs.
     //   - viberevertDir (in audit.ts) for the audit log path
     //     resolution per D99.M.6 carve-out.
     //   - loadConfig + mergeChecksConfig (in tools/get-policy.ts)
@@ -3478,11 +3481,13 @@ describe("Architectural invariants -- M G1a Step 2 D99.M @viberevert/mcp boundar
     // unauthorized imports; the other catches stale or pre-authorized
     // entries.
     const ALLOWED: ReadonlySet<string> = new Set([
+      "ActiveSessionLockVerificationFailedError",
       "ConfigNotFoundError",
       "ConfigParseError",
       "ConfigValidationError",
       "RepoRootNotFoundError",
       "SessionAlreadyActiveError",
+      "SessionRecordVerificationFailedError",
       "loadConfig",
       "mergeChecksConfig",
       "resolveRepoRoot",

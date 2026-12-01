@@ -104,17 +104,29 @@ import { appendFile, chmod, lstat, mkdir, readdir, readFile, rm } from "node:fs/
 import { join } from "node:path";
 import {
   type ActiveSessionLock,
+  ActiveSessionLockAnyVersionSchema,
   ActiveSessionLockSchema,
+  type AuthoritySnapshot,
   type EvaluationSnapshot,
+  initialAuthorityDigest,
   isSafeStoredRelativePath,
   SESSION_STATE_SCHEMA_VERSION,
   type SessionContributionFile,
   SessionContributionFileSchema,
   type SessionState,
+  SessionStateAnyVersionSchema,
   SessionStateSchema,
 } from "@viberevert/session-format";
-import { renameDirAtomic, writeFileAtomic } from "./atomic.js";
+import { quarantineFileAtomic, renameDirAtomic, writeFileAtomic } from "./atomic.js";
 import { sessionDir, sessionsDir } from "./paths.js";
+import {
+  identifyActiveLockBytes,
+  type RecordVerificationFailure,
+  realSessionRecordIo,
+  type SessionRecordIo,
+  verifyActiveLockRecord,
+  verifySessionRecord,
+} from "./session-record-verification.js";
 
 // =============================================================================
 // Constants
@@ -195,6 +207,26 @@ export interface StartSessionOpts {
    * single validated config snapshot the session is started under.
    */
   readonly evaluationSnapshot: EvaluationSnapshot;
+  /**
+   * M 0.9.0 step 5: the scope this session is authorized to change and the
+   * project policy it is judged against, already resolved and validated by the
+   * caller.
+   *
+   * OPTIONAL, and omitting it is the normal case today: nothing resolves an
+   * authority yet. `config.policies` is not a rule surface until step 6 and
+   * scope establishment is step 7, so the only production caller passes
+   * nothing. The field is plumbed now because the verification below must be
+   * live from the first commit rather than arriving with its first producer.
+   *
+   * Omitting it is ALSO a permanently supported state, not a transitional one:
+   * the zero-configuration path records no authority, and gate 2's rule is that
+   * with no recorded authority no authoritative decision may be manufactured
+   * from live configuration.
+   *
+   * Core persists this verbatim and verifies what it wrote. It never resolves,
+   * defaults or recomputes any part of it.
+   */
+  readonly authoritySnapshot?: AuthoritySnapshot;
 }
 
 /**
@@ -434,6 +466,88 @@ export class ContributionDigestMismatchError extends Error {
   }
 }
 
+/**
+ * M 0.9.0 step 5: thrown when the session record `startSession` just wrote does
+ * not read back as the record it intended to write.
+ *
+ * Raised BEFORE the atomic rename, so **nothing was published**: no session
+ * directory at its final path, and no active-session lock, because both come
+ * later in the sequence. The caller's existing tmp-directory cleanup removes
+ * the unpublished state. That guarantee is a property of the ordering rather
+ * than of a cleanup succeeding.
+ */
+export class SessionRecordVerificationFailedError extends Error {
+  readonly sessionId: string;
+  /** The tmp path the unverified record is at, named so cleanup is auditable. */
+  readonly recordPath: string;
+  readonly failure: RecordVerificationFailure;
+
+  constructor(
+    sessionId: string,
+    recordPath: string,
+    failure: RecordVerificationFailure,
+    detail: string,
+  ) {
+    super(`Session record verification failed for ${sessionId} (${failure}): ${detail}`);
+    this.name = "SessionRecordVerificationFailedError";
+    this.sessionId = sessionId;
+    this.recordPath = recordPath;
+    this.failure = failure;
+  }
+}
+
+/**
+ * What happened to the `active-session.json` that failed verification.
+ *
+ * The session directory is already verified in every case and is NEVER
+ * deleted; it remains visible to `viberevert sessions` as `crash_interrupted`.
+ */
+export type ActiveLockDisposition =
+  /** Identified as this session's and removed. A later start can proceed. */
+  | { readonly kind: "removed" }
+  /** Unattributable, so the exact bytes were moved aside. A later start can proceed. */
+  | { readonly kind: "quarantined"; readonly quarantinePath: string }
+  /** Names another session, so it was left alone. Concurrency interference. */
+  | { readonly kind: "preserved_foreign"; readonly otherSessionId: string }
+  /** Removal or quarantine itself failed. Manual recovery required. */
+  | { readonly kind: "preserved_recovery_required"; readonly reason: string };
+
+/**
+ * M 0.9.0 step 5: thrown when the active-session lock `startSession` just wrote
+ * does not read back as the lock it intended to write.
+ *
+ * This is the SECOND publication point, so by the time it fires the session
+ * directory has been verified and published. `disposition` records what was
+ * done about the lock, and presentation maps it to the next safe action.
+ */
+export class ActiveSessionLockVerificationFailedError extends Error {
+  readonly sessionId: string;
+  readonly lockPath: string;
+  readonly failure: RecordVerificationFailure;
+  readonly disposition: ActiveLockDisposition;
+
+  constructor(
+    sessionId: string,
+    lockPath: string,
+    failure: RecordVerificationFailure,
+    detail: string,
+    disposition: ActiveLockDisposition,
+  ) {
+    super(
+      `Active-session lock verification failed for ${sessionId} (${failure}): ${detail}. ` +
+        `The session record is intact; lock disposition: ${disposition.kind}`,
+    );
+    this.name = "ActiveSessionLockVerificationFailedError";
+    this.sessionId = sessionId;
+    this.lockPath = lockPath;
+    this.failure = failure;
+    this.disposition = disposition;
+  }
+}
+
+/** Filename for a quarantined lock that could not be attributed. */
+const FAILED_ACTIVE_LOCK_FILENAME = "failed-active-session-lock.json";
+
 // =============================================================================
 // Public functions
 // =============================================================================
@@ -466,6 +580,28 @@ export class ContributionDigestMismatchError extends Error {
  *      `writeFileAtomic`.
  */
 export async function startSession(opts: StartSessionOpts): Promise<void> {
+  // The public entry point ALWAYS binds the real filesystem reader. There is no
+  // parameter through which a caller can substitute one, because a
+  // caller-supplied reader would be a verification bypass rather than a test
+  // seam: it could return bytes matching what was intended while the disk held
+  // something else.
+  return startSessionWithIo(realSessionRecordIo, opts);
+}
+
+/**
+ * `startSession`'s implementation, with the read-back seam exposed.
+ *
+ * PACKAGE-INTERNAL. Deliberately absent from `src/index.ts`, and
+ * `package.json` exposes only the `"."` export, so no consumer can reach this.
+ * Both facts are asserted by `test/session-record-verification-surface.test.ts`.
+ *
+ * Exists so a test can make a read-back fail deterministically instead of
+ * racing the filesystem.
+ */
+export async function startSessionWithIo(
+  io: SessionRecordIo,
+  opts: StartSessionOpts,
+): Promise<void> {
   const existing = await loadActiveSessionLock(opts.repoRoot);
   if (existing !== null) {
     throw new SessionAlreadyActiveError(existing);
@@ -489,16 +625,31 @@ export async function startSession(opts: StartSessionOpts): Promise<void> {
     before_status_path: beforeStatusPathRel,
     commands_log_path: commandsLogPathRel,
     evaluation_snapshot: opts.evaluationSnapshot,
+    ...(opts.authoritySnapshot !== undefined ? { authority_snapshot: opts.authoritySnapshot } : {}),
   };
   // Validate before writing — surfaces drift between this builder and
   // the schema as a loud failure, not a silent corruption on disk.
-  SessionStateSchema.parse(sessionState);
+  //
+  // M 0.9.0 step 5: the RETURN VALUE is what gets serialized, and the authority
+  // digest is derived from it. Both matter. Serializing the validated record
+  // makes the bytes canonical, and deriving the digest from it means the
+  // expectation comes from a schema-checked value rather than from the caller's
+  // raw snapshot object.
+  const validated = SessionStateSchema.parse(sessionState);
 
   const sessionJsonAbs = join(opts.tmpSessionDir, SESSION_JSON_FILENAME);
   const beforeStatusAbs = join(opts.tmpSessionDir, BEFORE_STATUS_FILENAME);
   const commandsLogAbs = join(opts.tmpSessionDir, COMMANDS_LOG_FILENAME);
 
-  await writeFileAtomic(sessionJsonAbs, JSON.stringify(sessionState, null, 2));
+  // Serialize ONCE and write exactly these bytes, so the read-back compares
+  // against the producer's own output rather than a re-serialization.
+  const sessionBytes = Buffer.from(JSON.stringify(validated, null, 2), "utf8");
+  const expectedAuthorityDigest =
+    validated.authority_snapshot === undefined
+      ? null
+      : initialAuthorityDigest(validated.session_id, validated.authority_snapshot);
+
+  await writeFileAtomic(sessionJsonAbs, sessionBytes);
   await writeFileAtomic(beforeStatusAbs, opts.beforeStatusText);
   await writeFileAtomic(commandsLogAbs, "");
 
@@ -508,6 +659,31 @@ export async function startSession(opts: StartSessionOpts): Promise<void> {
     } catch {
       // Best-effort — POSIX chmod failures don't block session start.
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // GATE 1: verify the session record BEFORE it becomes visible.
+  //
+  // Placed before the rename deliberately. `renameDirAtomic` is a single
+  // same-mount `fs.rename`, so it moves an inode and cannot alter bytes: the
+  // bytes verified here are exactly the bytes publication exposes. Verifying
+  // AFTER the rename would instead require deleting a published session
+  // directory on failure, which is destructive and would itself be able to
+  // fail, leaving precisely the state this gate exists to prevent.
+  // ---------------------------------------------------------------------------
+  const recordVerification = verifySessionRecord({
+    expectedBytes: sessionBytes,
+    actualBytes: await io.readFileBytes(sessionJsonAbs),
+    sessionId: opts.sessionId,
+    expectedAuthorityDigest,
+  });
+  if (recordVerification.kind === "failed") {
+    throw new SessionRecordVerificationFailedError(
+      opts.sessionId,
+      sessionJsonAbs,
+      recordVerification.failure,
+      recordVerification.detail,
+    );
   }
 
   await mkdir(sessionsDirAbs, { recursive: true });
@@ -520,8 +696,107 @@ export async function startSession(opts: StartSessionOpts): Promise<void> {
     started_at: opts.startedAt,
     ...(opts.task !== undefined ? { task: opts.task } : {}),
   };
-  ActiveSessionLockSchema.parse(lock);
-  await writeFileAtomic(activeLockPathAbs, JSON.stringify(lock, null, 2));
+  const validatedLock = ActiveSessionLockSchema.parse(lock);
+  const lockBytes = Buffer.from(JSON.stringify(validatedLock, null, 2), "utf8");
+  await writeFileAtomic(activeLockPathAbs, lockBytes);
+
+  // ---------------------------------------------------------------------------
+  // GATE 2: verify the active lock BEFORE reporting success.
+  //
+  // The lock is the second artifact SESSION_STATE_SCHEMA_VERSION moves and the
+  // second publication point, so it gets the same treatment. Unlike gate 1 this
+  // one fires after the session directory is published, so the failure path has
+  // to dispose of the lock without ever touching that verified record.
+  // ---------------------------------------------------------------------------
+  const lockVerification = verifyActiveLockRecord({
+    expectedBytes: lockBytes,
+    actualBytes: await io.readFileBytes(activeLockPathAbs),
+    sessionId: opts.sessionId,
+  });
+  if (lockVerification.kind === "failed") {
+    const disposition = await disposeOfUnverifiedLock(
+      io,
+      activeLockPathAbs,
+      finalSessionDirAbs,
+      opts.sessionId,
+    );
+    throw new ActiveSessionLockVerificationFailedError(
+      opts.sessionId,
+      activeLockPathAbs,
+      lockVerification.failure,
+      lockVerification.detail,
+      disposition,
+    );
+  }
+}
+
+/**
+ * Dispose of an `active-session.json` that failed verification.
+ *
+ * Called while the D22 start lock is still held, so no concurrent writer can
+ * intervene between identification and action.
+ *
+ * Ownership is established by the operation's ORDERING, not by the file's
+ * contents: the path was confirmed absent at the top of `startSessionWithIo`,
+ * the start lock was held throughout, and this invocation created it. A
+ * same-user process bypassing D22 to replace it is outside the 0.9 threat
+ * boundary, and normal recovery is not sacrificed for that unsupported case.
+ *
+ * The verified session directory is NEVER deleted in any branch. Every outcome
+ * leaves it visible to `viberevert sessions` as `crash_interrupted`.
+ */
+async function disposeOfUnverifiedLock(
+  io: SessionRecordIo,
+  lockPathAbs: string,
+  sessionDirAbs: string,
+  sessionId: string,
+): Promise<ActiveLockDisposition> {
+  let onDisk: Buffer;
+  try {
+    onDisk = await io.readFileBytes(lockPathAbs);
+  } catch (err) {
+    return {
+      kind: "preserved_recovery_required",
+      reason: `could not re-read the lock: ${(err as Error).message}`,
+    };
+  }
+
+  const identification = identifyActiveLockBytes(onDisk, sessionId);
+
+  if (identification.kind === "other_session") {
+    // Left alone. A lock naming another session, written while this process
+    // held the exclusive start lock, is interference worth reporting rather
+    // than something to clean up.
+    return { kind: "preserved_foreign", otherSessionId: identification.sessionId };
+  }
+
+  if (identification.kind === "this_session") {
+    try {
+      await rm(lockPathAbs);
+      return { kind: "removed" };
+    } catch (err) {
+      return {
+        kind: "preserved_recovery_required",
+        reason: `could not remove the lock: ${(err as Error).message}`,
+      };
+    }
+  }
+
+  // Unattributable: invalid JSON, or no usable `session_id`. QUARANTINE rather
+  // than delete. Leaving it in place would wedge every later start, and
+  // deleting it would destroy the only evidence of what went wrong. Moving it
+  // does neither: the exact failed bytes survive beside the verified session,
+  // and the lock path is free again.
+  const quarantinePathAbs = join(sessionDirAbs, FAILED_ACTIVE_LOCK_FILENAME);
+  try {
+    await quarantineFileAtomic(lockPathAbs, quarantinePathAbs);
+    return { kind: "quarantined", quarantinePath: quarantinePathAbs };
+  } catch (err) {
+    return {
+      kind: "preserved_recovery_required",
+      reason: `could not quarantine the lock to ${quarantinePathAbs}: ${(err as Error).message}`,
+    };
+  }
 }
 
 /**
@@ -764,7 +1039,11 @@ export async function loadSession(sessionId: string, repoRoot: string): Promise<
     });
   }
 
-  const session = SessionStateSchema.parse(parsed);
+  // HISTORICAL DISK READER, so the any-version schema: a session written before
+  // 0.9 is on disk as 1.0 and must stay readable. Fresh-write verification in
+  // `startSessionWithIo` uses the strict schema instead, because this reader
+  // LIFTS 1.0 to 1.1 and would normalize a buggy writer's output.
+  const session = SessionStateAnyVersionSchema.parse(parsed);
 
   if (session.session_id !== sessionId) {
     throw new Error(
@@ -977,7 +1256,11 @@ export async function listSessions(repoRoot: string): Promise<ListSessionsResult
       continue;
     }
 
-    const result = SessionStateSchema.safeParse(parsed);
+    // HISTORICAL DISK READER. The any-version schema is load-bearing here, not
+    // a nicety: this path turns a parse failure into a `schema_invalid` warning
+    // and SKIPS the session, so a strict parse would make every pre-0.9 session
+    // vanish from `viberevert sessions` behind a scary warning.
+    const result = SessionStateAnyVersionSchema.safeParse(parsed);
     if (!result.success) {
       warnings.push({
         kind: "schema_invalid",
@@ -1060,7 +1343,11 @@ export async function loadActiveSessionLock(repoRoot: string): Promise<ActiveSes
     });
   }
 
-  return ActiveSessionLockSchema.parse(parsed);
+  // HISTORICAL DISK READER. A session started under 0.8 and still active when
+  // the user upgrades has a 1.0 lock on disk, and refusing it would make an
+  // in-flight session unreadable at exactly the moment the user is working in
+  // it. `startSessionWithIo` verifies the lock it writes with the strict schema.
+  return ActiveSessionLockAnyVersionSchema.parse(parsed);
 }
 
 // =============================================================================

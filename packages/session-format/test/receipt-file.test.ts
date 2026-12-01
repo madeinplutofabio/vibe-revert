@@ -44,6 +44,7 @@ import {
   ReceiptFileJsonSchema,
   ReceiptFileSchema,
   ROLLBACK_OUT_OF_SCOPE_NOTICE,
+  SESSION_STATE_SCHEMA_VERSION,
   SessionStateSchema,
 } from "../src/index.js";
 
@@ -471,7 +472,10 @@ describe("ReceiptFileJsonSchema (M D)", () => {
 
 describe("SessionStateSchema (M D additive after_status_z_path)", () => {
   const LEGACY_ENDED_SESSION = {
-    schema_version: "1.0",
+    // "Legacy" here means WITHOUT after_status_z_path, not an older schema
+    // version. The version is the current constant so this fixture follows the
+    // axis; the 1.0-on-disk cases live in session-state-1-1-compatibility.
+    schema_version: SESSION_STATE_SCHEMA_VERSION,
     session_id: VALID_SESS_ID,
     checkpoint_id: VALID_CP_ID,
     started_at: "2026-01-01T00:00:00Z",
@@ -498,7 +502,7 @@ describe("SessionStateSchema (M D additive after_status_z_path)", () => {
   it("rejects after_status_z_path on an active session (no ended_at, no after_status_path)", () => {
     expect(() =>
       SessionStateSchema.parse({
-        schema_version: "1.0",
+        schema_version: SESSION_STATE_SCHEMA_VERSION,
         session_id: VALID_SESS_ID,
         checkpoint_id: VALID_CP_ID,
         started_at: "2026-01-01T00:00:00Z",

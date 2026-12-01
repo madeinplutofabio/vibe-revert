@@ -12,8 +12,13 @@ how a path is classified against it.
 > constant at once.
 
 > **Declared, not yet produced.** The schemas ship in
-> `@viberevert/session-format`. No VibeRevert command writes or reads a scope
-> contract today.
+> `@viberevert/session-format`, and `session.json` now has the
+> `authority_snapshot` field that will hold an accepted contract. **Nothing
+> populates it yet:** no command resolves a scope or a project policy, so every
+> session VibeRevert writes today records no authority, which is the
+> zero-configuration path described below. The field and its verification land
+> first so that the guarantees around them are live before the first producer
+> arrives rather than with it.
 
 ## What a scope contract is, and what it is not
 

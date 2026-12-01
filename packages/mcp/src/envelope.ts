@@ -47,11 +47,13 @@ import {
   RuntimeEnvInvalidError,
 } from "@viberevert/cli-commands";
 import {
+  ActiveSessionLockVerificationFailedError,
   ConfigNotFoundError,
   ConfigParseError,
   ConfigValidationError,
   RepoRootNotFoundError,
   SessionAlreadyActiveError,
+  SessionRecordVerificationFailedError,
 } from "@viberevert/core";
 import type { ZodError } from "zod";
 import { z } from "zod";
@@ -189,12 +191,14 @@ export const MCP_ERROR_CODE_ENTRIES = [
   [PromptFixTargetResolutionError, "PROMPT_FIX_TARGET_RESOLUTION_FAILED"],
   [ReportNotFoundError, "REPORT_NOT_FOUND"],
   [RuntimeEnvInvalidError, "RUNTIME_ENV_INVALID"],
-  // core (5, alphabetical)
+  // core (7, alphabetical)
+  [ActiveSessionLockVerificationFailedError, "ACTIVE_SESSION_LOCK_VERIFICATION_FAILED"],
   [ConfigNotFoundError, "CONFIG_NOT_FOUND"],
   [ConfigParseError, "CONFIG_PARSE_FAILED"],
   [ConfigValidationError, "CONFIG_VALIDATION_FAILED"],
   [RepoRootNotFoundError, "REPO_ROOT_NOT_FOUND"],
   [SessionAlreadyActiveError, "SESSION_ALREADY_ACTIVE"],
+  [SessionRecordVerificationFailedError, "SESSION_RECORD_VERIFICATION_FAILED"],
 ] as const satisfies ReadonlyArray<readonly [ErrorCtor, string]>;
 
 /**

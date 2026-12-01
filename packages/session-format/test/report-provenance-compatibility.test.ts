@@ -5,10 +5,16 @@
 //
 // `test/fixtures/schema-1-0/report.json` was produced by running the PUBLISHED
 // `viberevert@0.8.0-beta.2` from npm against a throwaway repository: install,
-// init, start, edit a workflow file, end, `check --since`. It is byte-for-byte
-// what a user has on disk, and it is the only honest input for a compatibility
-// test. A hand-built "1.0" fixture would encode this file's idea of 1.0 rather
-// than the released writer's, which is the beta.2 defect shape.
+// init, start, edit a workflow file, end, `check --since`. Its CONTENT is the
+// released writer's, which is the only honest input for a compatibility test: a
+// hand-built "1.0" fixture would encode this file's idea of 1.0 rather than the
+// released writer's, which is the beta.2 defect shape.
+//
+// Correction, M 0.9.0 step 5: an earlier version of this comment said
+// "byte-for-byte what a user has on disk". It is off by one byte. The
+// repository formatter requires a trailing newline and the product writes none,
+// so this file carries one. Harmless, because it is parsed as JSON here, but
+// the stronger claim was not true.
 //
 // Regenerate only from a published release, never from the working tree.
 

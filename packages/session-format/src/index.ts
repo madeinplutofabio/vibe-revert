@@ -67,6 +67,7 @@ export type {
 
 // Runtime zod schema values + helpers.
 export {
+  ActiveSessionLockAnyVersionSchema,
   ActiveSessionLockSchema,
   ChangedFileSchema,
   ChangedFileStatusSchema,
@@ -100,6 +101,7 @@ export {
   riskLevelAtOrAbove,
   SESSION_STATE_SCHEMA_VERSION,
   SessionReportSchema,
+  SessionStateAnyVersionSchema,
   SessionStateSchema,
   SinceKindSchema,
 } from "./schemas.js";

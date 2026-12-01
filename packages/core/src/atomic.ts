@@ -113,3 +113,39 @@ export async function renameDirAtomic(tmpDir: string, finalDir: string): Promise
   }
   await rename(tmpDir, finalDir);
 }
+
+/**
+ * Atomically move a file to `destPath`, failing loudly if the destination
+ * exists.
+ *
+ * M 0.9.0 step 5. Used to QUARANTINE an `active-session.json` that failed
+ * verification and could not be attributed to the starting session: the exact
+ * failed bytes are preserved for diagnosis while the lock path is unblocked, so
+ * the next `viberevert start` can proceed.
+ *
+ * A `rename` rather than a read-and-rewrite, for the reason that matters here:
+ * the bytes must be the ones that were on disk, not a re-serialization of them.
+ * Both paths live under `.viberevert/` at the repo root, so they are on one
+ * mount and the rename is atomic.
+ *
+ * Fail-if-exists has the same shape and the same justification as
+ * `renameDirAtomic` above: POSIX `rename` would overwrite, which for an
+ * evidence file would destroy the record of an earlier failure, so the
+ * destination is pre-checked. The `lstat`-to-`rename` window is closed by the
+ * caller's D22 exclusive lock exactly as it is there, not by this helper.
+ */
+export async function quarantineFileAtomic(fromPath: string, destPath: string): Promise<void> {
+  let destExists = false;
+  try {
+    await lstat(destPath);
+    destExists = true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw err;
+    }
+  }
+  if (destExists) {
+    throw new Error(`quarantineFileAtomic: destination already exists: ${destPath}`);
+  }
+  await rename(fromPath, destPath);
+}

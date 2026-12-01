@@ -29,10 +29,10 @@ import {
 } from "../src/index.js";
 
 // Type-level assertion: locks that SessionStateSchemaVersion is exported and
-// equal to the literal "1.0". If the type alias is removed from the barrel or
+// equal to the current literal. If the type alias is removed from the barrel or
 // changes value, this fails to compile (caught by `pnpm typecheck`, not just
-// runtime tests).
-const _SCHEMA_VERSION_TYPE_CHECK: SessionStateSchemaVersion = "1.0";
+// runtime tests). M 0.9.0 step 5 moved it from "1.0" to "1.1".
+const _SCHEMA_VERSION_TYPE_CHECK: SessionStateSchemaVersion = "1.1";
 void _SCHEMA_VERSION_TYPE_CHECK;
 
 describe("SCHEMA_VERSION", () => {
@@ -42,8 +42,10 @@ describe("SCHEMA_VERSION", () => {
 });
 
 describe("SESSION_STATE_SCHEMA_VERSION", () => {
-  it("is the string '1.0'", () => {
-    expect(SESSION_STATE_SCHEMA_VERSION).toBe("1.0");
+  it("is the string '1.1'", () => {
+    // M 0.9.0 step 5: moved for `authority_snapshot`. The manifest/report axis
+    // above did NOT move, which is the point of keeping the axes independent.
+    expect(SESSION_STATE_SCHEMA_VERSION).toBe("1.1");
   });
 });
 
@@ -796,7 +798,9 @@ describe("SessionReportSchema", () => {
 
 describe("SessionStateSchema (D14)", () => {
   const validInFlight = {
-    schema_version: "1.0" as const,
+    // The CONSTANT, not a literal: this axis moved to 1.1 in M 0.9.0 step 5,
+    // and a fixture pinned to a literal would have to be edited on every bump.
+    schema_version: SESSION_STATE_SCHEMA_VERSION,
     session_id: "sess_01JV8Z0N6E9QABCDEFGHIJKLMN",
     checkpoint_id: "cp_01JV8Z0N6FP3ABCDEFGHIJKLMN",
     started_at: "2026-05-04T10:30:11Z",
@@ -910,7 +914,8 @@ describe("SessionStateSchema (D14)", () => {
 
 describe("ActiveSessionLockSchema (D14)", () => {
   const validLock = {
-    schema_version: "1.0" as const,
+    // Shares SESSION_STATE_SCHEMA_VERSION with session.json, so it moved too.
+    schema_version: SESSION_STATE_SCHEMA_VERSION,
     session_id: "sess_01JV8Z0N6E9QABCDEFGHIJKLMN",
     checkpoint_id: "cp_01JV8Z0N6FP3ABCDEFGHIJKLMN",
     started_at: "2026-05-04T10:30:11Z",
@@ -1134,7 +1139,7 @@ describe("Barrel surface (M B additions)", () => {
     expect((ActiveSessionLockJsonSchema as { type: string }).type).toBe("object");
   });
 
-  it("exports SESSION_STATE_SCHEMA_VERSION as the literal '1.0'", () => {
-    expect(SESSION_STATE_SCHEMA_VERSION).toBe("1.0");
+  it("exports SESSION_STATE_SCHEMA_VERSION as the literal '1.1'", () => {
+    expect(SESSION_STATE_SCHEMA_VERSION).toBe("1.1");
   });
 });

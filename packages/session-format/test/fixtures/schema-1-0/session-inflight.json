@@ -1,0 +1,29 @@
+{
+  "schema_version": "1.0",
+  "session_id": "sess_01M8RSBJ0BPW2CE3GA237C0M3R",
+  "checkpoint_id": "cp_01M8RSBJ0C0BMYDFGE98HHTKEE",
+  "started_at": "2026-12-01T12:30:29Z",
+  "task": "capture a real 1.0 session record",
+  "before_status_path": ".viberevert/sessions/sess_01M8RSBJ0BPW2CE3GA237C0M3R/before-status.txt",
+  "commands_log_path": ".viberevert/sessions/sess_01M8RSBJ0BPW2CE3GA237C0M3R/commands.log",
+  "evaluation_snapshot": {
+    "risk_block_on": "critical",
+    "risk_warn_on": "medium",
+    "checks": {
+      "secrets": true,
+      "dependencies": true,
+      "migrations": true,
+      "auth": true,
+      "payments": true,
+      "infra": true,
+      "tests": true,
+      "scope_expansion": true
+    },
+    "frameworks": {
+      "mode": "auto",
+      "detected_at_start": []
+    },
+    "rollback_exclude": [],
+    "verify_commands": []
+  }
+}

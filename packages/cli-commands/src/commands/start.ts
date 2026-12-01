@@ -22,11 +22,13 @@
 // documentation.
 
 import {
+  ActiveSessionLockVerificationFailedError,
   ConfigNotFoundError,
   ConfigParseError,
   ConfigValidationError,
   RepoRootNotFoundError,
   SessionAlreadyActiveError,
+  SessionRecordVerificationFailedError,
 } from "@viberevert/core";
 import { Command, Option } from "clipanion";
 
@@ -114,6 +116,65 @@ export class StartCommand extends Command {
         );
         this.context.stderr.write(
           "  viberevert end && viberevert rollback <session>    (then discard that session's changes)\n",
+        );
+        return 1;
+      }
+      if (err instanceof SessionRecordVerificationFailedError) {
+        // M 0.9.0 step 5, gate 1. Raised BEFORE the atomic rename, so nothing
+        // was published: no session directory at its final path and no active
+        // lock. The copy says so, because the next safe action is simply to
+        // retry rather than to clean anything up.
+        this.context.stderr.write("Session start failed verification.\n\n");
+        this.context.stderr.write(
+          "VibeRevert wrote the session record, read it back, and the bytes did not\n",
+        );
+        this.context.stderr.write(`match what it intended to write (${err.failure}).\n\n`);
+        this.context.stderr.write("Nothing was published:\n");
+        this.context.stderr.write("  no session was created\n");
+        this.context.stderr.write("  no session is active\n\n");
+        this.context.stderr.write("Next: check for disk or permission problems, then re-run:\n");
+        this.context.stderr.write("  viberevert start\n");
+        return 1;
+      }
+      if (err instanceof ActiveSessionLockVerificationFailedError) {
+        // M 0.9.0 step 5, gate 2. The session record IS verified and published
+        // by this point, so the copy never suggests it is lost. What varies is
+        // the lock disposition, and with it the next safe action.
+        const sessionDisplay = truncateIdForDisplay(err.sessionId);
+        this.context.stderr.write("Session start failed while confirming the active session.\n\n");
+        this.context.stderr.write(
+          `The session record was written and verified (${sessionDisplay}).\n`,
+        );
+        this.context.stderr.write("The active-session marker could not be confirmed.\n\n");
+        switch (err.disposition.kind) {
+          case "removed":
+            this.context.stderr.write("The marker has been removed. Next:\n");
+            this.context.stderr.write("  viberevert start\n");
+            break;
+          case "quarantined":
+            this.context.stderr.write("The unreadable marker was moved aside for diagnosis:\n");
+            this.context.stderr.write(`  ${err.disposition.quarantinePath}\n\n`);
+            this.context.stderr.write("Next:\n");
+            this.context.stderr.write("  viberevert start\n");
+            break;
+          case "preserved_foreign":
+            this.context.stderr.write(
+              `The marker names a different session (${truncateIdForDisplay(
+                err.disposition.otherSessionId,
+              )}),\n`,
+            );
+            this.context.stderr.write("so it was left untouched. Next:\n");
+            this.context.stderr.write("  viberevert sessions\n");
+            break;
+          case "preserved_recovery_required":
+            this.context.stderr.write(`The marker could not be cleared automatically:\n`);
+            this.context.stderr.write(`  ${err.disposition.reason}\n\n`);
+            this.context.stderr.write("Remove this file manually, then start again:\n");
+            this.context.stderr.write(`  ${err.lockPath}\n`);
+            break;
+        }
+        this.context.stderr.write(
+          `\nThe session itself is intact and appears in \`viberevert sessions\`.\n`,
         );
         return 1;
       }

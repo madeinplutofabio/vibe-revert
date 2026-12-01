@@ -34,6 +34,7 @@ import {
   RepoRootNotFoundError,
   SessionAlreadyActiveError,
 } from "@viberevert/core";
+import { SESSION_STATE_SCHEMA_VERSION } from "@viberevert/session-format";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
@@ -290,7 +291,7 @@ describe("start_session handler: typed-error mapping", () => {
 
   it("SessionAlreadyActiveError -> SESSION_ALREADY_ACTIVE with details.active (whitelist serializer); operation called once", async () => {
     const activeLock = {
-      schema_version: "1.0" as const,
+      schema_version: SESSION_STATE_SCHEMA_VERSION,
       session_id: "sess_ACTIVETESTABCDEFGHJKMNPQ",
       checkpoint_id: "cp_ACTIVETESTABCDEFGHJKMNPQ",
       started_at: "2026-06-14T10:00:00Z",
@@ -316,7 +317,7 @@ describe("start_session handler: typed-error mapping", () => {
 
   it("SESSION_ALREADY_ACTIVE details.active is a different object reference than err.active", async () => {
     const activeLock = {
-      schema_version: "1.0" as const,
+      schema_version: SESSION_STATE_SCHEMA_VERSION,
       session_id: "sess_ACTIVETESTABCDEFGHJKMNPQ",
       checkpoint_id: "cp_ACTIVETESTABCDEFGHJKMNPQ",
       started_at: "2026-06-14T10:00:00Z",
@@ -336,7 +337,7 @@ describe("start_session handler: typed-error mapping", () => {
 
   it("SESSION_ALREADY_ACTIVE details.active omits optional task when undefined", async () => {
     const activeLock = {
-      schema_version: "1.0" as const,
+      schema_version: SESSION_STATE_SCHEMA_VERSION,
       session_id: "sess_ACTIVETESTABCDEFGHJKMNPQ",
       checkpoint_id: "cp_ACTIVETESTABCDEFGHJKMNPQ",
       started_at: "2026-06-14T10:00:00Z",
