@@ -14,6 +14,7 @@ Accepted decisions:
 - [ADR 0006: Session contribution and content-addressed object store](0006-session-contribution-and-object-store.md)
 - [ADR 0007: Session-start evaluation snapshot](0007-session-start-evaluation-snapshot.md)
 - [ADR 0009: Authority digest construction](0009-authority-digest-construction.md)
+- [ADR 0010: The written project-policy surface, its glob grammar, and its limits](0010-project-policy-input-and-limits.md)
 
 Open decisions:
 
@@ -29,3 +30,8 @@ without fixing it, with the reopening criteria stated.
 ADR 0009 records an accepted decision for 0.9.0. Its digest construction ships
 and is pinned by fixed vectors; the records it covers are declared but not yet
 produced, in the same sequence 0.8.0 used for the rollback receipts.
+
+ADR 0010 records an accepted decision for 0.9.0. The written `project_policy`
+surface, its glob grammar and its limits all ship and are enforced by
+`loadConfig`; nothing evaluates a resolved policy yet, so a policy declared
+today is validated and explainable and alters no command's outcome.

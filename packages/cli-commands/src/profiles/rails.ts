@@ -27,12 +27,6 @@ checks:
   tests: true
   scope_expansion: false
 
-policies:
-  - basic/web-app
-  - basic/secrets
-  - basic/payments
-  - basic/database
-
 rollback:
   enabled: true
   include_untracked: true

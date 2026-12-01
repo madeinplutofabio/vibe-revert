@@ -1,0 +1,31 @@
+# Representative policy 5: decisions driven by the session's scope contract.
+#
+# The only one of the eight whose predicates cannot be evaluated without a
+# scope contract. With no scope declared, a scope-dependent rule is reported as
+# NOT EVALUABLE rather than as satisfied; that distinction is the evaluator's
+# job in step 8, and this fixture exists so the shape is pinned before then.
+version: 1
+
+project_policy:
+  rules:
+    - id: deny-outside-scope
+      priority: 10
+      when:
+        scope_classification:
+          - outside_scope
+          - protected
+      decision: DENY
+
+    - id: warn-unclassified
+      priority: 20
+      when:
+        scope_classification:
+          - unclassified
+      decision: WARN
+
+    - id: allow-within-scope
+      priority: 30
+      when:
+        scope_classification:
+          - within_scope
+      decision: ALLOW

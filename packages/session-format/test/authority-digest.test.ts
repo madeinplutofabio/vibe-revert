@@ -89,10 +89,10 @@ const PROVENANCE = {
 } as const;
 
 const POLICY = ResolvedProjectPolicySchema.parse({
-  protected_path_groups: [{ group_id: "ci", patterns: [".github/workflows/**"] }],
+  protected_path_groups: [{ group_id: "project.ci", patterns: [".github/workflows/**"] }],
   rules: [
     ProjectPolicyRuleSchema.parse({
-      predicate: { protected_groups: ["ci"] },
+      predicate: { protected_groups: ["project.ci"] },
       decision: "DENY",
       provenance: PROVENANCE,
     }),
@@ -160,14 +160,19 @@ describe("fixed vectors", () => {
   });
 
   it("pins the project-policy digest", () => {
+    // M 0.9.0 step 6 RECOMPUTED this vector, and the two below it, because the
+    // FIXTURE changed: `group_id` and the predicate's `protected_groups`
+    // reference became namespaced (`project.ci`). The construction did not
+    // change, and the control that proves it is the scope-contract vector
+    // above, which stayed byte-identical across the same commit.
     expect(projectPolicyDigest(POLICY)).toBe(
-      "30f354fc0cfc879b12390d8a7dd4e3ad10a21452e352ca389b20083f0801cb5a",
+      "4753194ce2278ace5eee64cb93c42e90d040790fbca13e2752730c9e5367fa06",
     );
   });
 
   it("pins the initial-authority digest", () => {
     expect(initialAuthorityDigest(SESSION_A, SNAPSHOT)).toBe(
-      "4e81a7f04aff7e4a07e553eab373f826fa23517e72ffec88debe73460b02d0ba",
+      "390af804a64a0d7fbedb6a841d68709e7944014a484aeaf5b70dd4d187f4ae05",
     );
   });
 
@@ -208,7 +213,7 @@ describe("domain separation", () => {
     const a = initialAuthorityDigest(SESSION_A, SNAPSHOT);
     const b = initialAuthorityDigest(SESSION_B, SNAPSHOT);
     expect(a).not.toBe(b);
-    expect(b).toBe("99725d7a2aac7afc1cbb55cd62061c1c09b0cd507efae7f766916e5848241f69");
+    expect(b).toBe("83f85962bdb15cf98493163ffa68c9804b138a7cb0048edb56376f591c88a04a");
   });
 });
 

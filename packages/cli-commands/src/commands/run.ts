@@ -111,6 +111,7 @@ import { EndStateChangedDuringCaptureError } from "@viberevert/git";
 import { Command, Option } from "clipanion";
 
 import { type CommandsPolicyConfig, evaluateCommandPolicy } from "../command-guard.js";
+import { reportConfigDeprecations } from "../config-deprecation-report.js";
 import { truncateIdForDisplay } from "../format.js";
 import { ConcurrentOperationError, formatConcurrentOperationRefusal } from "../locks.js";
 import { endSessionOperation } from "../operations/end-session.js";
@@ -305,6 +306,12 @@ export class RunCommand extends Command {
       }
       throw err;
     }
+
+    // Step 2b (M 0.9.0 step 6): warn about deprecated config keys, once, at
+    // the session-start boundary. `run` composes a session start and a check
+    // internally; only this command emits, which is what makes it once per
+    // invocation without a latch.
+    reportConfigDeprecations(loadedConfig, stderr, "human");
 
     // Step 3: guard + confirm (D102.C/D102.D) — BEFORE any session
     // exists, so refusals leave zero session residue.

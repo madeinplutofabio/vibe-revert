@@ -274,18 +274,173 @@ intent**; the session record is.
 An explicit `check --task` override is an override only. It does not rewrite
 stored intent.
 
-## Still owed by the configuration increment
+## The written surface
 
-Recorded here because they are conditions on accepting public policy
-configuration, not optional polish:
+Project policy is declared under `project_policy` in `.viberevert.yml`. The
+complete key reference, with types and defaults, is in
+[docs/config.md](config.md#project-policy); this section states the normative
+rules behind it.
 
-1. **One compiled matcher.** The repository already carries three glob option
-   sets, two in agreement and one deliberately divergent for `rollback.exclude`.
-   The policy surface uses a single compiled matcher with the options stated in
-   the [scope contract](scope-contract.md#matcher-semantics-normative), with a
-   test asserting parity against the path classifier's.
-2. **Documented complexity limits**, before any untrusted configuration is
-   parsed: pattern length, rule count, protected-group count, and compiled
-   matcher budget. These are deliberately not guessed in the schema foundation;
-   they are chosen with the real parser and matcher present, because a number
-   invented in advance is an arbitrary limit frozen into a format.
+**It is a separate key from `policies`.** `policies` is a list of strings that
+**no release has ever enforced**. It was not retyped to make room for the rule
+surface, because five `init` profiles wrote it and `loadConfig` throws on a type
+mismatch, so retyping would have stopped VibeRevert on every project initialized
+from a framework profile. `policies` stays accepted for all of 0.9, the profiles
+no longer write it, and `CONFIG_DEPRECATED_POLICIES` warns while it is present
+and non-empty. Removing it needs an explicitly breaking release or an automatic
+config migration.
+
+### Input and resolved forms differ, and the mapping is machine-checked
+
+| Written | Resolved |
+|---|---|
+| `when` | `predicate` |
+| `protected_paths` | `protected_path_groups` |
+| `protected_paths[].group` | `protected_path_groups[].group_id` |
+| `rules[].id` | `rules[].provenance.rule_id` |
+| `rules[].priority` | `rules[].provenance.priority` |
+
+`INPUT_TO_RESOLVED_CLASSIFICATION` in `@viberevert/core` classifies all 15
+written paths and all 19 resolved paths into exactly one of five treatments:
+direct, renamed, folded into provenance, resolver owned, intentionally
+unavailable. Its test derives both key sets by walking the two schemas and
+asserts every path appears exactly once, so adding a field to either side
+without classifying it fails.
+
+### Identity is namespaced by the resolver
+
+A written `id` or `group` is lowercase ASCII letters, digits and interior
+hyphens, at most 64 characters, and **may not contain a `.`**. The resolver
+prefixes a namespace, so `deny-secret-writes` is recorded as
+`project.deny-secret-writes`, and a reference under `when.protected_groups` is
+rewritten to match.
+
+The namespace exists because resolved rule and group ids are refined unique, and
+that uniqueness has to survive policy inheritance: once an organization layer can
+contribute rules, two layers naming a rule `deny-secrets` would collide. The
+single separator is why a written id may not contain one. **Configuration cannot
+set the namespace, the origin or the layer**; the strict schema rejects those keys
+and the resolver assigns them.
+
+### Author order in, canonical order out
+
+Written lists are in author order and the resolver sorts them. Duplicates are
+**refused, not deduped**: a duplicate is a typo, and only the author knows which
+of the two they meant. Patterns are never trimmed, because a leading space can
+name a real file.
+
+Storage order and precedence order are **different**. Resolved rules are stored
+in `rule_id` order, which is what makes the policy digest canonical: reordering a
+configuration file must not change the digest. Precedence is derived.
+
+### Precedence: first match wins
+
+Order is `priority` ascending, then `rule_id` ascending. `priority` defaults to
+`100`. The order is total, because `rule_id` is unique by refinement, so no two
+rules ever compare equal and the winner never depends on file order or map
+iteration.
+
+First match wins rather than most-restrictive-wins, so that a narrow allowance
+inside a broad denial is expressible. That is what `priority` is for.
+
+### What is refused, and what is only reported
+
+Refused when the config loads, as a `ConfigValidationError`:
+
+- a duplicate rule id, or a duplicate group name;
+- a reference to a group the policy does not declare;
+- an empty rule list (omit `project_policy` instead);
+- a `when` block that declares nothing;
+- `match_all` combined with any narrowing key;
+- a duplicate pattern in one list;
+- any declared limit exceeded;
+- a pattern outside the grammar below.
+
+**Reported, not refused**, by policy explanation:
+
+- **redundant**: an earlier rule with the same predicate and the same decision;
+- **conflicting**: an earlier rule with the same predicate and a different
+  decision, which therefore shadows this one. Reported regardless of whether the
+  priorities are equal, because the earlier rule in precedence order always wins;
+- **unreachable**: any rule ordered after an earlier `match_all` rule.
+
+None of the three is a refusal. A deliberately staged catch-all is legitimate,
+and refusing redundancy would block a temporary override. The author is told
+rather than stopped.
+
+### Pattern grammar (normative)
+
+Supported: literal path segments, `*`, `**`, `?`, and `[...]` character classes
+that are closed. Forward slashes only; no leading `!`; no trailing slash, so
+write `src/**` for a directory; no `.` or `..` segments; not absolute; no NUL.
+
+**Parentheses and braces must be written inside a character class**, as `[(]`,
+`[)]`, `[{]` and `[}]`. A bare `(` is not a literal parenthesis to the matcher: it
+opens a group. Measured, so this is not a style preference:
+
+- `app/(marketing)/**` matches **nothing** against `app/(marketing)/page.tsx`;
+- `app/(marketing)/page.tsx` matches itself **and** `app/marketing/page.tsx`,
+  which in a scope contract treats a path nobody declared as within scope.
+
+The second is authorization widening, which is the wrong direction to fail, so
+the bare form is refused rather than accepted and misinterpreted. The escaped
+form is correct in both directions. A Next.js route group is written:
+
+```yaml
+paths:
+  - app/[(]marketing[)]/**
+```
+
+and a wildcard route group as `app/[(]*[)]/**`.
+
+Refusing `(` outside a class also refuses every extended glob, since `?(`, `*(`,
+`+(`, `@(` and `!(` all need it. Brace expansion is refused, which is what makes
+the total-pattern budget a budget: one declared pattern could otherwise compile
+to many.
+
+A bare `|` is literal and needs no escape.
+
+### Declared limits
+
+| Limit | Value |
+|---|---:|
+| Rules in one policy | 200 |
+| Protected-path groups | 50 |
+| Patterns in any one list | 100 |
+| Patterns in total | 2000 |
+| Characters in one pattern | 256 |
+| Path segments in one pattern | 32 |
+| `**` occurrences in one pattern | 4 |
+
+The limits interact and the **total binds first**: 50 groups at 100 patterns each
+would be 5000, so the per-item maxima cannot all be reached at once. The total is
+the compiled-matcher budget; the others are per-item sanity bounds.
+
+Every limit is a schema refinement, so a breach is a `ConfigValidationError` from
+`loadConfig` and fail-closed needs no second error path. Together with group
+reference integrity, this makes **resolution total**: given a valid input it
+cannot fail.
+
+**These limits are not a claim of ReDoS immunity.** picomatch's worst case has
+not been measured. They bound the work one configuration file can ask for and
+keep a refusal readable. One measurement, at the limits, is recorded in
+[ADR 0010](adr/0010-project-policy-input-and-limits.md).
+
+### No built-in rule set in 0.9
+
+`@viberevert/policies-basic` remains a private stub. A rule set applying by
+default would contradict the zero-configuration guarantee, which says that with
+no scope and no policy no scope decision is invented; a rule set applying only
+when named is the plugin model that is out of scope before 1.0.
+
+The eight representative policies are committed as fixtures and documentation
+examples under `packages/core/test/fixtures/policies/`, parsed as whole
+`.viberevert.yml` files rather than as fragments.
+
+### What is NOT yet in force
+
+Nothing evaluates a resolved policy. A policy declared today is validated,
+resolved and explainable, and it alters no command's outcome. Policy explanation
+answers "what policy is in force, and in what order"; it cannot name the winning
+rule for a given change, because that needs a subject, and that arrives with the
+evaluator.

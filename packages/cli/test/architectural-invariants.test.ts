@@ -33,7 +33,7 @@
 // Always cite the plan/decision lock that motivates the invariant.
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, extname, join, relative, resolve } from "node:path";
+import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   CheckCommand,
@@ -7234,5 +7234,106 @@ describe("Architectural invariants -- M G4 Step 4g privileged-surface confinemen
       unsupportedForCollector,
       "M.8/M.9 audits ScriptKind.TS only; add and test collector parser support before introducing .tsx/.mts/.cts files.",
     ).toEqual([]);
+  });
+});
+
+// =============================================================================
+// M 0.9.0 step 6 -- the deprecated-config diagnostic fires ONCE per invocation
+// =============================================================================
+//
+// The requirement is that a user sees the `CONFIG_DEPRECATED_POLICIES` warning
+// exactly once per command invocation. The obvious implementation is a latch
+// threaded through a command context, and the obvious failure is a latch that
+// one path forgets to check.
+//
+// So "once" is a STRUCTURAL property here instead: `configDeprecations` and
+// `renderConfigDeprecation` are reachable only from `src/commands/` and from
+// the single presenter `src/config-deprecation-report.ts`. An OPERATION never
+// emits, which is what makes composition safe: `viberevert run` performs a
+// session start and a check internally, and only the `run` command emits.
+//
+// If this ever fails because an operation wants to warn, the fix is not to
+// widen this list. It is to return the fact to the command, the way
+// `shell --pty`'s session port returns its copy rather than writing it.
+
+describe("M 0.9.0 step 6 -- config-deprecation emission stays in command modules", () => {
+  const SRC_DIR = "packages/cli-commands/src";
+  const PRESENTER_REL = "packages/cli-commands/src/config-deprecation-report.ts";
+  const EMITTERS = ["configDeprecations", "renderConfigDeprecation"] as const;
+
+  /** Every .ts file under cli-commands/src, repo-relative with forward slashes. */
+  const srcFiles = findTypeScriptFamilyFiles(join(REPO_ROOT, SRC_DIR))
+    .filter((file) => extname(file) === ".ts")
+    .map((file) => relative(REPO_ROOT, file).split(sep).join("/"))
+    .sort();
+
+  /** Files whose source references an emitter outside a comment line. */
+  function filesReferencing(symbol: string): string[] {
+    return srcFiles.filter((rel) => {
+      const source = readSource(rel);
+      return source
+        .split(/\r?\n/)
+        .some(
+          (line) =>
+            !line.trimStart().startsWith("//") &&
+            !line.trimStart().startsWith("*") &&
+            line.includes(symbol),
+        );
+    });
+  }
+
+  it("scans a non-trivial file set, so the assertions cannot pass vacuously", () => {
+    expect(srcFiles.length).toBeGreaterThan(40);
+    expect(srcFiles).toContain(PRESENTER_REL);
+  });
+
+  it("only the presenter imports the core emitters", () => {
+    for (const symbol of EMITTERS) {
+      expect(filesReferencing(symbol), symbol).toEqual([PRESENTER_REL]);
+    }
+  });
+
+  it("no operation module reports deprecations", () => {
+    // The property that makes composition safe. An operation that emitted
+    // would make `run` warn twice, since `run` starts a session through one.
+    const offenders = srcFiles.filter(
+      (rel) =>
+        rel.startsWith(`${SRC_DIR}/operations/`) &&
+        readSource(rel).includes("reportConfigDeprecations"),
+    );
+    expect(offenders).toEqual([]);
+  });
+
+  it("the locked-phase module does not report deprecations either", () => {
+    expect(readSource("packages/cli-commands/src/rollback-locked-phase.ts")).not.toContain(
+      "reportConfigDeprecations",
+    );
+  });
+
+  it("the presenter is called from exactly the six wired COMMAND modules", () => {
+    // Derived versus recorded. `shell-pty` is included deliberately: it is the
+    // same user-facing `shell` command with a flag and a separate
+    // implementation file, so a warning visible in one shell mode and hidden
+    // in the other would be worse than not warning at all.
+    const callers = srcFiles.filter(
+      (rel) => rel !== PRESENTER_REL && readSource(rel).includes("reportConfigDeprecations("),
+    );
+    expect(callers).toEqual([
+      "packages/cli-commands/src/commands/check.ts",
+      "packages/cli-commands/src/commands/doctor.ts",
+      "packages/cli-commands/src/commands/run.ts",
+      "packages/cli-commands/src/commands/shell-pty.ts",
+      "packages/cli-commands/src/commands/shell.ts",
+      "packages/cli-commands/src/commands/start.ts",
+    ]);
+  });
+
+  it("every caller lives under src/commands/", () => {
+    const callers = srcFiles.filter(
+      (rel) => rel !== PRESENTER_REL && readSource(rel).includes("reportConfigDeprecations("),
+    );
+    for (const rel of callers) {
+      expect(rel.startsWith(`${SRC_DIR}/commands/`), rel).toBe(true);
+    }
   });
 });

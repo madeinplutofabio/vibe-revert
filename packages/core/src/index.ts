@@ -144,6 +144,19 @@ export {
   ConfigValidationError,
   loadConfig,
 } from "./config.js";
+// Deprecated-config diagnostics (M 0.9.0 step 6). Emitted by COMMAND modules
+// only, never by an operation: that is what makes the warning appear once per
+// invocation, and an architectural invariant asserts it.
+export type {
+  ConfigDeprecation,
+  ConfigDeprecationCode,
+  DiagnosticOutputMode,
+} from "./config-deprecations.js";
+export {
+  CONFIG_DEPRECATION_CODES,
+  configDeprecations,
+  renderConfigDeprecation,
+} from "./config-deprecations.js";
 
 // Inferred TypeScript types: framework detection (M A + M C).
 export type { DetectionResult, KnownProfile, Resolution } from "./framework-detect.js";
@@ -184,6 +197,51 @@ export {
   DEFAULT_RISK_WARN_ON,
   mergeChecksConfig,
 } from "./policy-resolve.js";
+// Project policy, INPUT form (M 0.9.0 step 6). The resolved form lives in
+// @viberevert/session-format; this is what a user writes under
+// `project_policy`, plus the declared limits.
+export type {
+  PolicyPredicateInput,
+  ProjectPolicyInput,
+  ProjectPolicyRuleInput,
+  ProtectedPathGroupInput,
+} from "./project-policy-input.js";
+export {
+  DEFAULT_RULE_PRIORITY,
+  MAX_GLOBSTARS_PER_PATTERN,
+  MAX_PATTERNS_PER_LIST,
+  MAX_POLICY_RULES,
+  MAX_PROTECTED_PATH_GROUPS,
+  MAX_SCOPE_PATTERN_LENGTH,
+  MAX_SCOPE_PATTERN_SEGMENTS,
+  MAX_TOTAL_SCOPE_PATTERNS,
+  PolicyPredicateInputSchema,
+  PREDICATE_INPUT_KEYS,
+  PROJECT_POLICY_INPUT_KEYS,
+  PROTECTED_PATH_GROUP_INPUT_KEYS,
+  ProjectPolicyInputSchema,
+  ProjectPolicyRuleInputSchema,
+  ProtectedPathGroupInputSchema,
+  policyInputId,
+  RULE_INPUT_KEYS,
+  scopePatternInput,
+} from "./project-policy-input.js";
+// Project-policy resolution, precedence and explanation (M 0.9.0 step 6).
+export type {
+  PolicyKeyClassification,
+  PolicyKeyTreatment,
+  PolicyResolutionExplanation,
+  PolicyRuleExplanation,
+} from "./project-policy-resolve.js";
+export {
+  CANONICAL_PREDICATE_TUPLE_WIDTH,
+  compareRulePrecedence,
+  explainResolvedPolicy,
+  INPUT_TO_RESOLVED_CLASSIFICATION,
+  predicatesEqual,
+  resolveProjectPolicy,
+  rulesInPrecedenceOrder,
+} from "./project-policy-resolve.js";
 // Redaction (stub for v0.7.0-beta; reserved for future cloud-sync seam).
 export { redact, SECRET_PATTERN_COUNT } from "./redact.js";
 // Selective rollback invocation layout (M 0.8.0). Semantic path helpers only:
@@ -200,6 +258,10 @@ export {
   selectiveDryRunReceiptPath,
   sessionRollbacksDir,
 } from "./rollback-attempt.js";
+// The one compiled scope-pattern matcher (M 0.9.0 step 6). Step 8's evaluator
+// consumes this rather than becoming a sixth copy of the option set.
+export type { CompiledScopePatterns, InvalidScopePattern } from "./scope-pattern-matcher.js";
+export { compileScopePatterns, scopePatternCompileFailure } from "./scope-pattern-matcher.js";
 export type {
   ActiveLockDisposition,
   AppendCommandsLogEntryOpts,

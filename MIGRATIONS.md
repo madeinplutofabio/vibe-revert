@@ -361,6 +361,105 @@ it as reviewable rather than stable.
 
 ---
 
+## 0.9.0: project policy becomes declarable, under a NEW key
+
+0.9.0 adds `project_policy` to `.viberevert.yml`. You can declare protected-path
+groups and rules with predicates, priorities and decisions, and VibeRevert
+validates, resolves and explains them.
+
+**Nothing to do.** The key is optional, every existing config keeps loading
+byte-for-byte unchanged, and a project that declares no policy behaves exactly as
+before. No persisted artifact and no version constant moved.
+
+**Nothing evaluates a policy yet.** A policy you declare today is checked for
+correctness and is explainable; it does not change any command's outcome. The
+evaluator arrives in a later 0.9.0 increment.
+
+The full key reference is in [docs/config.md](docs/config.md#project-policy), the
+normative rules in
+[docs/project-policy-contract.md](docs/project-policy-contract.md), and the
+reasoning in
+[ADR 0010](docs/adr/0010-project-policy-input-and-limits.md).
+
+### `policies` is now deprecated, and was NEVER enforced
+
+If your `.viberevert.yml` has a `policies:` list, most likely written by
+`viberevert init`, it looks like this:
+
+```yaml
+policies:
+  - basic/web-app
+  - basic/secrets
+```
+
+**Those entries have never done anything, in any release.** The key was parsed
+and validated and then ignored. The earlier documentation said it had "no runtime
+effect in this beta", which reads as "not yet"; that was misleading, and the
+correction is the point of this entry. If you believed a policy pack was in
+force, it was not.
+
+**Your config still loads.** `policies` stays accepted for all of 0.9 and was
+deliberately NOT retyped into the new rule surface, because doing so would have
+made every profile-initialized config fail to load on upgrade.
+
+What changes:
+
+- `viberevert init` no longer writes the key, for any profile.
+- `doctor`, `start`, `run`, `shell`, `shell --pty` and `check` print a warning on
+  **stderr** carrying the code `CONFIG_DEPRECATED_POLICIES` while the key is
+  present and non-empty. Exit codes and stdout are unchanged, so no script and no
+  machine-readable output is affected.
+
+**What to do:** delete the `policies:` block. If you want the rules it implied,
+declare them under `project_policy`; the eight worked examples in
+`packages/core/test/fixtures/policies/` cover the common shapes, including
+secrets, migrations, dependency additions and Next.js route groups.
+
+**When it will be removed:** not during 0.9. Removal needs an explicitly breaking
+release or an automatic config migration that rewrites the file, because configs
+already on disk keep the key indefinitely.
+
+### Patterns: parentheses and braces now need a character class
+
+If you write glob patterns anywhere in `project_policy`, two forms are refused
+that you might expect to work:
+
+```yaml
+# refused
+paths: [ "app/(marketing)/**" ]
+# write this instead
+paths: [ "app/[(]marketing[)]/**" ]
+```
+
+A bare `(` opens a group rather than matching a literal parenthesis, so
+`app/(marketing)/**` matches **nothing**, and the version without a glob,
+`app/(marketing)/page.tsx`, matches **both** itself and `app/marketing/page.tsx`.
+The second is the dangerous one: it would treat a path you never declared as
+within scope. Both were measured, which is why the bare form is refused rather
+than accepted and quietly misread.
+
+Brace expansion (`{a,b}`) and extended globs (`@(a|b)` and friends) are refused
+too. Enumerate the patterns instead.
+
+This affects only the new `project_policy` key. `rollback.exclude`,
+`commands.guard` and every other existing pattern surface are untouched.
+
+### Declared limits
+
+A policy may declare at most 200 rules, 50 protected-path groups, 100 patterns in
+any one list and 2000 patterns in total; one pattern may be at most 256
+characters, 32 path segments and 4 occurrences of `**`. Exceeding any of these is
+a config validation error naming the limit.
+
+### `verify.commands` documentation changed shape (no behavior change)
+
+`docs/config.md` previously documented `verify.commands` as one row. It now
+documents `verify.commands[].command` and `verify.commands[].args` separately.
+**The schema did not change and no config needs editing**; the documentation
+invariant simply now descends into object arrays, which it did not before.
+
+---
+
 ## Format-version reference
 
 Each persisted artifact carries its own independent schema version, so one

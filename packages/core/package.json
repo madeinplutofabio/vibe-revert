@@ -41,9 +41,13 @@
   },
   "dependencies": {
     "@viberevert/session-format": "workspace:*",
+    "picomatch": "4.0.4",
     "ulid": "3.0.2",
     "yaml": "2.8.3",
     "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/picomatch": "4.0.2"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",

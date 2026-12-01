@@ -1,0 +1,42 @@
+# Representative policy 4: a Next.js App Router project.
+#
+# Parentheses in a route-group directory are written INSIDE a character class.
+# A bare `(` is not a literal parenthesis to the matcher: it opens a group, so
+# `app/(marketing)/**` would match nothing and `app/(marketing)/page.tsx`
+# would also match `app/marketing/page.tsx`, which would widen the envelope to
+# a path nobody declared.
+version: 1
+
+project_policy:
+  protected_paths:
+    - group: build-output
+      patterns:
+        - .next/**
+        - out/**
+  rules:
+    - id: deny-build-output-edits
+      priority: 10
+      when:
+        protected_groups:
+          - build-output
+      decision: DENY
+
+    - id: approve-marketing-pages
+      priority: 50
+      when:
+        paths:
+          - app/[(]marketing[)]/**
+      decision: REQUIRE_APPROVAL
+
+    - id: warn-any-route-group
+      priority: 60
+      when:
+        paths:
+          - app/[(]*[)]/**
+      decision: WARN
+
+    - id: baseline
+      priority: 900
+      when:
+        match_all: true
+      decision: ALLOW

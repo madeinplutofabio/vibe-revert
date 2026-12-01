@@ -1,0 +1,26 @@
+# Representative policy 6: risk threshold only, no scope and no paths.
+#
+# This is the shape a project gets with no scope contract: every predicate here
+# is evaluable without one. `risk_at_or_above` is a closed enum, which is why
+# it has an input spelling while `risk_categories` does not.
+version: 1
+
+project_policy:
+  rules:
+    - id: approve-critical
+      priority: 10
+      when:
+        risk_at_or_above: critical
+      decision: REQUIRE_APPROVAL
+
+    - id: warn-high
+      priority: 20
+      when:
+        risk_at_or_above: high
+      decision: WARN
+
+    - id: baseline
+      priority: 900
+      when:
+        match_all: true
+      decision: ALLOW

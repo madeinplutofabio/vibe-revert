@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { RiskLevelSchema, VerifyCommandSchema } from "@viberevert/session-format";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
+import { ProjectPolicyInputSchema } from "./project-policy-input.js";
 
 // =============================================================================
 // Local non-blank string atom
@@ -74,6 +75,21 @@ const nonBlankString = z.string().refine((s) => s.trim().length > 0, {
 //       - `args` entries are plain strings, NOT nonBlankString. An empty
 //         string can be a legitimate argv element, so rejecting it would
 //         make a valid command unrepresentable.
+//
+// One deprecated key kept alive on purpose (M 0.9.0 step 6):
+//   - `policies` is a list of strings that NO RELEASE has ever enforced. The
+//     0.9 rule surface is the separate `project_policy` key, and `policies` was
+//     NOT retyped to make room for it.
+//
+//     Retyping looked free because the key has zero readers, but it has five
+//     WRITERS: the laravel, lovable, nextjs, python and rails `init` profiles
+//     all emitted `policies: [basic/web-app, ...]`. Since `ConfigSchema` is
+//     strict and `loadConfig` throws on a type mismatch, retyping would have
+//     stopped VibeRevert on every project initialized from a framework
+//     profile. The profiles no longer write it, it stays accepted for all of
+//     0.9, and `configDeprecations` warns when it is non-empty because those
+//     values read as though a policy pack were in force. Removal needs an
+//     explicitly breaking release or an automatic config migration.
 // =============================================================================
 
 export const ConfigSchema = z.strictObject({
@@ -104,7 +120,9 @@ export const ConfigSchema = z.strictObject({
       scope_expansion: z.boolean().optional(),
     })
     .optional(),
+  /** Deprecated and never enforced. See the header; kept for compatibility. */
   policies: z.array(nonBlankString).optional(),
+  project_policy: ProjectPolicyInputSchema.optional(),
   rollback: z
     .strictObject({
       enabled: z.boolean().optional(),

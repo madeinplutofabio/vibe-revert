@@ -121,6 +121,7 @@ import { EndStateChangedDuringCaptureError } from "@viberevert/git";
 import { Command, Option } from "clipanion";
 
 import { type CommandsPolicyConfig, evaluateCommandPolicy } from "../command-guard.js";
+import { reportConfigDeprecations } from "../config-deprecation-report.js";
 import { truncateIdForDisplay } from "../format.js";
 import { ConcurrentOperationError, formatConcurrentOperationRefusal } from "../locks.js";
 import { endSessionOperation } from "../operations/end-session.js";
@@ -355,6 +356,11 @@ export class ShellCommand extends Command {
       }
       throw err;
     }
+
+    // Step 2b (M 0.9.0 step 6): warn about deprecated config keys once, at
+    // the session-start boundary. Before the REPL opens, so the warning is not
+    // buried in interactive output.
+    reportConfigDeprecations(loadedConfig, stderr, "human");
 
     // Step 3: start the ONE session for the whole REPL (D103.F). No
     // agentCommand -- there is no single child. The repo root is still

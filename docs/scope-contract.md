@@ -158,6 +158,35 @@ what your own declaration means:
 | `C:/src/**`, `/src/**` | `src/**` | Scope is repository-relative |
 | `src\x` | `src/x` | Backslashes are not the canonical separator |
 
+### The glob language, normative
+
+Supported: literal path segments, `*`, `**`, `?`, and `[...]` character classes
+that are **closed**. An unterminated `[` is refused, because the matcher would
+treat it as a literal `[`, which is never what was meant.
+
+**Parentheses and braces must be written inside a character class**, as `[(]`,
+`[)]`, `[{]` and `[}]`.
+
+| Refused | Write instead | Why |
+|---|---|---|
+| `app/(marketing)/**` | `app/[(]marketing[)]/**` | A bare `(` opens a group, so this matches **nothing** |
+| `app/(marketing)/page.tsx` | `app/[(]marketing[)]/page.tsx` | The bare exact form matches itself **and** `app/marketing/page.tsx` |
+| `src/{a,b}/**` | `src/a/**` and `src/b/**` | Brace expansion turns one declared pattern into many compiled ones |
+| `src/@(a|b)/**` | two patterns | An extended glob. Refusing `(` refuses all of `?(`, `*(`, `+(`, `@(`, `!(` |
+| `src/[abc` | `src/[abc]` | An unterminated class becomes a literal `[` |
+
+Both parenthesis rows were measured, not assumed, and the second is the serious
+one: in a scope contract, matching `app/marketing/page.tsx` from a declaration
+that named `app/(marketing)/page.tsx` treats a path you never declared as within
+scope. Over-matching is worse than not matching, which is why a bare `(` is
+refused even though that one spelling appears to work.
+
+A bare `|` is **literal** and needs no escape: `a|b` matches `a|b`, not `a`. A
+lone `)` is literal too, and is refused anyway so the rule stays symmetric and
+nobody comes to depend on the asymmetry.
+
+A wildcard route group is written `app/[(]*[)]/**`.
+
 ### Matcher semantics, normative
 
 Matching uses these options, and **nothing else may be assumed**:

@@ -2,15 +2,32 @@
 // Copyright 2026 Fabio Marcello Salvadori
 
 // M 0.9.0 step 0B: project policy in its resolved persisted form.
+//
+// M 0.9.0 step 6 added the policy-identity block and the predicate drift guard,
+// and renamed every `group_id` fixture to its namespaced form.
 
 import { describe, expect, it } from "vitest";
 
+import type { PolicyPredicateFields } from "../src/index.js";
 import {
+  composeNamespacedPolicyId,
+  isPolicyInputId,
+  MAX_POLICY_INPUT_ID_LENGTH,
+  MAX_POLICY_NAMESPACE_LENGTH,
+  namespacedPolicyIdRejectionReason,
+  POLICY_ID_SEPARATOR,
+  POLICY_PREDICATE_KEYS,
+  POLICY_PREDICATE_NARROWING_KEYS,
   PolicyPredicateSchema,
+  PROJECT_LAYER_NAMESPACE,
   ProjectPolicyRuleSchema,
   ProtectedPathGroupSchema,
+  policyInputIdRejectionReason,
+  predicateDeclaresSomething,
+  predicateMatchAllIsExclusive,
   RESOLVED_PROJECT_POLICY_KEYS,
   ResolvedProjectPolicySchema,
+  ResolvedRuleProvenanceSchema,
   rulePermitsAcceptance,
 } from "../src/index.js";
 
@@ -153,17 +170,18 @@ describe("rulePermitsAcceptance", () => {
 
 describe("ProtectedPathGroup", () => {
   it("requires a non-empty pattern list", () => {
-    expect(ProtectedPathGroupSchema.safeParse({ group_id: "ci", patterns: [] }).success).toBe(
-      false,
-    );
     expect(
-      ProtectedPathGroupSchema.safeParse({ group_id: "ci", patterns: [".github/**"] }).success,
+      ProtectedPathGroupSchema.safeParse({ group_id: "project.ci", patterns: [] }).success,
+    ).toBe(false);
+    expect(
+      ProtectedPathGroupSchema.safeParse({ group_id: "project.ci", patterns: [".github/**"] })
+        .success,
     ).toBe(true);
   });
 });
 
 describe("ResolvedProjectPolicy", () => {
-  const GROUP = { group_id: "ci", patterns: [".github/workflows/**"] };
+  const GROUP = { group_id: "project.ci", patterns: [".github/workflows/**"] };
 
   function policy(overrides: Record<string, unknown> = {}): Record<string, unknown> {
     return { protected_path_groups: [GROUP], rules: [rule()], ...overrides };
@@ -192,8 +210,8 @@ describe("ResolvedProjectPolicy", () => {
   });
 
   it("refuses groups out of order or with a duplicate id", () => {
-    const ci = { group_id: "ci", patterns: [".github/**"] };
-    const db = { group_id: "db", patterns: ["db/**"] };
+    const ci = { group_id: "project.ci", patterns: [".github/**"] };
+    const db = { group_id: "project.db", patterns: ["db/**"] };
     expect(
       ResolvedProjectPolicySchema.safeParse(policy({ protected_path_groups: [ci, db] })).success,
     ).toBe(true);
@@ -206,14 +224,14 @@ describe("ResolvedProjectPolicy", () => {
   });
 
   it("refuses a predicate referencing an undeclared protected group", () => {
-    const referencing = rule({ predicate: { protected_groups: ["nosuch"] } });
+    const referencing = rule({ predicate: { protected_groups: ["project.nosuch"] } });
     expect(ResolvedProjectPolicySchema.safeParse(policy({ rules: [referencing] })).success).toBe(
       false,
     );
   });
 
   it("accepts a predicate referencing a declared protected group", () => {
-    const referencing = rule({ predicate: { protected_groups: ["ci"] } });
+    const referencing = rule({ predicate: { protected_groups: ["project.ci"] } });
     expect(ResolvedProjectPolicySchema.safeParse(policy({ rules: [referencing] })).success).toBe(
       true,
     );
@@ -243,5 +261,148 @@ describe("ResolvedProjectPolicy", () => {
 
   it("exposes the top-level keys the digest coverage test compares against", () => {
     expect(RESOLVED_PROJECT_POLICY_KEYS).toEqual(["protected_path_groups", "rules"]);
+  });
+});
+
+// =============================================================================
+// Policy identity (M 0.9.0 step 6)
+// =============================================================================
+
+describe("policy input ids", () => {
+  it("accepts lowercase kebab, digits and interior hyphens", () => {
+    for (const id of ["a", "9", "deny-secret-writes", "rule-2", "a-b-c", "a--b"]) {
+      expect(isPolicyInputId(id), id).toBe(true);
+    }
+  });
+
+  it("refuses an id already carrying a namespace, naming the cause", () => {
+    // The mistake a config author is most likely to make, so the message must
+    // say WHY rather than complain about the character set.
+    expect(policyInputIdRejectionReason("project.deny")).toContain(
+      "the resolver adds the namespace",
+    );
+  });
+
+  it("refuses uppercase, leading or trailing hyphens, and non-ASCII", () => {
+    for (const id of ["Deny", "DENY", "-deny", "deny-", "deny_writes", "dény", "deny writes", ""]) {
+      expect(isPolicyInputId(id), id).toBe(false);
+    }
+  });
+
+  it("bounds the length", () => {
+    expect(isPolicyInputId("a".repeat(MAX_POLICY_INPUT_ID_LENGTH))).toBe(true);
+    expect(isPolicyInputId("a".repeat(MAX_POLICY_INPUT_ID_LENGTH + 1))).toBe(false);
+  });
+});
+
+describe("namespaced policy ids", () => {
+  it("requires exactly one separator", () => {
+    expect(namespacedPolicyIdRejectionReason("project.deny")).toBeUndefined();
+    expect(namespacedPolicyIdRejectionReason("deny")).toContain("exactly");
+    expect(namespacedPolicyIdRejectionReason("project.a.b")).toContain("exactly");
+  });
+
+  it("validates both halves and bounds the namespace", () => {
+    expect(namespacedPolicyIdRejectionReason("Project.deny")).toContain("namespace must be");
+    expect(namespacedPolicyIdRejectionReason("project.Deny")).toContain("id part");
+    expect(
+      namespacedPolicyIdRejectionReason(`${"n".repeat(MAX_POLICY_NAMESPACE_LENGTH + 1)}.deny`),
+    ).toContain("namespace must be at most");
+  });
+
+  it("composes from the project layer namespace", () => {
+    const composed = composeNamespacedPolicyId(PROJECT_LAYER_NAMESPACE, "deny-secrets");
+    expect(composed).toBe(`project${POLICY_ID_SEPARATOR}deny-secrets`);
+    expect(namespacedPolicyIdRejectionReason(composed)).toBeUndefined();
+  });
+
+  it("is enforced on a project-policy rule's rule_id and on a group_id", () => {
+    expect(
+      ProjectPolicyRuleSchema.safeParse(rule({ provenance: { ...PROVENANCE, rule_id: "bare" } }))
+        .success,
+    ).toBe(false);
+    expect(
+      ProtectedPathGroupSchema.safeParse({ group_id: "bare", patterns: ["db/**"] }).success,
+    ).toBe(false);
+  });
+
+  it("leaves the SHARED provenance schema unnarrowed", () => {
+    // `ScopeAcceptanceSchema` cites this same schema for the rule that accepted
+    // a proposal, and has no reason to carry a policy-specific identity rule.
+    // If this ever starts failing, the narrowing leaked out of `.extend`.
+    expect(
+      ResolvedRuleProvenanceSchema.safeParse({ ...PROVENANCE, rule_id: "protect-workflows" })
+        .success,
+    ).toBe(true);
+  });
+
+  it("reports the issue at provenance.rule_id, not at the object", () => {
+    const parsed = ProjectPolicyRuleSchema.safeParse(
+      rule({ provenance: { ...PROVENANCE, rule_id: "bare" } }),
+    );
+    expect(parsed.success).toBe(false);
+    expect(parsed.error?.issues[0]?.path).toEqual(["provenance", "rule_id"]);
+  });
+
+  it("keeps a strict rule provenance strict after .extend", () => {
+    // `.extend` replacing a field must not drop the catchall, or an unknown
+    // provenance key would start being accepted as a side effect of step 6.
+    expect(
+      ProjectPolicyRuleSchema.safeParse(
+        rule({ provenance: { ...PROVENANCE, rule_id: "project.deny", inherited_from: "org" } }),
+      ).success,
+    ).toBe(false);
+  });
+});
+
+// =============================================================================
+// The predicate drift guard (M 0.9.0 step 6)
+// =============================================================================
+
+describe("shared predicate rules", () => {
+  it("covers every predicate key exactly once between narrowing and match_all", () => {
+    // The guard that matters: the input-side schema in `@viberevert/core`
+    // shares these two functions, and both are implemented over
+    // POLICY_PREDICATE_NARROWING_KEYS. A ninth predicate field added to the
+    // shape without being classified here would be silently ignored by both
+    // refinements, which is how a rule matching nothing would start passing.
+    expect([...POLICY_PREDICATE_NARROWING_KEYS, "match_all"].sort()).toEqual([
+      ...POLICY_PREDICATE_KEYS,
+    ]);
+    expect(POLICY_PREDICATE_NARROWING_KEYS).not.toContain("match_all");
+  });
+
+  it("agrees with the schema it backs, key by key", () => {
+    expect(predicateDeclaresSomething({})).toBe(false);
+    expect(predicateMatchAllIsExclusive({})).toBe(true);
+
+    // One case per narrowing key, with the length assertion tying this list to
+    // the key list: adding a predicate field without adding a case here fails.
+    const present: readonly PolicyPredicateFields[] = [
+      { paths: ["src/**"] },
+      { scope_classification: ["protected"] },
+      { change_types: ["added"] },
+      { risk_categories: ["secrets"] },
+      { risk_at_or_above: "high" },
+      { adds_dependency: true },
+      { protected_groups: ["project.ci"] },
+    ];
+    expect(present).toHaveLength(POLICY_PREDICATE_NARROWING_KEYS.length);
+    for (const predicate of present) {
+      expect(predicateDeclaresSomething(predicate)).toBe(true);
+      expect(predicateMatchAllIsExclusive({ ...predicate, match_all: true })).toBe(false);
+    }
+
+    // `false` is a DECLARED value, not an absent one.
+    expect(predicateDeclaresSomething({ adds_dependency: false })).toBe(true);
+    expect(predicateDeclaresSomething({ match_all: true })).toBe(true);
+    expect(predicateMatchAllIsExclusive({ match_all: true })).toBe(true);
+  });
+
+  it("is the same rule the schema enforces", () => {
+    expect(PolicyPredicateSchema.safeParse({}).success).toBe(false);
+    expect(PolicyPredicateSchema.safeParse({ match_all: true, paths: ["a/**"] }).success).toBe(
+      false,
+    );
   });
 });

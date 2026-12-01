@@ -124,6 +124,7 @@ import {
   runChecks,
 } from "@viberevert/checks";
 import {
+  type Config,
   ConfigNotFoundError,
   ConfigParseError,
   ConfigValidationError,
@@ -173,6 +174,7 @@ import {
   resolveCheckBase,
   StagedIncompatibleWithSnapshotBaseError,
 } from "../check-since-resolution.js";
+import { reportConfigDeprecations } from "../config-deprecation-report.js";
 import { RuntimeEnvInvalidError, resolveProductVersionForReport } from "../runtime-env.js";
 
 // =============================================================================
@@ -352,12 +354,27 @@ async function loadContributionForBase(
  * enforced by loadContributionForBase, so the contribution-backed branch can
  * never pair a frozen observation with live config. The two frozen halves
  * arrive together or not at all.
+ *
+ * ## Why this returns the live Config too (M 0.9.0 step 6)
+ *
+ * The deprecated-config diagnostic needs the raw `Config`, and `check` must NOT
+ * acquire a second live read to get it. The snapshot path above provably never
+ * opens `.viberevert.yml`, which is the property roadmap gate 2 rests on and
+ * plan step 4 has to assert, so adding an unconditional `loadConfig` in
+ * `execute` would have broken the very invariant this release is built to
+ * prove.
+ *
+ * So `liveConfig` is present on exactly the path that already loaded one. The
+ * consequence is deliberate rather than a gap: a SESSION-BOUND check does not
+ * warn about today's `.viberevert.yml`, because it is not being judged against
+ * today's file, and warning there would point at something that has no bearing
+ * on the result.
  */
 async function resolveChecksConfigForBase(
   base: ResolvedCheckBase,
   repoRoot: string,
   verifiedContribution: VerifiedContributionForBase | undefined,
-): Promise<ResolvedChecksConfig> {
+): Promise<{ readonly resolved: ResolvedChecksConfig; readonly liveConfig?: Config }> {
   const snapshot =
     base.mode === "checkpoint" && base.kind === "session_bound"
       ? base.sessionContext.evaluationSnapshot
@@ -374,17 +391,20 @@ async function resolveChecksConfigForBase(
               : await detectFrameworks(repoRoot)),
           ]);
     return {
-      riskBlockOn: snapshot.risk_block_on,
-      riskWarnOn: snapshot.risk_warn_on,
-      checks: { ...snapshot.checks },
-      frameworks,
-      rollbackExclude: [...snapshot.rollback_exclude],
+      resolved: {
+        riskBlockOn: snapshot.risk_block_on,
+        riskWarnOn: snapshot.risk_warn_on,
+        checks: { ...snapshot.checks },
+        frameworks,
+        rollbackExclude: [...snapshot.rollback_exclude],
+      },
     };
   }
 
   // No snapshot: live config, loaded HERE so the snapshot path above never
   // depends on it. D19 -- REQUIRED for check on this path.
-  return mergeChecksConfig(await loadConfig(repoRoot), repoRoot);
+  const liveConfig = await loadConfig(repoRoot);
+  return { resolved: await mergeChecksConfig(liveConfig, repoRoot), liveConfig };
 }
 
 // =============================================================================
@@ -643,7 +663,23 @@ Exit codes:
       // the base, merging M C defaults (D57) on the live-config path. Returns
       // a ResolvedChecksConfig with every field non-undefined (block_on,
       // warn_on, checks toggles, frameworks, rollback.exclude).
-      const resolved = await resolveChecksConfigForBase(base, repoRoot, verifiedContribution);
+      const { resolved, liveConfig } = await resolveChecksConfigForBase(
+        base,
+        repoRoot,
+        verifiedContribution,
+      );
+
+      // Step 4b (M 0.9.0 step 6): deprecated-config warning, on stderr, in the
+      // mode this invocation is reporting in. Present only on the live-config
+      // path, by design; see resolveChecksConfigForBase. It never changes the
+      // exit code and never touches stdout.
+      if (liveConfig !== undefined) {
+        reportConfigDeprecations(
+          liveConfig,
+          this.context.stderr,
+          this.json ? "structured" : "human",
+        );
+      }
 
       // Compute the OUTPUT threshold per D38 -- distinct from the gate
       // threshold (resolved.riskBlockOn) which we use in step 13.

@@ -26,12 +26,15 @@ import {
   ConfigNotFoundError,
   ConfigParseError,
   ConfigValidationError,
+  loadConfig,
   RepoRootNotFoundError,
+  resolveRepoRoot,
   SessionAlreadyActiveError,
   SessionRecordVerificationFailedError,
 } from "@viberevert/core";
 import { Command, Option } from "clipanion";
 
+import { reportConfigDeprecations } from "../config-deprecation-report.js";
 import { truncateIdForDisplay } from "../format.js";
 import { ConcurrentOperationError } from "../locks.js";
 import {
@@ -64,8 +67,18 @@ export class StartCommand extends Command {
 
     let result: StartSessionOperationResult;
     try {
+      // M 0.9.0 step 6: the command loads the config so it can warn about
+      // deprecated keys at the session-start boundary, and threads that SAME
+      // validated object into the operation as `loadedConfig`. One on-disk
+      // read, which is the pattern `run` and `shell` already use, and the
+      // warning stays in a COMMAND module, which is what makes it fire once
+      // per invocation.
+      const repoRoot = resolveRepoRoot(process.cwd());
+      const loadedConfig = await loadConfig(repoRoot);
+      reportConfigDeprecations(loadedConfig, this.context.stderr, "human");
       result = await startSessionOperation({
         cwd: process.cwd(),
+        loadedConfig,
         ...(this.task !== undefined ? { intent: cliCapturedIntent(this.task) } : {}),
       });
     } catch (err) {

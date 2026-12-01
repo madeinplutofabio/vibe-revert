@@ -1,0 +1,36 @@
+# Representative policy 7: deletion is treated separately from modification.
+#
+# Two rules over the same paths, differing only in `change_types`. The deletion
+# rule has the lower priority, so it is reached first and a deletion never
+# falls through to the gentler rule.
+version: 1
+
+project_policy:
+  rules:
+    - id: deny-test-deletions
+      priority: 10
+      when:
+        change_types:
+          - deleted
+        paths:
+          - "**/*.test.ts"
+          - "**/*.spec.ts"
+          - tests/**
+      decision: DENY
+
+    - id: warn-test-edits
+      priority: 20
+      when:
+        change_types:
+          - modified
+        paths:
+          - "**/*.test.ts"
+          - "**/*.spec.ts"
+          - tests/**
+      decision: WARN
+
+    - id: baseline
+      priority: 900
+      when:
+        match_all: true
+      decision: ALLOW

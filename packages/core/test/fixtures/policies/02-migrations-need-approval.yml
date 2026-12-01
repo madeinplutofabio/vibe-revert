@@ -1,0 +1,25 @@
+# Representative policy 2: a new migration is a human decision.
+#
+# `change_types` narrows to ADDED only, so editing an existing migration and
+# adding a new one are different events. Modifying one in place is covered by
+# the baseline; creating one needs approval.
+version: 1
+
+project_policy:
+  rules:
+    - id: approve-new-migrations
+      priority: 20
+      when:
+        change_types:
+          - added
+        paths:
+          - db/migrations/**
+          - prisma/migrations/**
+          - supabase/migrations/**
+      decision: REQUIRE_APPROVAL
+
+    - id: baseline
+      priority: 900
+      when:
+        match_all: true
+      decision: ALLOW

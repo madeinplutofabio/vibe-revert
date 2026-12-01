@@ -1,0 +1,45 @@
+# Representative policy 8: a narrow allowance inside a broad denial.
+#
+# The shape that decided first-match-wins over most-restrictive-wins. Under
+# most-restrictive the DENY would always beat the ALLOW and this policy could
+# not be written at all; under first-match-wins the author controls it with
+# priority, and exactly one rule is responsible for the outcome.
+#
+# Also the reason unreachability is REPORTED and not refused: `freeze-everything`
+# is a deliberate kill switch, and raising its priority to 0 would correctly
+# make every rule below it unreachable.
+version: 1
+
+project_policy:
+  protected_paths:
+    - group: infra
+      patterns:
+        - .github/workflows/**
+        - terraform/**
+  rules:
+    - id: allow-generated-lockfile
+      priority: 10
+      when:
+        paths:
+          - pnpm-lock.yaml
+      decision: ALLOW
+
+    - id: deny-infra
+      priority: 20
+      when:
+        protected_groups:
+          - infra
+      decision: DENY
+
+    - id: deny-everything-else-at-root
+      priority: 100
+      when:
+        paths:
+          - "*"
+      decision: DENY
+
+    - id: freeze-everything
+      priority: 800
+      when:
+        match_all: true
+      decision: DENY

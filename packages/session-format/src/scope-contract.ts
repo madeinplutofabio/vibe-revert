@@ -59,6 +59,33 @@ const NUL = "\u0000";
 const ABSOLUTE_DRIVE_LETTER = /^[a-zA-Z]:/;
 
 /**
+ * Characters that change a pattern's MEANING rather than matching themselves.
+ * Refused outside a character class; see `isScopePattern` for the measurement
+ * behind each one.
+ */
+const GROUPING_CHARACTERS: ReadonlySet<string> = new Set(["(", ")", "{", "}"]);
+
+/**
+ * The one option set every scope matcher in this repository compiles with.
+ *
+ * It lives here, beside the grammar it implements, because the two are a single
+ * decision: `nonegate: true` is WHY a leading `!` is refused, and
+ * `posixSlashes: true` is why a backslash is. Splitting the grammar from the
+ * options across packages is how the five existing file-local copies happened.
+ *
+ * This module gains NO picomatch dependency. The value is a plain object, and
+ * `@viberevert/core` is the package that hands it to picomatch. The AST
+ * invariant in `packages/cli/test/picomatch-discovery.test.ts` permits an
+ * IMPORTED canonical constant precisely so that a sixth copy is never required.
+ */
+export const SCOPE_MATCH_OPTIONS = {
+  dot: true,
+  nocase: false,
+  posixSlashes: true,
+  nonegate: true,
+} as const;
+
+/**
  * Returns true iff `input` is a usable scope pattern.
  *
  * A pattern is NOT a path, so it does not reuse `isSafeStoredRelativePath`:
@@ -82,23 +109,135 @@ const ABSOLUTE_DRIVE_LETTER = /^[a-zA-Z]:/;
  * backslashes, absolute paths including a Windows drive letter, and `.` or `..`
  * segments. `C:/x` is the case the segment scan alone would miss, which is why
  * the drive-letter test is explicit.
+ *
+ * =============================================================================
+ * The glob language is DECIDED, not inherited from picomatch
+ * =============================================================================
+ *
+ * M 0.9.0 step 6. Supported: literal segments, `*`, `**`, `?`, and `[...]`
+ * character classes. Refused OUTSIDE a character class: `(`, `)`, `{`, `}`.
+ * Refused anywhere: a `[` that is never closed.
+ *
+ * Every one of those refusals was MEASURED against picomatch 4.0.4 under
+ * `SCOPE_MATCH_OPTIONS`, not reasoned about:
+ *
+ *   - `app/(marketing)/**` matches NOTHING against `app/(marketing)/page.tsx`,
+ *     because `(marketing)` compiles to a regex capture group. A declared
+ *     pattern that can never fire is the defect shape 0.8.0-beta.2 shipped.
+ *   - `app/(marketing)/page.tsx` does match itself, through picomatch's
+ *     exact-string fast path, but it ALSO matches `app/marketing/page.tsx`
+ *     through the regex. In a scope contract that is authorization widening: a
+ *     path nobody declared reads as within scope. It is the worse of the two
+ *     failures, and it is why accepting a bare `(` was rejected.
+ *   - `app/[(]marketing[)]/**` matches `app/(marketing)/page.tsx` and does NOT
+ *     match `app/marketing/page.tsx`. A Next.js route group IS therefore
+ *     expressible, and this is the intentional spelling the refusal teaches.
+ *     `app/[(]*[)]/**` works for a wildcard route group.
+ *   - a bare `|` is LITERAL: `a|b` compiles to `a\|b` and matches `a|b`, not
+ *     `a`. So it is accepted and needs no escape. A lone `)` is literal too,
+ *     and is refused anyway, so the grammar is one symmetric rule rather than a
+ *     spelling that half works and invites reliance on a picomatch accident.
+ *
+ * Refusing `(` outside a class also kills every extglob introducer, `?(`, `*(`,
+ * `+(`, `@(` and `!(`, with one check instead of five. Refusing `{` kills brace
+ * expansion, which is what keeps a total-pattern budget a budget at all: one
+ * declared pattern could otherwise compile to many.
+ *
+ * =============================================================================
+ * The class scan can only OVER-refuse, and that is proven rather than hoped
+ * =============================================================================
+ *
+ * The scan enters a class on `[` and leaves on the first `]`. picomatch treats
+ * `[]]` as a class CONTAINING `]`, so picomatch's class is always a superset of
+ * this one and never a subset. Every character this scan judges to be inside a
+ * class is inside for picomatch too, so the only possible divergence is
+ * refusing something picomatch would have accepted. It cannot under-refuse,
+ * which is the direction that would matter.
  */
 export function isScopePattern(input: string): boolean {
-  if (typeof input !== "string" || input.length === 0) return false;
-  if (input.includes(NUL)) return false;
-  if (input.includes("\\")) return false;
-  if (input.startsWith("!")) return false;
-  if (ABSOLUTE_DRIVE_LETTER.test(input)) return false;
-  for (const segment of input.split("/")) {
-    if (segment === "" || segment === "." || segment === "..") return false;
-  }
-  return true;
+  return scopePatternRejectionReason(input) === undefined;
 }
 
-/** A single scope pattern. */
-export const scopePattern = z.string().refine(isScopePattern, {
-  message:
-    "must be a relative glob pattern: forward slashes only, no leading '!', no trailing slash (write 'src/**'), no '.' or '..' segments, not absolute, no NUL",
+/**
+ * Why `input` is not a usable scope pattern, or `undefined` if it is one.
+ *
+ * The single authority: `isScopePattern` is defined in terms of this, so the
+ * two cannot disagree. Exported because the compiled matcher in
+ * `@viberevert/core` reports a per-pattern reason, and a generic "invalid
+ * pattern" there would make the refusal unactionable.
+ */
+export function scopePatternRejectionReason(input: string): string | undefined {
+  if (typeof input !== "string" || input.length === 0) {
+    return "must not be empty";
+  }
+  if (input.includes(NUL)) {
+    return "must not contain a NUL character";
+  }
+  if (input.includes("\\")) {
+    return "must use forward slashes: a backslash is not a path separator here";
+  }
+  if (input.startsWith("!")) {
+    return "must not start with '!': the locked matcher reads it as a literal character, not a negation";
+  }
+  if (ABSOLUTE_DRIVE_LETTER.test(input)) {
+    return "must be repository-relative: a drive letter is not allowed";
+  }
+  for (const segment of input.split("/")) {
+    if (segment === "") {
+      return "must not contain an empty segment or a trailing slash: write 'src/**' for a directory";
+    }
+    if (segment === "." || segment === "..") {
+      return "must not contain a '.' or '..' segment";
+    }
+  }
+  return groupingRejectionReason(input);
+}
+
+/**
+ * The grouping and character-class half of the scan. The `isScopePattern`
+ * header carries the measured behavior behind each refusal, and the proof that
+ * this scan can only over-refuse.
+ */
+function groupingRejectionReason(input: string): string | undefined {
+  let inClass = false;
+  let classOpenedAt = -1;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input.charAt(i);
+    if (inClass) {
+      if (ch === "]") {
+        inClass = false;
+      }
+      continue;
+    }
+    if (ch === "[") {
+      inClass = true;
+      classOpenedAt = i;
+      continue;
+    }
+    if (GROUPING_CHARACTERS.has(ch)) {
+      return `must not contain '${ch}' outside a character class: write '[${ch}]' for a literal one`;
+    }
+  }
+  if (inClass) {
+    return `has a character class opened at index ${classOpenedAt} that is never closed with ']'`;
+  }
+  return undefined;
+}
+
+/**
+ * A single scope pattern.
+ *
+ * `superRefine` rather than `refine` so the issue carries the SPECIFIC reason.
+ * Config validation is the primary surface a bad pattern reaches, and a message
+ * listing every rule leaves the author to work out which one they broke.
+ * Verified not to change the node's constructor name, so the `config-docs`
+ * walker in `@viberevert/core` is unaffected.
+ */
+export const scopePattern = z.string().superRefine((value, ctx) => {
+  const reason = scopePatternRejectionReason(value);
+  if (reason !== undefined) {
+    ctx.addIssue({ code: "custom", message: reason });
+  }
 });
 
 /**

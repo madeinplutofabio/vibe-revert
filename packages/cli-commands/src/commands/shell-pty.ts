@@ -100,6 +100,7 @@ import { EndStateChangedDuringCaptureError } from "@viberevert/git";
 import type { FreshSessionIntent } from "@viberevert/session-format";
 
 import type { CommandsPolicyConfig } from "../command-guard.js";
+import { reportConfigDeprecations } from "../config-deprecation-report.js";
 import { truncateIdForDisplay } from "../format.js";
 import { ConcurrentOperationError, formatConcurrentOperationRefusal } from "../locks.js";
 import { endSessionOperation } from "../operations/end-session.js";
@@ -634,6 +635,14 @@ export type PtyShellSessionOpen =
        * `runPtyShell` threads it into the interception install (Step 5c).
        */
       readonly auditAcceptedCommand: AuditAcceptedCommand;
+      /**
+       * Non-fatal copy for the runner to write to stderr (M 0.9.0 step 6:
+       * deprecated-config warnings). RETURNED rather than written, like every
+       * other message this port produces, because `runPtyShell` owns all
+       * user-visible output. Absent on a REPEAT open, so a warning cannot be
+       * emitted twice for one invocation.
+       */
+      readonly warningsText?: string;
     }
   | { readonly kind: "refused"; readonly exitCode: number; readonly stderrText: string };
 
@@ -1034,6 +1043,11 @@ export async function runPtyShell(deps: RunPtyShellDeps): Promise<number> {
   if (opened.kind === "refused") {
     writeStderrSafely(context, opened.stderrText);
     return opened.exitCode;
+  }
+  // M 0.9.0 step 6: non-fatal copy from the open, written here because this
+  // function owns all user-visible output. It never affects the exit code.
+  if (opened.warningsText !== undefined) {
+    writeStderrSafely(context, opened.warningsText);
   }
 
   // Session is open. Install interception (interception-REQUIRED) BEFORE any spawn.
@@ -1459,11 +1473,25 @@ export function createG3BackedPtyShellSession(
     // Commit the opened state ONLY after startSessionOperation succeeds; any
     // earlier refusal left `state` untouched (not_opened), so a retry is possible.
     state = { kind: "opened", repoRoot, sessionId, commandsPolicy };
+    // M 0.9.0 step 6: the deprecation copy is COLLECTED rather than written,
+    // per this port's contract. Collecting through the same renderer the other
+    // five commands use is what keeps the wording from drifting on this path.
+    let warningsText = "";
+    reportConfigDeprecations(
+      config,
+      {
+        write: (chunk: string) => {
+          warningsText += chunk;
+        },
+      },
+      "human",
+    );
     return {
       kind: "opened",
       sessionId,
       commandsPolicy,
       auditAcceptedCommand: buildAuditHook(repoRoot, sessionId),
+      ...(warningsText.length > 0 ? { warningsText } : {}),
     };
   };
 

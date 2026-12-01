@@ -378,17 +378,34 @@ export type {
   IndexedExpansionEvent,
 } from "./expansion-chain.js";
 export { EXPANSION_CHAIN_INVALID_REASONS, validateExpansionChain } from "./expansion-chain.js";
-// Project policy, in its resolved persisted form.
+// Project policy, in its resolved persisted form, plus the policy-identity
+// atoms and the two predicate rules that the step 6 input schema shares so the
+// input and resolved forms cannot drift apart.
 export type {
   PolicyPredicate,
+  PolicyPredicateFields,
   ProjectPolicyRule,
   ProtectedPathGroup,
   ResolvedProjectPolicy,
 } from "./project-policy.js";
 export {
+  composeNamespacedPolicyId,
+  isPolicyInputId,
+  MAX_POLICY_INPUT_ID_LENGTH,
+  MAX_POLICY_NAMESPACE_LENGTH,
+  namespacedPolicyId,
+  namespacedPolicyIdRejectionReason,
+  nonEmptySortedUniqueNamespacedPolicyIdArray,
+  POLICY_ID_SEPARATOR,
+  POLICY_PREDICATE_KEYS,
+  POLICY_PREDICATE_NARROWING_KEYS,
   PolicyPredicateSchema,
+  PROJECT_LAYER_NAMESPACE,
   ProjectPolicyRuleSchema,
   ProtectedPathGroupSchema,
+  policyInputIdRejectionReason,
+  predicateDeclaresSomething,
+  predicateMatchAllIsExclusive,
   RESOLVED_PROJECT_POLICY_KEYS,
   ResolvedProjectPolicySchema,
   rulePermitsAcceptance,
@@ -427,6 +444,7 @@ export {
   nonEmptySortedUniqueStringArray,
   persistedFreeText,
   SCOPE_CONSTRAINT_FIELDS,
+  SCOPE_MATCH_OPTIONS,
   SCOPE_PROPOSAL_KEYS,
   ScopeAcceptanceSchema,
   ScopeClassificationSchema,
@@ -437,6 +455,7 @@ export {
   SESSION_SCOPE_CONTRACT_KEYS,
   SessionScopeContractSchema,
   scopePattern,
+  scopePatternRejectionReason,
   sortedUniqueScopeClassifications,
   sortedUniqueScopePatternArray,
 } from "./scope-contract.js";

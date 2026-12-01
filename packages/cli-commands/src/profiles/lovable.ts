@@ -25,10 +25,6 @@ checks:
   infra: true
   scope_expansion: false
 
-policies:
-  - basic/web-app
-  - basic/secrets
-
 rollback:
   enabled: true
   include_untracked: true

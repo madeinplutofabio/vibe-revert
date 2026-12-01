@@ -17,6 +17,7 @@ import {
 import { probeGitVersion } from "@viberevert/git";
 import { Command } from "clipanion";
 
+import { reportConfigDeprecations } from "../config-deprecation-report.js";
 import { buildCommandLaunchPlan, classifyResolvedTarget } from "./command-launcher.js";
 import { createHostExecutablePathResolver } from "./executable-probe.js";
 
@@ -84,7 +85,15 @@ export class DoctorCommand extends Command {
     // Config presence + validity (depends on repo root)
     if (repoRoot !== undefined) {
       try {
-        await loadConfig(repoRoot);
+        const config = await loadConfig(repoRoot);
+        // M 0.9.0 step 6: the deprecation goes to stderr ONLY, like the other
+        // config diagnostics on this path. STDOUT IS DELIBERATELY UNTOUCHED:
+        // an earlier draft added a count to the line below, which would have
+        // made doctor's stdout differ between a config with a deprecated key
+        // and one without. Keeping stdout byte-identical is the property that
+        // lets this warning be added to six commands without any of them
+        // needing a golden regenerated for it.
+        reportConfigDeprecations(config, this.context.stderr, "human");
         lines.push(["Config", "valid (.viberevert.yml)"]);
       } catch (err) {
         if (err instanceof ConfigNotFoundError) {

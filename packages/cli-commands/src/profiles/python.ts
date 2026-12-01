@@ -26,9 +26,6 @@ checks:
   tests: true
   scope_expansion: false
 
-policies:
-  - basic/secrets
-
 rollback:
   enabled: true
   include_untracked: true

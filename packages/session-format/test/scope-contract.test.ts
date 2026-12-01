@@ -17,6 +17,7 @@ import {
   nonEmptySortedUniqueScopePatternArray,
   persistedFreeText,
   SCOPE_CONSTRAINT_FIELDS,
+  SCOPE_MATCH_OPTIONS,
   SCOPE_PROPOSAL_KEYS,
   ScopeAcceptanceSchema,
   ScopeClassificationSchema,
@@ -25,6 +26,7 @@ import {
   ScopeProposalSchema,
   SESSION_SCOPE_CONTRACT_KEYS,
   SessionScopeContractSchema,
+  scopePatternRejectionReason,
   sortedUniqueScopePatternArray,
 } from "../src/index.js";
 
@@ -39,6 +41,18 @@ describe("isScopePattern", () => {
     ".github/workflows/deploy.yml",
     "a",
     "packages/*/src/**",
+    // M 0.9.0 step 6: the supported language is literal segments, `*`, `**`,
+    // `?`, and terminated `[...]` classes.
+    "src/?.ts",
+    "src/[a-z]*.ts",
+    "app/[(]marketing[)]/**",
+    "app/[(]*[)]/page.tsx",
+    "src/[{]x[}]/**",
+    // Measured literal: `a|b` compiles to `a\|b`, so a bare pipe matches
+    // itself and needs no escape.
+    "src/a|b.ts",
+    // Measured literal: a lone `]` with no open class compiles to `\]`.
+    "src/x]y.ts",
   ];
 
   it.each(ACCEPTED)("accepts %s", (pattern) => {
@@ -56,6 +70,17 @@ describe("isScopePattern", () => {
     ["src/../etc/**", "a '..' segment would need semantic resolution"],
     ["./src/**", "a '.' segment is not canonical"],
     ["", "empty"],
+    // M 0.9.0 step 6, grouping. Each of these changes a pattern's MEANING.
+    ["app/(marketing)/**", "a bare '(' compiles to a regex group, so this matches nothing"],
+    ["app/x)/**", "refused symmetrically with '(' so the grammar is one rule"],
+    ["src/{a,b}/x", "brace expansion turns one declared pattern into many compiled ones"],
+    ["src/a}b", "refused symmetrically with '{'"],
+    ["src/@(a|b)/x", "an extglob introducer, killed by the same '(' rule"],
+    ["src/?(a)/x", "an extglob introducer"],
+    ["src/*(a)/x", "an extglob introducer"],
+    ["src/+(a)/x", "an extglob introducer"],
+    ["src/!(a)/x", "an extglob introducer, and the leading ! rule does not reach it"],
+    ["src/[abc", "an unterminated class compiles to a literal '[', which is never what was meant"],
   ];
 
   it.each(REFUSED)("refuses %s because %s", (pattern) => {
@@ -68,6 +93,81 @@ describe("isScopePattern", () => {
     // the user's own declaration.
     expect(isScopePattern("src/")).toBe(false);
     expect(isScopePattern("src/**")).toBe(true);
+  });
+
+  it("names the escaped spelling when it refuses a grouping character", () => {
+    // The refusal has to teach, because the alternative spelling is not
+    // guessable. Each message carries the exact replacement.
+    for (const [bad, escaped] of [
+      ["app/(x)/**", "[(]"],
+      ["app/x)/**", "[)]"],
+      ["src/{a}/x", "[{]"],
+      ["src/a}b", "[}]"],
+    ] as const) {
+      const reason = scopePatternRejectionReason(bad);
+      expect(reason, bad).toContain(escaped);
+    }
+  });
+
+  it("reports an unterminated class with the index that opened it", () => {
+    expect(scopePatternRejectionReason("src/[abc")).toContain("index 4");
+  });
+
+  it("treats grouping characters INSIDE a class as content, not as grouping", () => {
+    // The scan's whole point. It enters a class on `[` and leaves on the first
+    // `]`, which makes its class a SUBSET of picomatch's (picomatch reads
+    // `[]]` as a class containing `]`). So it can only ever over-refuse, never
+    // under-refuse, and the direction that would matter is closed.
+    expect(isScopePattern("src/[(]x")).toBe(true);
+    expect(isScopePattern("src/[)]x")).toBe(true);
+    expect(isScopePattern("src/[{]x")).toBe(true);
+    expect(isScopePattern("src/[(]x(")).toBe(false);
+  });
+});
+
+describe("Next.js route groups are expressible (M 0.9.0 step 6)", () => {
+  // The case that reversed an earlier design. A literal parenthesis cannot be
+  // written bare: measured against picomatch 4.0.4 under SCOPE_MATCH_OPTIONS,
+  // `app/(marketing)/**` matches NOTHING, and `app/(marketing)/page.tsx`
+  // matches BOTH itself and `app/marketing/page.tsx`, the second of which is
+  // authorization widening in a scope contract. The MATCHING half of this is
+  // proven in `@viberevert/core`'s scope-pattern-matcher test, which is the
+  // package that owns picomatch; here the grammar half is pinned.
+
+  it("refuses the bare form and accepts the escaped form", () => {
+    expect(isScopePattern("app/(marketing)/page.tsx")).toBe(false);
+    expect(isScopePattern("app/(marketing)/**")).toBe(false);
+    expect(isScopePattern("app/[(]marketing[)]/page.tsx")).toBe(true);
+    expect(isScopePattern("app/[(]marketing[)]/**")).toBe(true);
+  });
+
+  it("accepts a wildcard route group", () => {
+    expect(isScopePattern("app/[(]*[)]/**")).toBe(true);
+  });
+
+  it("accepts the unparenthesized parent, which needs no escape", () => {
+    expect(isScopePattern("app/**")).toBe(true);
+  });
+});
+
+describe("SCOPE_MATCH_OPTIONS", () => {
+  it("is the locked four, exactly", () => {
+    // The value the AST invariant in packages/cli treats as canonical, and the
+    // value every refusal in `isScopePattern` is justified against: this is
+    // why a leading `!` is refused (nonegate) and why a backslash is
+    // (posixSlashes).
+    expect(SCOPE_MATCH_OPTIONS).toEqual({
+      dot: true,
+      nocase: false,
+      posixSlashes: true,
+      nonegate: true,
+    });
+    expect(Object.keys(SCOPE_MATCH_OPTIONS).sort()).toEqual([
+      "dot",
+      "nocase",
+      "nonegate",
+      "posixSlashes",
+    ]);
   });
 });
 
