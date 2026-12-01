@@ -219,44 +219,74 @@ match the bytes git recorded. See
 
 ## How a contract becomes authoritative
 
-**An agent may propose a scope. Only an explicit user decision or project policy
-can authorize one.** That is enforced by the data model, not by a rule somebody
-has to remember.
+**An agent cannot authorize a scope.** In 0.9 that is not enforced by a rule or
+by a code path: **an agent-proposed scope is not representable at all.**
 
-Three records, with different authority:
+Two records:
 
 | Record | Authority | Written by |
 |---|---|---|
-| `ScopeProposal` | **None.** Carries the proposed contract and who proposed it | An agent or an integration |
-| `ScopeAcceptance` | The conversion event: who or what authorized it, and when | VibeRevert |
+| `ScopeAcceptance` | The conversion event: that the scope was declared through configuration, and when it was bound | VibeRevert |
 | Authoritative scope | **Authoritative.** A contract plus its acceptance | VibeRevert |
 
-A proposal has **no acceptance field**, so a proposal value cannot be used where
-an authoritative scope is required. There is no code path from one to the other
-that skips the acceptance, because the acceptance is the field that makes the
-value well-formed.
+### The routes 0.9 delivers
 
-### The three establishment routes
+| Route | Surface | Acceptance recorded |
+|---|---|---|
+| Zero configuration | nothing declared | none; the session records no scope |
+| User provided | `session_scope` in `.viberevert.yml` | `user_declared` |
 
-| Acceptance kind | Meaning |
-|---|---|
-| `user_declared` | The user declared the scope directly |
-| `user_accepted_proposal` | The user accepted a proposal, which is referenced by digest |
-| `policy_accepted_proposal` | A project-policy rule accepted a proposal, and that rule is named |
+**Integration-proposed scope is not in 0.9.** An earlier design had a project
+policy rule accept an agent's proposal. That was removed because it was unsound,
+and the reason is worth stating plainly, because it is the kind of mistake that
+looks like a feature:
 
-A fourth route exists and needs no record: **zero configuration**, which
-produces no contract at all.
+> Every project-policy predicate describes a **change**: paths, scope
+> classification, change types, risk, dependency additions, protected groups,
+> match-all. A proposed **contract** is not a change, so no rule can be
+> evaluated against one. The schema could only ever check that the cited rule
+> existed in the bound policy and that its decision permitted, never that the
+> rule applied. Six of the eight documented example policies end in a
+> permissive catch-all, so each of them would have authorized **any**
+> agent-authored scope.
 
-A `policy_accepted_proposal` is only valid when the **bound policy actually
-contains the named rule** and that rule's decision is `ALLOW` or `WARN`. A
-`DENY` rule authorizes nothing by definition, and a `REQUIRE_APPROVAL` rule means
-a human made the call, which is recorded as `user_accepted_proposal` instead.
+Both proposal acceptance kinds are therefore **refused by the schema** rather
+than left unproduced. That distinction matters: `core.startSession` is a public
+API that accepts an authority snapshot, so a state the schema admits is a state
+a caller can reach, regardless of what VibeRevert's own code does.
 
-### The proposal source is descriptive, not authenticated
+Restoring the route needs **either** a genuine pre-start human-decision channel,
+**or** a proposal-policy vocabulary with specified contract-comparison
+semantics. Sound containment between two pattern sets is not currently specified
+or implemented: for the supported grammar the patterns describe regular
+languages, so containment is decidable in principle, but it requires formal
+language semantics and an automata-style inclusion algorithm. String comparison
+or sample matching would be unsound. Either route adds new schema arms and a
+version bump.
 
-A proposal records a source such as `{ "kind": "agent", "id": "claude" }`.
-**Nothing verifies it.** It exists so a human reading session history can see
-where a proposal came from, and it confers no authority whatsoever.
+### What `user_declared` claims, and what it does not
+
+It records that the contract arrived **through the project's own configuration
+rather than as an agent proposal**. It is **not proof a human authored it**: an
+agent with write access can edit `.viberevert.yml` before `start`. The same
+limit as the capture channel on session intent, for the same reason, and 1.0's
+trust anchor owns the difference.
+
+`authorized_at` is **the time this configuration was bound for the session**,
+not the time anything was authored. It comes from the starting operation's
+single clock read, so it is exactly equal to the session's `started_at`, and
+there is no configuration key for it, because a configuration-supplied
+timestamp could backdate the binding.
+
+### The programmatic trust boundary
+
+`core.startSession({ authoritySnapshot })` is a **trusted-host injection route**
+and remains one: it persists what it is handed and verifies only that what it
+wrote is what it was given. Configuration is the only **CLI** route; it is not
+the only possible package-level route. A programmatic caller must never pass an
+agent-controlled snapshot. What the narrowing bounds is the damage: no acceptance
+arm exists that would let an injected snapshot cite a policy rule as its
+authorization.
 
 ## Expanding scope mid-session
 

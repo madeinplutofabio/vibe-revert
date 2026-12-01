@@ -28,7 +28,6 @@ import {
   RESOLVED_PROJECT_POLICY_KEYS,
   ResolvedProjectPolicySchema,
   ResolvedRuleProvenanceSchema,
-  rulePermitsAcceptance,
 } from "../src/index.js";
 
 const PROVENANCE = {
@@ -142,28 +141,6 @@ describe("ProjectPolicyRule", () => {
       ProjectPolicyRuleSchema.safeParse(
         rule({ provenance: { ...PROVENANCE, layer: "organization" } }),
       ).success,
-    ).toBe(false);
-  });
-});
-
-describe("rulePermitsAcceptance", () => {
-  it("permits ALLOW and WARN only", () => {
-    expect(rulePermitsAcceptance(ProjectPolicyRuleSchema.parse(rule({ decision: "ALLOW" })))).toBe(
-      true,
-    );
-    expect(rulePermitsAcceptance(ProjectPolicyRuleSchema.parse(rule({ decision: "WARN" })))).toBe(
-      true,
-    );
-  });
-
-  it("refuses DENY and REQUIRE_APPROVAL", () => {
-    // DENY authorizes nothing by definition. REQUIRE_APPROVAL means a human
-    // decided, which is recorded as `user_accepted_proposal` instead.
-    expect(rulePermitsAcceptance(ProjectPolicyRuleSchema.parse(rule({ decision: "DENY" })))).toBe(
-      false,
-    );
-    expect(
-      rulePermitsAcceptance(ProjectPolicyRuleSchema.parse(rule({ decision: "REQUIRE_APPROVAL" }))),
     ).toBe(false);
   });
 });

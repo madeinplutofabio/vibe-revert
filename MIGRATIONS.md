@@ -460,6 +460,100 @@ invariant simply now descends into object arrays, which it did not before.
 
 ---
 
+## 0.9.0: a session can be given a scope, and the proposal vocabulary is withdrawn
+
+0.9.0 adds `session_scope` to `.viberevert.yml`. It declares what a session is
+authorized to change, and `viberevert start` binds it into the session record.
+
+**Nothing to do.** The key is optional, every existing config keeps loading
+unchanged, and a project that declares no scope behaves exactly as before. No
+persisted artifact and no version constant moved.
+
+**Nothing evaluates it yet.** A scope you declare today is validated, bound and
+frozen into the session record; it does not change any command's outcome. The
+evaluator arrives in a later 0.9.0 increment.
+
+The key reference is in [docs/config.md](docs/config.md#session-scope) and the
+normative rules in [docs/scope-contract.md](docs/scope-contract.md).
+
+### What gets recorded, and what the record claims
+
+A session that declares a scope, a policy, or both now carries an
+`authority_snapshot` inside its `session.json`:
+
+| `session_scope` | `project_policy` | Recorded |
+|---|---|---|
+| absent | absent | no `authority_snapshot` field at all |
+| present | absent | the scope and its digest |
+| absent | present | the policy and its digest |
+| present | present | all four |
+
+A snapshot carrying neither is impossible, so **"no authority" is the absence of
+the field**, never an empty object, and that absence is permanently supported
+rather than transitional.
+
+An **empty `paths.allowed`** is not the same as omitting the scope: it declares
+that no positive envelope was given, so a path matching nothing is
+`unclassified` rather than `outside_scope`.
+
+The acceptance records `user_declared`, which claims only that the contract
+arrived **through your project's own configuration rather than as an agent
+proposal**. It is **not proof a human authored it**: an agent with write access
+can edit `.viberevert.yml` before `start`. `authorized_at` is the time the
+configuration was **bound for the session**, taken from the start operation's
+single clock read, so it equals the session's `started_at` exactly.
+
+### The record resists configuration drift
+
+Once a session starts, editing or deleting `session_scope` changes nothing about
+that session. The authority is read from the session record, never reread from
+live configuration, and it survives `viberevert end` unchanged. An agent that
+widens its own envelope mid-session does not widen the envelope its session is
+judged against.
+
+What 0.9 does **not** claim: protection against coherent rewriting of the
+session record itself. `session.json` has no self-digest, so a process with
+write access to the session directory can edit the authority and have it
+re-validate. 1.0 owns that.
+
+### Agent-proposed scope was removed, and will not return in 0.9
+
+An earlier 0.9 schema carried `ScopeProposal` plus two acceptance kinds,
+`user_accepted_proposal` and `policy_accepted_proposal`. **All three are
+deleted.** If you read the 0.9 schemas before 2026-12-01 and built against them,
+this is the only breaking change in this entry, and it affects **schema readers
+only**: no release ever wrote any of it, so there is nothing on disk to migrate.
+
+The reason, stated plainly because it looks like a feature: every project-policy
+predicate describes a **change**, so no rule can be evaluated against a proposed
+**contract**. The schema could only check that a cited rule existed and
+permitted, never that it applied. Six of the eight documented example policies
+end in a permissive catch-all, so each would have authorized any agent-authored
+scope.
+
+Both arms are now **refused by the schema** rather than left unproduced, because
+`core.startSession` is a public API that accepts an authority snapshot: a state
+the schema admits is a state a caller can reach.
+
+Restoring the route needs either a genuine pre-start human-decision channel, or
+a proposal-policy vocabulary with specified contract-comparison semantics. Either
+one adds new schema arms **with a version bump**.
+
+### Two programmatic notes
+
+`core.startSession({ authoritySnapshot })` is a **trusted-host injection route**:
+it persists what it is handed. Configuration is the only CLI route, not the only
+package-level route, so a programmatic caller must never pass an agent-controlled
+snapshot.
+
+`ScopeProposalSourceSchema` was renamed to `ExpansionRequestSourceSchema` and
+moved to the expansion module, which is its only consumer. Exports removed from
+`@viberevert/session-format`: `ScopeProposalSchema`, `ScopeProposalSourceSchema`,
+`SCOPE_PROPOSAL_KEYS`, `SCOPE_PROPOSAL_DOMAIN`, `SCOPE_PROPOSAL_COVERAGE`,
+`scopeProposalDigest`, `scopeProposalParts` and `rulePermitsAcceptance`.
+
+---
+
 ## Format-version reference
 
 Each persisted artifact carries its own independent schema version, so one

@@ -18,12 +18,10 @@ import {
   persistedFreeText,
   SCOPE_CONSTRAINT_FIELDS,
   SCOPE_MATCH_OPTIONS,
-  SCOPE_PROPOSAL_KEYS,
   ScopeAcceptanceSchema,
   ScopeClassificationSchema,
   ScopeLimitsSchema,
   ScopePathRulesSchema,
-  ScopeProposalSchema,
   SESSION_SCOPE_CONTRACT_KEYS,
   SessionScopeContractSchema,
   scopePatternRejectionReason,
@@ -307,39 +305,40 @@ describe("ScopeClassification", () => {
   });
 });
 
-describe("a proposal cannot become authority by itself", () => {
+describe("an agent-proposed scope is NOT REPRESENTABLE (M 0.9.0 step 7)", () => {
   const CONTRACT = {
     paths: { allowed: ["src/**"], denied: [], protected: [] },
   };
-  const PROPOSAL = {
-    source: { kind: "agent", id: "claude" },
-    proposed_at: AT,
-    contract: CONTRACT,
-  };
 
-  it("parses as a proposal", () => {
-    expect(ScopeProposalSchema.safeParse(PROPOSAL).success).toBe(true);
-  });
-
-  it("is NOT accepted where an authoritative scope is required", () => {
-    // The structural enforcement of locked decision 1. A proposal has no
-    // acceptance, and `AuthoritativeScope` requires one, so there is no value
-    // that is both.
-    expect(AuthoritativeScopeSchema.safeParse(PROPOSAL).success).toBe(false);
-  });
-
-  it("cannot smuggle an acceptance into the proposal itself", () => {
-    // If a proposal could carry its own acceptance, an agent would be writing
-    // the field that confers authority.
+  it("has no proposal type to route", () => {
+    // 0B enforced locked decision 1 by assignability: a proposal existed but
+    // carried no acceptance, so it was not assignable where an authoritative
+    // scope was required. Step 7 deleted the proposal type, which is stronger:
+    // there is no value to keep out of the position. The assertion that
+    // replaces the old assignability test is that the shape a proposal had is
+    // simply not an authoritative scope.
     expect(
-      ScopeProposalSchema.safeParse({
-        ...PROPOSAL,
-        acceptance: { kind: "user_declared", authorized_at: AT },
+      AuthoritativeScopeSchema.safeParse({
+        source: { kind: "agent", id: "claude" },
+        proposed_at: AT,
+        contract: CONTRACT,
       }).success,
     ).toBe(false);
   });
 
-  it("becomes authoritative only with an acceptance beside it", () => {
+  it("cannot smuggle an acceptance in beside a source", () => {
+    // An agent writing its own acceptance is the failure locked decision 1
+    // exists to prevent, and the strict object is what refuses it.
+    expect(
+      AuthoritativeScopeSchema.safeParse({
+        contract: CONTRACT,
+        acceptance: { kind: "user_declared", authorized_at: AT },
+        source: { kind: "agent", id: "claude" },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("becomes authoritative only with an acceptance beside the contract", () => {
     expect(
       AuthoritativeScopeSchema.safeParse({
         contract: CONTRACT,
@@ -347,47 +346,69 @@ describe("a proposal cannot become authority by itself", () => {
       }).success,
     ).toBe(true);
   });
-
-  it("refuses a free-text source id that is blank or carries NUL", () => {
-    expect(
-      ScopeProposalSchema.safeParse({ ...PROPOSAL, source: { kind: "agent", id: " " } }).success,
-    ).toBe(false);
-    expect(
-      ScopeProposalSchema.safeParse({ ...PROPOSAL, source: { kind: "agent", id: `a${NUL}b` } })
-        .success,
-    ).toBe(false);
-  });
 });
 
-describe("ScopeAcceptance", () => {
-  it("accepts the three establishment routes and nothing else", () => {
-    const kinds = ["user_declared", "user_accepted_proposal", "policy_accepted_proposal"];
-    expect(ScopeAcceptanceSchema.options.map((o) => o.shape.kind.value).sort()).toEqual(
-      [...kinds].sort(),
-    );
-  });
-
-  it("requires a proposal digest on both proposal routes", () => {
+describe("ScopeAcceptance is narrowed to one arm (M 0.9.0 step 7)", () => {
+  it("accepts user_declared", () => {
     expect(
-      ScopeAcceptanceSchema.safeParse({ kind: "user_accepted_proposal", authorized_at: AT })
-        .success,
-    ).toBe(false);
+      ScopeAcceptanceSchema.safeParse({ kind: "user_declared", authorized_at: AT }).success,
+    ).toBe(true);
   });
 
-  it("requires an accepting rule on the policy route", () => {
+  it("REFUSES both proposal arms, rather than leaving them unproduced", () => {
+    // The distinction that decided this change. `core.startSession` is public
+    // and takes an `authoritySnapshot`, so a programmatic caller could have
+    // supplied `policy_accepted_proposal` and the schema would have accepted it
+    // after checking only that the cited rule existed and permitted. No
+    // predicate in the project-policy vocabulary describes a proposed
+    // CONTRACT, so no rule could ever have been evaluated against one.
+    // Unreachable-by-convention is replaced with unrepresentable.
     expect(
       ScopeAcceptanceSchema.safeParse({
         kind: "policy_accepted_proposal",
+        authorized_at: AT,
+        proposal_digest: "a".repeat(64),
+        accepting_rule: {
+          rule_id: "project.baseline",
+          origin: "local_project",
+          layer: "project",
+          priority: 900,
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      ScopeAcceptanceSchema.safeParse({
+        kind: "user_accepted_proposal",
         authorized_at: AT,
         proposal_digest: "a".repeat(64),
       }).success,
     ).toBe(false);
   });
 
-  it("records authorized_at on every route", () => {
-    // The acceptance is the conversion EVENT, so it carries when it happened.
-    // Revision 1 of this design omitted it, which left the event undated.
+  it("refuses an unknown kind and an unknown key", () => {
+    expect(
+      ScopeAcceptanceSchema.safeParse({ kind: "self_authorized", authorized_at: AT }).success,
+    ).toBe(false);
+    expect(
+      ScopeAcceptanceSchema.safeParse({
+        kind: "user_declared",
+        authorized_at: AT,
+        proposal_digest: "a".repeat(64),
+      }).success,
+    ).toBe(false);
+  });
+
+  it("still records authorized_at, because the acceptance is an EVENT", () => {
     expect(ScopeAcceptanceSchema.safeParse({ kind: "user_declared" }).success).toBe(false);
+  });
+
+  it("keeps the kind discriminant so a future arm is a union again", () => {
+    // Not cosmetic. A reader switches on `kind` today exactly as it will when a
+    // pre-start acceptance mechanism adds an arm, and that addition is a schema
+    // change carrying its own version bump.
+    const parsed = ScopeAcceptanceSchema.parse({ kind: "user_declared", authorized_at: AT });
+    expect(parsed.kind).toBe("user_declared");
+    expect(Object.keys(parsed).sort()).toEqual(["authorized_at", "kind"]);
   });
 });
 
@@ -408,6 +429,5 @@ describe("derived key lists", () => {
 
   it("exposes the top-level keys the digest coverage test compares against", () => {
     expect(SESSION_SCOPE_CONTRACT_KEYS).toEqual(["dependencies", "limits", "paths"]);
-    expect(SCOPE_PROPOSAL_KEYS).toEqual(["contract", "proposed_at", "source"]);
   });
 });

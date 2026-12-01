@@ -16,6 +16,7 @@ import { RiskLevelSchema, VerifyCommandSchema } from "@viberevert/session-format
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { ProjectPolicyInputSchema } from "./project-policy-input.js";
+import { SessionScopeInputSchema } from "./session-scope-input.js";
 
 // =============================================================================
 // Local non-blank string atom
@@ -76,6 +77,20 @@ const nonBlankString = z.string().refine((s) => s.trim().length > 0, {
 //         string can be a legitimate argv element, so rejecting it would
 //         make a valid command unrepresentable.
 //
+// The session scope envelope (M 0.9.0 step 7):
+//   - `session_scope` is what a session is AUTHORIZED to change. It is a
+//     config key rather than a `--scope` flag because a per-invocation flag
+//     would be retyped at every `start` and therefore go unused. Config plus a
+//     snapshot taken at session start IS the per-session binding: the snapshot
+//     freezes the envelope, so an edit during the session cannot change what
+//     that session is judged against.
+//
+//     Arriving through this key records `user_declared`, which claims only
+//     that the contract came through the project's own configuration rather
+//     than as an agent proposal. It is NOT proof a human authored it, because
+//     an agent with write access can edit this file before `start`. There is
+//     deliberately no proposal surface at all; see `ScopeAcceptanceSchema`.
+//
 // One deprecated key kept alive on purpose (M 0.9.0 step 6):
 //   - `policies` is a list of strings that NO RELEASE has ever enforced. The
 //     0.9 rule surface is the separate `project_policy` key, and `policies` was
@@ -123,6 +138,7 @@ export const ConfigSchema = z.strictObject({
   /** Deprecated and never enforced. See the header; kept for compatibility. */
   policies: z.array(nonBlankString).optional(),
   project_policy: ProjectPolicyInputSchema.optional(),
+  session_scope: SessionScopeInputSchema.optional(),
   rollback: z
     .strictObject({
       enabled: z.boolean().optional(),

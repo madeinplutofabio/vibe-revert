@@ -133,9 +133,12 @@
 //     @viberevert/session-format (where they live) -- same way core does
 //     not re-export Manifest, SchemaVersion, etc.
 
+// Session-start authority resolution (M 0.9.0 step 7). Returns undefined when
+// the project declares neither a scope nor a policy, which is the only spelling
+// of "no authority".
+export { resolveAuthoritySnapshot } from "./authority-resolve.js";
 // Inferred TypeScript types from the schema.
 export type { Config } from "./config.js";
-
 // Config schema, loader, and error subclasses.
 export {
   ConfigNotFoundError,
@@ -157,7 +160,6 @@ export {
   configDeprecations,
   renderConfigDeprecation,
 } from "./config-deprecations.js";
-
 // Inferred TypeScript types: framework detection (M A + M C).
 export type { DetectionResult, KnownProfile, Resolution } from "./framework-detect.js";
 // Runtime values: framework detection (D42 single source of truth), live
@@ -295,3 +297,13 @@ export {
   SessionRecordVerificationFailedError,
   startSession,
 } from "./session.js";
+// The session scope contract, INPUT form (M 0.9.0 step 7).
+export type { SessionScopeInput } from "./session-scope-input.js";
+export {
+  DependencyConstraintsInputSchema,
+  resolveSessionScopeContract,
+  ScopeLimitsInputSchema,
+  ScopePathRulesInputSchema,
+  SESSION_SCOPE_INPUT_KEYS,
+  SessionScopeInputSchema,
+} from "./session-scope-input.js";

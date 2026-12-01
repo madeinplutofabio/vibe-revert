@@ -124,6 +124,71 @@ Entries run in the order written, stopping at the first that does not pass, and
 duplicates are permitted. Executed by a selective rollback apply only, from the
 session-start snapshot, as described above.
 
+### Session scope
+
+What a session is **authorized to change**. Parsed, validated and **bound into
+the session record at `viberevert start`**; nothing evaluates it against your
+changes yet, so declaring it today records the envelope and does not alter any
+command's outcome.
+
+Omitting `session_scope` is fully supported and is the default. A project that
+declares no scope runs, inspects and recovers exactly as before.
+
+```yaml
+session_scope:
+  paths:
+    allowed:
+      - src/**
+      - db/migrations/**
+    protected:
+      - .env
+      - .github/workflows/**
+  limits:
+    max_files: 40
+    max_deletions: 0
+  dependencies:
+    additions: denied
+    addition_allowlist:
+      - "@sentry/node"
+```
+
+**Why a config key and not a flag.** The envelope is bound at session start and
+frozen there, so an edit made during the session cannot change what that session
+is judged against. That freeze is the per-session binding, and it is what makes
+the record resistant to configuration drift. A per-invocation flag would be
+retyped at every `start`.
+
+**What it records, and what it does not.** A scope arriving through this key is
+recorded as `user_declared`, which claims only that the contract came through
+your project's own configuration rather than as an agent proposal. It is **not
+proof a human authored it**: an agent with write access can edit this file
+before `start`. There is deliberately no agent-proposal surface at all.
+
+**An empty `allowed` list is not the same as omitting the scope.** An empty
+positive envelope declares that none was given, so a path matching nothing is
+classified `unclassified` rather than `outside_scope`. Omitting `session_scope`
+is the only way to say "no scope".
+
+Patterns use the same language as [project policy](#project-policy), including
+the character-class rule for parentheses and braces, and the same per-list cap
+of 100.
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `session_scope.paths.allowed` | list of strings | `[]` | The positive envelope. Empty declares that none was given. |
+| `session_scope.paths.denied` | list of strings | `[]` | Explicitly out of scope. Beats `allowed`. |
+| `session_scope.paths.protected` | list of strings | `[]` | Protected. Beats both of the above. |
+| `session_scope.limits.max_files` | integer | none | Maximum changed files. Must be positive. |
+| `session_scope.limits.max_change_groups` | integer | none | Maximum distinct change groups. Must be positive. |
+| `session_scope.limits.max_deletions` | integer | none | Maximum deletions. `0` is meaningful, so this may be zero. |
+| `session_scope.limits.deletion_denied` | list of strings | none | Paths that may be modified but never deleted. Non-empty when present. |
+| `session_scope.dependencies.additions` | `allowed` \| `denied` | none | Whether the session may add dependencies. Required when a `dependencies` block is present. |
+| `session_scope.dependencies.addition_allowlist` | list of strings | none | Package names permitted even when `additions` is `denied`. Refused when `additions` is `allowed`, where it would express nothing. |
+
+A `session_scope` block must declare at least one pattern, one limit or a
+dependency constraint. One that declares nothing is refused rather than treated
+as no scope.
+
 ### Project policy
 
 Declarative rules describing what a session is permitted to change. Parsed,

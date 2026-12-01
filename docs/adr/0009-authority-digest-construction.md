@@ -74,13 +74,26 @@ array, both of which must differ from absent.
 
 ### 5. Domain separation, including between identical shapes
 
-Six domains at version 1:
+Five domains at version 1:
 
 ```
 viberevert-scope-contract-v1     viberevert-project-policy-v1
-viberevert-scope-proposal-v1     viberevert-authority-snapshot-v1
-viberevert-effective-scope-v1    viberevert-expansion-event-v1
+viberevert-effective-scope-v1    viberevert-authority-snapshot-v1
+viberevert-expansion-event-v1
 ```
+
+> **Corrected 2026-12-01 (0.9.0 step 7).** This ADR originally listed six
+> domains, including `viberevert-scope-proposal-v1`. That domain existed only to
+> digest a `ScopeProposal` for `ScopeAcceptance.proposal_digest` to reference.
+> Step 7 removed both proposal acceptance arms as unsound, so nothing produces a
+> proposal and nothing references its digest, and the domain was deleted rather
+> than kept as vocabulary with no producer. `initialAuthorityDigest` shrank from
+> ten parts to five in the same change, for the same reason: five of its parts
+> could only ever be `null`. The four remaining domains' digests were verified
+> byte-identical across that commit. See
+> [ADR 0010](0010-project-policy-input-and-limits.md) for the policy surface and
+> `docs/scope-contract.md` for why a change-predicate rule cannot accept a
+> proposed contract.
 
 `scope-contract` and `effective-scope` cover **identical shapes** and are still
 separate domains. That is the point of domain separation rather than an

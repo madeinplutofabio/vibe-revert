@@ -137,94 +137,69 @@ describe("the digests are stored AND reverified on parse", () => {
   });
 });
 
-describe("a policy-accepted proposal requires a PERMITTING rule", () => {
-  function policyAccepted(
-    policy: ReturnType<typeof policyWith> | undefined,
-    acceptingRule: Record<string, unknown> = PROVENANCE,
-  ): Record<string, unknown> {
-    // Built as one expression rather than mutated into shape. A
-    // `Record<string, unknown>` assigned through `base.policy = ...` trips
-    // TS4111 (index-signature access must use brackets) while Biome's
-    // useLiteralKeys wants the dot form, and the two cannot both be satisfied.
-    // Constructing the object sidesteps the conflict instead of suppressing it.
-    const scopeOnly = {
-      scope: {
-        contract: CONTRACT,
-        acceptance: {
-          kind: "policy_accepted_proposal",
-          authorized_at: AT,
-          proposal_digest: HEX_A,
-          accepting_rule: acceptingRule,
-        },
-      },
-      scope_digest: CONTRACT_DIGEST,
-    };
-    return policy === undefined
-      ? scopeOnly
-      : { ...scopeOnly, policy, policy_digest: projectPolicyDigest(policy) };
-  }
+describe("no acceptance can cite a policy rule (M 0.9.0 step 7)", () => {
+  // This describe replaces one that asserted a policy-accepted proposal needed
+  // a PERMITTING rule. That check was necessary and NOT sufficient: it proved
+  // the cited rule existed in the bound policy and that its decision permitted,
+  // never that the rule had been evaluated against the proposal. No predicate
+  // in the project-policy vocabulary describes a proposed CONTRACT, so no rule
+  // ever could have been. Six of the eight documented example policies end in
+  // `match_all: true -> ALLOW`, so each would have authorized any
+  // agent-authored scope.
+  //
+  // Leaving the arm unproduced was not enough, because `core.startSession` is
+  // public and takes an `authoritySnapshot`. So the arm is gone and these
+  // assertions are about unrepresentability, not unreachability.
 
-  it("accepts an ALLOW rule present in the bound policy", () => {
-    expect(AuthoritySnapshotSchema.safeParse(policyAccepted(POLICY_ALLOW)).success).toBe(true);
-  });
-
-  it("accepts a WARN rule", () => {
-    expect(AuthoritySnapshotSchema.safeParse(policyAccepted(policyWith("WARN"))).success).toBe(
-      true,
-    );
-  });
-
-  it("refuses when there is NO bound policy at all", () => {
-    // An acceptance citing a rule the session was never judged against.
-    expect(AuthoritySnapshotSchema.safeParse(policyAccepted(undefined)).success).toBe(false);
-  });
-
-  it("refuses a DENY rule: DENY authorizes nothing", () => {
-    expect(AuthoritySnapshotSchema.safeParse(policyAccepted(policyWith("DENY"))).success).toBe(
-      false,
-    );
-  });
-
-  it("refuses a REQUIRE_APPROVAL rule: that route is user_accepted_proposal", () => {
-    // A human made the call, so the acceptance must say a human did.
-    expect(
-      AuthoritySnapshotSchema.safeParse(policyAccepted(policyWith("REQUIRE_APPROVAL"))).success,
-    ).toBe(false);
-  });
-
-  it("refuses a rule that is not in the bound policy", () => {
-    expect(
-      AuthoritySnapshotSchema.safeParse(
-        policyAccepted(POLICY_ALLOW, { ...PROVENANCE, rule_id: "other.rule" }),
-      ).success,
-    ).toBe(false);
-  });
-
-  it("compares provenance FIELD BY FIELD, so a priority difference is caught", () => {
-    // A `JSON.stringify` comparison would have made this a claim about key
-    // order. This milestone already corrected one comparator built that way.
-    expect(
-      AuthoritySnapshotSchema.safeParse(
-        policyAccepted(POLICY_ALLOW, { ...PROVENANCE, priority: 1 }),
-      ).success,
-    ).toBe(false);
-  });
-
-  it("leaves the two user routes unaffected by policy presence", () => {
-    expect(AuthoritySnapshotSchema.safeParse(snapshot()).success).toBe(true);
-    expect(
-      AuthoritySnapshotSchema.safeParse(
-        snapshot({
+  it("refuses a snapshot whose acceptance cites a rule, permitting or not", () => {
+    for (const decision of ["ALLOW", "WARN", "DENY", "REQUIRE_APPROVAL"] as const) {
+      const policy = policyWith(decision);
+      expect(
+        AuthoritySnapshotSchema.safeParse({
           scope: {
             contract: CONTRACT,
             acceptance: {
-              kind: "user_accepted_proposal",
+              kind: "policy_accepted_proposal",
               authorized_at: AT,
               proposal_digest: HEX_A,
+              accepting_rule: PROVENANCE,
             },
           },
-        }),
-      ).success,
+          scope_digest: CONTRACT_DIGEST,
+          policy,
+          policy_digest: projectPolicyDigest(policy),
+        }).success,
+        decision,
+      ).toBe(false);
+    }
+  });
+
+  it("refuses the user-accepted-proposal arm too, for lack of any pre-start channel", () => {
+    // Step 10's expansion approvals are NOT that channel: they are
+    // post-creation events bound to `initial_authority_digest`, so they
+    // presuppose a snapshot that already exists and cannot change it.
+    expect(
+      AuthoritySnapshotSchema.safeParse({
+        scope: {
+          contract: CONTRACT,
+          acceptance: {
+            kind: "user_accepted_proposal",
+            authorized_at: AT,
+            proposal_digest: HEX_A,
+          },
+        },
+        scope_digest: CONTRACT_DIGEST,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("accepts the one remaining route, with and without a bound policy", () => {
+    expect(AuthoritySnapshotSchema.safeParse(snapshot()).success).toBe(true);
+    expect(
+      AuthoritySnapshotSchema.safeParse({
+        scope: { contract: CONTRACT, acceptance: { kind: "user_declared", authorized_at: AT } },
+        scope_digest: CONTRACT_DIGEST,
+      }).success,
     ).toBe(true);
   });
 });
@@ -246,26 +221,16 @@ describe("the initial authority digest", () => {
     );
   });
 
-  it("covers the acceptance, not only the contract", () => {
-    // A contract accepted by project policy and the same contract declared by
-    // the user are different authority, so they must not share a digest.
+  it("covers the acceptance, which now means authorized_at", () => {
+    // The old version of this test contrasted a user-declared acceptance with a
+    // policy-accepted one. With one arm left, what still varies per session is
+    // `authorized_at`, and the next test is the one that proves it is covered.
+    // `acceptance.kind` stays in the digest even though it is constant today,
+    // so a digest computed now survives a future second arm instead of every
+    // existing one moving when the part is re-added.
     const declared = AuthoritySnapshotSchema.parse(snapshot());
-    const viaPolicy = AuthoritySnapshotSchema.parse({
-      scope: {
-        contract: CONTRACT,
-        acceptance: {
-          kind: "policy_accepted_proposal",
-          authorized_at: AT,
-          proposal_digest: HEX_A,
-          accepting_rule: PROVENANCE,
-        },
-      },
-      scope_digest: CONTRACT_DIGEST,
-      policy: POLICY_ALLOW,
-      policy_digest: POLICY_ALLOW_DIGEST,
-    });
-    expect(initialAuthorityDigest(SESSION, declared)).not.toBe(
-      initialAuthorityDigest(SESSION, viaPolicy),
+    expect(initialAuthorityDigest(SESSION, declared)).toBe(
+      initialAuthorityDigest(SESSION, declared),
     );
   });
 

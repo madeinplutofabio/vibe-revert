@@ -38,15 +38,10 @@ import {
   RESOLVED_PROJECT_POLICY_KEYS,
   ResolvedProjectPolicySchema,
   SCOPE_CONTRACT_COVERAGE,
-  SCOPE_PROPOSAL_COVERAGE,
-  SCOPE_PROPOSAL_KEYS,
-  ScopeProposalSchema,
   SESSION_SCOPE_CONTRACT_KEYS,
   SessionScopeContractSchema,
   scopeContractDigest,
   scopeContractParts,
-  scopeProposalDigest,
-  scopeProposalParts,
 } from "../src/index.js";
 
 const NUL = "\u0000";
@@ -73,12 +68,6 @@ const CONTRACT_FULL = SessionScopeContractSchema.parse({
 
 const CONTRACT_MINIMAL = SessionScopeContractSchema.parse({
   paths: { allowed: [], denied: [], protected: [".env*"] },
-});
-
-const PROPOSAL = ScopeProposalSchema.parse({
-  source: { kind: "agent", id: "claude" },
-  proposed_at: AT,
-  contract: CONTRACT_FULL,
 });
 
 const PROVENANCE = {
@@ -153,12 +142,6 @@ describe("fixed vectors", () => {
     );
   });
 
-  it("pins the scope-proposal digest", () => {
-    expect(scopeProposalDigest(PROPOSAL)).toBe(
-      "ab1732d7333a27782252d9c605886283797560cc3441083569bee65da5f1f4cd",
-    );
-  });
-
   it("pins the project-policy digest", () => {
     // M 0.9.0 step 6 RECOMPUTED this vector, and the two below it, because the
     // FIXTURE changed: `group_id` and the predicate's `protected_groups`
@@ -171,8 +154,18 @@ describe("fixed vectors", () => {
   });
 
   it("pins the initial-authority digest", () => {
+    // M 0.9.0 step 7 RECOMPUTED this vector and the two-session one below,
+    // because the CONSTRUCTION changed: `initialAuthorityDigest` went from ten
+    // parts to five when `acceptance.proposal_digest` and the four
+    // `accepting_rule_*` parts stopped being reachable by any acceptance arm.
+    //
+    // FOUR CONTROLS prove nothing else moved, and all four stayed
+    // byte-identical across this commit: both scope-contract vectors above, the
+    // project-policy vector below, and the expansion-event vector. None of them
+    // reads an acceptance, so a change in any of them would have meant the
+    // narrowing reached further than intended.
     expect(initialAuthorityDigest(SESSION_A, SNAPSHOT)).toBe(
-      "390af804a64a0d7fbedb6a841d68709e7944014a484aeaf5b70dd4d187f4ae05",
+      "b05b712ca9b7b1884c566b72fba9592a9d4a4aeaf934ff766124df579d1a0c4b",
     );
   });
 
@@ -213,7 +206,7 @@ describe("domain separation", () => {
     const a = initialAuthorityDigest(SESSION_A, SNAPSHOT);
     const b = initialAuthorityDigest(SESSION_B, SNAPSHOT);
     expect(a).not.toBe(b);
-    expect(b).toBe("83f85962bdb15cf98493163ffa68c9804b138a7cb0048edb56376f591c88a04a");
+    expect(b).toBe("00b8bdbfd760fb0967c0590dd54627b2f9ca326ef187e092055e013393307b4c");
   });
 });
 
@@ -225,7 +218,6 @@ describe("framing", () => {
   const ALL_PARTS: readonly string[] = [
     ...scopeContractParts(CONTRACT_FULL),
     ...scopeContractParts(CONTRACT_MINIMAL),
-    ...scopeProposalParts(PROPOSAL),
     ...projectPolicyParts(POLICY),
     ...expansionEventParts(EVENT_REQUEST),
   ];
@@ -345,13 +337,15 @@ describe("declared coverage matches the schemas", () => {
   it("covers every domain exactly once", () => {
     const domains = DIGEST_COVERAGE.map((c) => c.domain.domain);
     expect(domains.length).toBe(new Set(domains).size);
+    // M 0.9.0 step 7 removed `scope-proposal`. The domain existed only for
+    // `ScopeAcceptance.proposal_digest`, and with both proposal acceptance arms
+    // gone there is nothing to digest and nothing to reference it.
     expect([...domains].sort()).toEqual([
       "authority-snapshot",
       "effective-scope",
       "expansion-event",
       "project-policy",
       "scope-contract",
-      "scope-proposal",
     ]);
   });
 
@@ -362,10 +356,6 @@ describe("declared coverage matches the schemas", () => {
     expect([...EFFECTIVE_SCOPE_COVERAGE.covered_keys].sort()).toEqual([
       ...SESSION_SCOPE_CONTRACT_KEYS,
     ]);
-  });
-
-  it("matches the proposal schema keys", () => {
-    expect([...SCOPE_PROPOSAL_COVERAGE.covered_keys].sort()).toEqual([...SCOPE_PROPOSAL_KEYS]);
   });
 
   it("matches the policy schema keys", () => {

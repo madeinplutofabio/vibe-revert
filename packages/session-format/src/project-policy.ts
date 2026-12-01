@@ -411,15 +411,3 @@ export type ResolvedProjectPolicy = z.infer<typeof ResolvedProjectPolicySchema>;
 export const RESOLVED_PROJECT_POLICY_KEYS: readonly string[] = Object.keys(
   RESOLVED_PROJECT_POLICY_SHAPE,
 ).sort();
-
-/**
- * Whether a rule may authorize a scope proposal.
- *
- * Only `ALLOW` and `WARN` can. `DENY` authorizes nothing by definition, and
- * `REQUIRE_APPROVAL` means a human decided, which is recorded as
- * `user_accepted_proposal` instead. Exported because `authority-snapshot.ts`
- * enforces it and a test asserts the enumeration is exhaustive.
- */
-export function rulePermitsAcceptance(rule: ProjectPolicyRule): boolean {
-  return rule.decision === "ALLOW" || rule.decision === "WARN";
-}

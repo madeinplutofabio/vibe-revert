@@ -78,6 +78,7 @@ import {
   loadActiveSessionLock,
   loadConfig,
   mergeChecksConfig,
+  resolveAuthoritySnapshot,
   resolveRepoRoot,
   SessionAlreadyActiveError,
   startSession,
@@ -286,10 +287,30 @@ export async function startSessionOperation(
   );
 
   // Step 3: resolve the wall-clock timestamp ONCE for this operation.
-  // Threaded into THREE slots — see header lock #5: persisted
-  // session.started_at, inner-checkpoint manifest.captured_at, and D22
-  // lock metadata.
+  // Threaded into FOUR slots, see header lock #5: persisted
+  // session.started_at, inner-checkpoint manifest.captured_at, D22 lock
+  // metadata, and (M 0.9.0 step 7) the authority snapshot's
+  // acceptance.authorized_at. The fourth shares this read rather than taking
+  // its own, so `authorized_at` is EXACTLY equal to `started_at` instead of
+  // approximately so, and a configuration-supplied timestamp, which could
+  // backdate the binding, has no way in.
   const now = resolveNowForCliTimestamp();
+
+  // Step 3b (M 0.9.0 step 7): resolve the session-start AUTHORITY, from the
+  // same config object as step 2b, and BEFORE the D22 lock.
+  //
+  // Placed here for the reason step 2b states about the evaluation snapshot: a
+  // failure must land before any checkpoint work begins. At this point no lock
+  // has been entered, no session id generated, no temporary directory created
+  // and no checkpoint written, so a failed authority resolution leaves nothing
+  // on disk and cannot publish a partially authorized session. The write-side
+  // boundary is separate and already exists: core.startSession verifies the
+  // complete record byte for byte, then the strict schema, then authority
+  // presence, then the authority digest, all before its atomic rename.
+  //
+  // `undefined` when the project declares neither a scope nor a policy, which
+  // is the only spelling of "no authority" and a permanently supported state.
+  const authoritySnapshot = resolveAuthoritySnapshot(config, now);
 
   // Step 4: enter the D22 start-lock. All session-state I/O happens
   // inside `protectedFlow` so the lock covers loadActiveSessionLock →
@@ -350,6 +371,7 @@ export async function startSessionOperation(
         startedAt,
         beforeStatusText,
         evaluationSnapshot,
+        ...(authoritySnapshot !== undefined ? { authoritySnapshot } : {}),
         ...(opts.intent !== undefined ? { intent: opts.intent } : {}),
         ...(opts.agentCommand !== undefined ? { agentCommand: opts.agentCommand } : {}),
       });

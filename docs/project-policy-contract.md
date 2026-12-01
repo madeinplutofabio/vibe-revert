@@ -193,6 +193,39 @@ the schemas themselves derive, and the registry is partitioned into
 constraint-derived codes and the rest, so neither direction has an escape hatch.
 A new constraint field fails the build until it is classified.
 
+## A rule decides about CHANGES, never about a scope request
+
+Every predicate above describes a change: paths, scope classification, change
+types, risk, dependency additions, protected groups, match-all. **None of them
+describes a proposed scope contract**, and that is a boundary rather than a gap
+to fill later.
+
+0.9's step 7 removed an acceptance route that violated it. A project-policy rule
+was going to be able to accept an agent-proposed scope, with the schema checking
+that the cited rule existed in the bound policy and that its decision was
+`ALLOW` or `WARN`. Those two checks are necessary and **not sufficient**: they
+never establish that the rule was evaluated against the proposal, and no
+predicate in this vocabulary can be. Six of the eight example policies in
+`packages/core/test/fixtures/policies/` end in a permissive catch-all written
+about changes, so each of them would have authorized **any** agent-authored
+scope.
+
+Two consequences are recorded here rather than left to be rediscovered:
+
+**Initial scope.** Both proposal acceptance arms are refused by the schema, not
+merely unproduced, because `core.startSession` is a public API that accepts an
+authority snapshot. The only acceptance that exists is `user_declared`. See
+[the scope contract](scope-contract.md#how-a-contract-becomes-authoritative).
+
+**Expansion decisions, which are not built yet.** The expansion vocabulary's
+decision source has a `policy_rule` arm carrying a rule provenance, so it
+inherits exactly the same problem: a rule written about changes cannot soundly
+decide a scope request. It differs in one way that decided what to do about it
+now, rather than being an inconsistency: **nothing public accepts an expansion
+event**, so unlike the acceptance arm it is genuinely unreachable rather than
+merely unproduced. **That arm must be resolved or removed before any expansion
+producer is built**, not after.
+
 ## The three evaluation modes
 
 What runs depends on what was declared, and the middle case is the one worth

@@ -55,7 +55,7 @@
 import type { AuthorityExpansionEvent, ExpansionEvent } from "./authority-expansion.js";
 import { type DigestDomain, domainSeparatedDigest } from "./domain-digest.js";
 import type { ResolvedProjectPolicy } from "./project-policy.js";
-import type { ScopeProposal, SessionScopeContract } from "./scope-contract.js";
+import type { SessionScopeContract } from "./scope-contract.js";
 
 // =============================================================================
 // Domains
@@ -63,9 +63,6 @@ import type { ScopeProposal, SessionScopeContract } from "./scope-contract.js";
 
 /** A declared scope contract, as written or proposed. */
 export const SCOPE_CONTRACT_DOMAIN: DigestDomain = { domain: "scope-contract", version: 1 };
-
-/** A scope proposal, which is a contract plus who proposed it and when. */
-export const SCOPE_PROPOSAL_DOMAIN: DigestDomain = { domain: "scope-proposal", version: 1 };
 
 /**
  * A DERIVED effective scope.
@@ -138,13 +135,6 @@ export const SCOPE_CONTRACT_COVERAGE: DigestCoverage = {
   nested_digests: [],
 };
 
-export const SCOPE_PROPOSAL_COVERAGE: DigestCoverage = {
-  domain: SCOPE_PROPOSAL_DOMAIN,
-  covered_keys: ["contract", "proposed_at", "source"],
-  external_inputs: [],
-  nested_digests: ["contract"],
-};
-
 export const PROJECT_POLICY_COVERAGE: DigestCoverage = {
   domain: PROJECT_POLICY_DOMAIN,
   covered_keys: ["protected_path_groups", "rules"],
@@ -196,7 +186,6 @@ export const AUTHORITY_SNAPSHOT_COVERAGE: DigestCoverage = {
  */
 export const DIGEST_COVERAGE: readonly DigestCoverage[] = [
   SCOPE_CONTRACT_COVERAGE,
-  SCOPE_PROPOSAL_COVERAGE,
   EFFECTIVE_SCOPE_COVERAGE,
   PROJECT_POLICY_COVERAGE,
   AUTHORITY_SNAPSHOT_COVERAGE,
@@ -243,32 +232,6 @@ export function scopeContractDigest(contract: SessionScopeContract): string {
  */
 export function effectiveScopeDigest(contract: SessionScopeContract): string {
   return domainSeparatedDigest(EFFECTIVE_SCOPE_DOMAIN, scopeContractParts(contract));
-}
-
-// =============================================================================
-// Scope proposal
-// =============================================================================
-
-export function scopeProposalParts(proposal: ScopeProposal): readonly string[] {
-  return [
-    framedPart("source.kind", proposal.source.kind),
-    framedPart("source.id", proposal.source.id),
-    framedPart("proposed_at", proposal.proposed_at),
-    // Folded in as a nested digest rather than flattened: one owner for the
-    // contract's coverage, and the part stays a primitive.
-    framedPart("contract", scopeContractDigest(proposal.contract)),
-  ];
-}
-
-/**
- * Digest of a proposal.
- *
- * This is what `ScopeAcceptance.proposal_digest` references. Revision 1 of this
- * design cited that field with no construction behind it, which would have left
- * a dangling reference in the authority chain.
- */
-export function scopeProposalDigest(proposal: ScopeProposal): string {
-  return domainSeparatedDigest(SCOPE_PROPOSAL_DOMAIN, scopeProposalParts(proposal));
 }
 
 // =============================================================================

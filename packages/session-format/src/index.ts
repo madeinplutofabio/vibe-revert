@@ -338,14 +338,12 @@ export {
   projectPolicyParts,
   SCOPE_CONTRACT_COVERAGE,
   SCOPE_CONTRACT_DOMAIN,
-  SCOPE_PROPOSAL_COVERAGE,
-  SCOPE_PROPOSAL_DOMAIN,
   scopeContractDigest,
   scopeContractParts,
-  scopeProposalDigest,
-  scopeProposalParts,
 } from "./authority-digest.js";
 // Scope expansion as four chained events.
+// The expansion request source (M 0.9.0 step 7: moved and renamed out of
+// scope-contract.ts, whose initial-scope proposal no longer exists).
 export type {
   AuthorityExpansionEvent,
   AuthorityExpansionSchemaVersion,
@@ -353,6 +351,7 @@ export type {
   ExpansionApplication,
   ExpansionDecisionCell,
   ExpansionEvent,
+  ExpansionRequestSource,
 } from "./authority-expansion.js";
 export {
   AUTHORITY_EXPANSION_EVENT_KEYS,
@@ -362,6 +361,7 @@ export {
   EXPANSION_DECISION_CELLS,
   ExpansionApplicationSchema,
   ExpansionEventSchema,
+  ExpansionRequestSourceSchema,
   requiredExpansionCode,
 } from "./authority-expansion.js";
 // The session-start authority. Wired into SessionState by step 5, not here.
@@ -408,7 +408,6 @@ export {
   predicateMatchAllIsExclusive,
   RESOLVED_PROJECT_POLICY_KEYS,
   ResolvedProjectPolicySchema,
-  rulePermitsAcceptance,
 } from "./project-policy.js";
 // The reason-code registry and its coverage classification.
 export type { ReasonCode } from "./reason-codes.js";
@@ -432,8 +431,6 @@ export type {
   ScopeClassification,
   ScopeLimits,
   ScopePathRules,
-  ScopeProposal,
-  ScopeProposalSource,
   SessionScopeContract,
 } from "./scope-contract.js";
 export {
@@ -445,13 +442,10 @@ export {
   persistedFreeText,
   SCOPE_CONSTRAINT_FIELDS,
   SCOPE_MATCH_OPTIONS,
-  SCOPE_PROPOSAL_KEYS,
   ScopeAcceptanceSchema,
   ScopeClassificationSchema,
   ScopeLimitsSchema,
   ScopePathRulesSchema,
-  ScopeProposalSchema,
-  ScopeProposalSourceSchema,
   SESSION_SCOPE_CONTRACT_KEYS,
   SessionScopeContractSchema,
   scopePattern,

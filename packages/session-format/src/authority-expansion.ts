@@ -58,11 +58,7 @@ import { nonBlankString, SESSION_ID_REGEX, sha256ObjectRef } from "./atoms.js";
 import { PolicyDecisionSchema, ResolvedRuleProvenanceSchema } from "./policy-decision.js";
 import type { ReasonCode } from "./reason-codes.js";
 import { EXPANSION_OUTCOME_CODES, nonEmptySortedUniqueReasonCodes } from "./reason-codes.js";
-import {
-  persistedFreeText,
-  ScopeProposalSourceSchema,
-  SessionScopeContractSchema,
-} from "./scope-contract.js";
+import { persistedFreeText, SessionScopeContractSchema } from "./scope-contract.js";
 
 /**
  * Independent schema version for the authority-expansion artifact family.
@@ -91,6 +87,29 @@ const isoTimestamp = z.iso.datetime({ offset: true, precision: 0 });
  */
 export const ExpansionApplicationSchema = z.enum(["ALLOW_ONCE", "EXPAND_SESSION_SCOPE"]);
 export type ExpansionApplication = z.infer<typeof ExpansionApplicationSchema>;
+
+// =============================================================================
+// Request source
+// =============================================================================
+
+/**
+ * Who asked for an expansion. DESCRIPTIVE AND NOT AUTHENTICATED.
+ *
+ * Nothing verifies that an agent calling itself `claude` is that agent. This
+ * field exists so a human reading session history can see where a request came
+ * from, and it carries NO authority. A later surface must not read it as
+ * provenance; `ResolvedRuleProvenance` is provenance.
+ *
+ * M 0.9.0 step 7 moved and renamed this out of `scope-contract.ts`. The
+ * initial-scope proposal it was named for no longer exists, and
+ * `RequestEventSchema` below is its only consumer, so the name now says what it
+ * describes and it lives in the module that uses it.
+ */
+export const ExpansionRequestSourceSchema = z.strictObject({
+  kind: z.enum(["agent", "integration"]),
+  id: persistedFreeText,
+});
+export type ExpansionRequestSource = z.infer<typeof ExpansionRequestSourceSchema>;
 
 // =============================================================================
 // Decision source
@@ -164,7 +183,7 @@ export function requiredExpansionCode(
 const RequestEventSchema = z.strictObject({
   kind: z.literal("request"),
   /** Descriptive, NOT authenticated. Carries no authority. */
-  source: ScopeProposalSourceSchema,
+  source: ExpansionRequestSourceSchema,
   requested_at: isoTimestamp,
   /** The effective scope this request was computed against. Staleness guard. */
   base_effective_scope_digest: sha256ObjectRef,

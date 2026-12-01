@@ -36,15 +36,19 @@
 // Why the agent cannot authorize its own scope, as a TYPE
 // =============================================================================
 //
-// `ScopeProposalSchema` has no `acceptance` field, so a proposal is not
-// assignable to `AuthoritativeScopeSchema`. There is no code path from one to
-// the other that skips the acceptance record, because the acceptance is the
-// field that makes the value well-formed. Locked decision 1 is therefore a
-// property of the schema rather than a rule someone has to remember.
+// 0B argued this as assignability: `ScopeProposalSchema` had no `acceptance`
+// field, so a proposal was not assignable to `AuthoritativeScopeSchema`.
+//
+// M 0.9.0 step 7 made the argument STRONGER by deleting the proposal type.
+// An agent-proposed scope is not representable in the 0.9 vocabulary at all,
+// and the only acceptance that exists is `user_declared`. So locked decision 1
+// is not merely unreachable through a code path: there is no value to route.
+// `ScopeAcceptanceSchema` carries the full reasoning, including why leaving the
+// unsafe arm unproduced was insufficient given that `core.startSession` is a
+// public injection route.
 
 import { z } from "zod";
-import { isSortedUniqueStringArray, nonBlankString, sha256ObjectRef } from "./atoms.js";
-import { ResolvedRuleProvenanceSchema } from "./policy-decision.js";
+import { isSortedUniqueStringArray, nonBlankString } from "./atoms.js";
 
 // =============================================================================
 // Atoms
@@ -456,73 +460,87 @@ export const SESSION_SCOPE_CONTRACT_KEYS: readonly string[] = Object.keys(
 ).sort();
 
 // =============================================================================
-// Proposal, acceptance, authority
+// Acceptance and authority
 // =============================================================================
 
 /**
- * Who proposed something. DESCRIPTIVE AND NOT AUTHENTICATED.
+ * The event that made a contract authoritative.
  *
- * Nothing verifies that an agent calling itself `claude` is that agent. This
- * field exists so a human reading session history can see where a proposal came
- * from, and it carries NO authority. A later surface must not read it as
- * provenance; `ResolvedRuleProvenance` is provenance.
+ * M 0.9.0 step 7 NARROWED this from a three-arm union to this one shape, and it
+ * closed a defect rather than simplifying a design.
+ *
+ * The removed arms were `user_accepted_proposal` and `policy_accepted_proposal`.
+ * The second was UNSOUND. `AuthoritySnapshotSchema` could check only that the
+ * cited rule EXISTED in the bound policy and that its decision permitted; it
+ * could never check that the rule had been evaluated against the proposal, and
+ * NO predicate in the project-policy vocabulary can be. `paths`,
+ * `scope_classification`, `change_types`, the risk fields, `adds_dependency`,
+ * `protected_groups` and `match_all` all describe a CHANGE. A proposed contract
+ * is not a change, so there was nothing for a rule to match. Six of the eight
+ * documented example policies end in `match_all: true -> ALLOW`, so each of
+ * them would have authorized any agent-authored scope: the examples would have
+ * been the vector.
+ *
+ * Leaving the arm unproduced was NOT enough. `core.startSession` is PUBLIC and
+ * takes an `authoritySnapshot`, so a programmatic caller could have supplied
+ * the unsafe arm and the schema would have accepted it. Declaring a state
+ * unreachable while the public schema accepts it is not a claim this project
+ * makes, so the state is unrepresentable instead.
+ *
+ * `user_accepted_proposal` went with it, for a different reason: there is no
+ * pre-start acceptance channel at all. Step 10's expansion approvals are NOT
+ * that channel. They are post-creation events bound to
+ * `initial_authority_digest`, so they presuppose a snapshot that already exists
+ * and cannot retroactively change it, which is exactly what makes the chain's
+ * binding mean anything.
+ *
+ * ## One shape, not a union of one
+ *
+ * A `z.discriminatedUnion` with a single member reads as "there are variants"
+ * when there is one. The `kind` field stays, so a reader switches on it
+ * identically and a future arm turns this back into a union. That is a schema
+ * change and it carries the version bump it needs.
+ *
+ * ## What `user_declared` claims, and what it does not
+ *
+ * It records that the contract arrived through the project's own configuration
+ * rather than as an agent proposal. It is NOT proof a human authored it: an
+ * agent with write access can edit `.viberevert.yml` before `start`. The same
+ * limit as the capture channel on session intent, for the same reason, and
+ * 1.0.0's trust anchor owns the difference.
+ *
+ * `authorized_at` is THE TIME THIS CONFIGURATION WAS BOUND FOR THE SESSION, not
+ * the time anything was authored. It comes from the resolving operation's single
+ * injected clock and is never accepted from configuration, because a
+ * configuration-supplied timestamp could backdate the binding.
  */
-export const ScopeProposalSourceSchema = z.strictObject({
-  kind: z.enum(["agent", "integration"]),
-  id: persistedFreeText,
+export const ScopeAcceptanceSchema = z.strictObject({
+  kind: z.literal("user_declared"),
+  authorized_at: z.iso.datetime({ offset: true, precision: 0 }),
 });
-export type ScopeProposalSource = z.infer<typeof ScopeProposalSourceSchema>;
-
-/**
- * A proposed contract. Carries NO authority whatsoever.
- *
- * Note what is absent: there is no acceptance field, so this value cannot be
- * used where an `AuthoritativeScope` is required. That is the enforcement.
- */
-const SCOPE_PROPOSAL_SHAPE = {
-  source: ScopeProposalSourceSchema,
-  proposed_at: z.iso.datetime({ offset: true, precision: 0 }),
-  contract: SessionScopeContractSchema,
-} as const;
-
-export const ScopeProposalSchema = z.strictObject(SCOPE_PROPOSAL_SHAPE);
-export type ScopeProposal = z.infer<typeof ScopeProposalSchema>;
-
-/** Top-level proposal keys, derived for the digest-coverage invariant. */
-export const SCOPE_PROPOSAL_KEYS: readonly string[] = Object.keys(SCOPE_PROPOSAL_SHAPE).sort();
-
-/**
- * The conversion event: how a contract BECAME authoritative.
- *
- * Named acceptance rather than authorization because it records an event, not a
- * capability. The three variants are the roadmap's three establishment routes
- * minus the zero-configuration one, which produces no contract at all and so
- * needs no variant here.
- *
- * `policy_accepted_proposal` carries the accepting rule, and
- * `AuthoritySnapshotSchema` refuses a snapshot whose accepting rule is not a
- * PERMITTING rule of the bound policy. See that module.
- */
-export const ScopeAcceptanceSchema = z.discriminatedUnion("kind", [
-  z.strictObject({
-    kind: z.literal("user_declared"),
-    authorized_at: z.iso.datetime({ offset: true, precision: 0 }),
-  }),
-  z.strictObject({
-    kind: z.literal("user_accepted_proposal"),
-    authorized_at: z.iso.datetime({ offset: true, precision: 0 }),
-    proposal_digest: sha256ObjectRef,
-  }),
-  z.strictObject({
-    kind: z.literal("policy_accepted_proposal"),
-    authorized_at: z.iso.datetime({ offset: true, precision: 0 }),
-    proposal_digest: sha256ObjectRef,
-    accepting_rule: ResolvedRuleProvenanceSchema,
-  }),
-]);
 export type ScopeAcceptance = z.infer<typeof ScopeAcceptanceSchema>;
 
-/** An authoritative scope: a contract plus the event that authorized it. */
+/**
+ * An authoritative scope: a contract plus the event that authorized it.
+ *
+ * ## Why the agent cannot authorize its own scope, as a TYPE
+ *
+ * 0B argued this as an assignability property: a proposal carried no
+ * `acceptance` field, so it was not assignable here. Step 7 made the argument
+ * stronger by deleting the proposal type outright. An agent-proposed scope is
+ * now NOT REPRESENTABLE in the 0.9 vocabulary, so there is no value to keep out
+ * of this position.
+ *
+ * ## The programmatic trust boundary
+ *
+ * `core.startSession({ authoritySnapshot })` is a TRUSTED-HOST INJECTION ROUTE
+ * and stays one: it persists what it is handed and verifies only that what it
+ * wrote is what it was given. Configuration is the only CLI route, NOT the only
+ * possible package-level route, so a programmatic caller must never pass an
+ * agent-controlled snapshot. What the narrowing bounds is the damage: no arm
+ * exists that would let an injected snapshot cite a policy rule as its
+ * authorization.
+ */
 export const AuthoritativeScopeSchema = z.strictObject({
   contract: SessionScopeContractSchema,
   acceptance: ScopeAcceptanceSchema,

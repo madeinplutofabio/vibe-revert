@@ -64,45 +64,8 @@ import {
   scopeContractDigest,
 } from "./authority-digest.js";
 import { domainSeparatedDigest } from "./domain-digest.js";
-import type { ResolvedRuleProvenance } from "./policy-decision.js";
-import type { ResolvedProjectPolicy } from "./project-policy.js";
-import { ResolvedProjectPolicySchema, rulePermitsAcceptance } from "./project-policy.js";
+import { ResolvedProjectPolicySchema } from "./project-policy.js";
 import { AuthoritativeScopeSchema } from "./scope-contract.js";
-
-/**
- * Compare two resolved provenances FIELD BY FIELD.
- *
- * Never `JSON.stringify`. This milestone already corrected one comparator built
- * that way in `rollback-history.ts`: a serialized comparison is a claim about
- * key order that nothing enforces, and it answers a different question from the
- * one being asked. Four fields, compared as four fields.
- */
-function provenanceEquals(a: ResolvedRuleProvenance, b: ResolvedRuleProvenance): boolean {
-  return (
-    a.rule_id === b.rule_id &&
-    a.origin === b.origin &&
-    a.layer === b.layer &&
-    a.priority === b.priority
-  );
-}
-
-/**
- * Whether a bound policy contains a rule that could have accepted a proposal.
- *
- * Two conditions, and both matter. The rule must EXIST in the bound policy, so
- * an acceptance cannot cite a rule the session was never judged against. And
- * the rule must PERMIT acceptance: `ALLOW` or `WARN`. A `DENY` rule authorizes
- * nothing by definition, and `REQUIRE_APPROVAL` means a human made the call,
- * which is recorded as `user_accepted_proposal` instead of as a policy
- * acceptance.
- */
-function policyPermitsAcceptance(
-  policy: ResolvedProjectPolicy,
-  acceptingRule: ResolvedRuleProvenance,
-): boolean {
-  const match = policy.rules.find((rule) => provenanceEquals(rule.provenance, acceptingRule));
-  return match !== undefined && rulePermitsAcceptance(match);
-}
 
 const AUTHORITY_SNAPSHOT_SHAPE = {
   /** Absent means no scope was established: the zero-configuration path. */
@@ -156,21 +119,7 @@ export const AuthoritySnapshotSchema = z
   .refine((s) => s.policy === undefined || s.policy_digest === projectPolicyDigest(s.policy), {
     message: "policy_digest does not match the policy it describes",
     path: ["policy_digest"],
-  })
-  .refine(
-    (s) => {
-      if (s.scope === undefined) return true;
-      const acceptance = s.scope.acceptance;
-      if (acceptance.kind !== "policy_accepted_proposal") return true;
-      if (s.policy === undefined) return false;
-      return policyPermitsAcceptance(s.policy, acceptance.accepting_rule);
-    },
-    {
-      message:
-        "a policy-accepted proposal requires the bound policy to contain the accepting rule, with decision ALLOW or WARN",
-      path: ["scope", "acceptance", "accepting_rule"],
-    },
-  );
+  });
 export type AuthoritySnapshot = z.infer<typeof AuthoritySnapshotSchema>;
 
 /** Top-level keys, derived for the digest-coverage invariant. */
@@ -195,31 +144,33 @@ export const AUTHORITY_SNAPSHOT_KEYS: readonly string[] =
  * authority digests, so an expansion event cannot be replayed from one session
  * into another even when both were authorized identically.
  *
- * The acceptance is covered as well as the contract, because a contract
- * accepted by project policy and the same contract declared by the user are
- * different authority.
+ * ## The acceptance is covered, and `authorized_at` is why
+ *
+ * `authorized_at` VARIES per session, so it must be covered: two sessions
+ * binding the same configuration at different times are different authority
+ * events.
+ *
+ * `acceptance.kind` is covered although it is provably constant while
+ * `user_declared` is the only arm, and that is a forward-compatibility choice
+ * rather than a placeholder. Covering the discriminant now means a digest
+ * computed today stays valid when a second arm lands; dropping it would mean
+ * re-adding the part later, which would move EVERY existing digest including
+ * the `user_declared` ones. A digest covering a field that is written is not a
+ * placeholder. Vocabulary with no producer is, which is what step 7 removed.
+ *
+ * ## Five parts, down from ten
+ *
+ * M 0.9.0 step 7 removed `acceptance.proposal_digest` and the four
+ * `accepting_rule_*` parts: no remaining acceptance arm can carry either, so
+ * they were five parts that could only ever be `null`.
  */
 export function initialAuthorityDigest(sessionId: string, snapshot: AuthoritySnapshot): string {
   const acceptance = snapshot.scope?.acceptance;
-  const acceptingRule =
-    acceptance !== undefined && acceptance.kind === "policy_accepted_proposal"
-      ? acceptance.accepting_rule
-      : undefined;
   return domainSeparatedDigest(AUTHORITY_SNAPSHOT_DOMAIN, [
     framedPart("session_id", sessionId),
     framedPart("scope_digest", snapshot.scope_digest ?? null),
     framedPart("acceptance.kind", acceptance?.kind ?? null),
     framedPart("acceptance.authorized_at", acceptance?.authorized_at ?? null),
-    framedPart(
-      "acceptance.proposal_digest",
-      acceptance !== undefined && acceptance.kind !== "user_declared"
-        ? acceptance.proposal_digest
-        : null,
-    ),
-    framedPart("acceptance.accepting_rule_id", acceptingRule?.rule_id ?? null),
-    framedPart("acceptance.accepting_rule_origin", acceptingRule?.origin ?? null),
-    framedPart("acceptance.accepting_rule_layer", acceptingRule?.layer ?? null),
-    framedPart("acceptance.accepting_rule_priority", acceptingRule?.priority ?? null),
     framedPart("policy_digest", snapshot.policy_digest ?? null),
   ]);
 }
