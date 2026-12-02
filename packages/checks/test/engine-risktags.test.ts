@@ -144,14 +144,18 @@ describe("engine per-file aggregation — baseline (clustering does not fire)", 
 
     // Exactly 3 individual findings — far below the D40 per-category
     // cap of 30, so no clustering fires.
-    expect(result.results.length).toBe(3);
-    expect(result.results.every((r) => r.id === "path-classifier.generic.gh-actions")).toBe(true);
-    expect(result.results.every((r) => r.category === "deployment")).toBe(true);
-    expect(result.results.every((r) => r.level === "high")).toBe(true);
+    expect(result.report_results.findings.length).toBe(3);
+    expect(
+      result.report_results.findings.every((r) => r.id === "path-classifier.generic.gh-actions"),
+    ).toBe(true);
+    expect(result.report_results.findings.every((r) => r.category === "deployment")).toBe(true);
+    expect(result.report_results.findings.every((r) => r.level === "high")).toBe(true);
     // Control: NO cluster summary appears. Proves the baseline is
     // genuinely below the clustering threshold, so test 2's clustering
     // assertions are anchored to a real cap-fire scenario.
-    expect(result.results.some((r) => r.id === "cluster.deployment-tail")).toBe(false);
+    expect(result.report_results.findings.some((r) => r.id === "cluster.deployment-tail")).toBe(
+      false,
+    );
 
     // riskTagsByPath: each of 3 paths has ["ci"] (the tag declared by
     // generic.gh-actions).
@@ -195,8 +199,10 @@ describe("engine per-file aggregation — clustering preserves riskTagsByPath AN
     const result = runChecks([pathClassifierCheck], ctxFor(paths, [], { infra: true }));
 
     // D40 per-category cap fired: 30 results total = 29 individual + 1 summary.
-    expect(result.results.length).toBe(30);
-    expect(result.results.some((r) => r.id === "cluster.deployment-tail")).toBe(true);
+    expect(result.report_results.findings.length).toBe(30);
+    expect(result.report_results.findings.some((r) => r.id === "cluster.deployment-tail")).toBe(
+      true,
+    );
 
     // Triangulation: exactly 29 individual path-classifier findings
     // survive (the rest were clustered into the summary). Together
@@ -206,13 +212,13 @@ describe("engine per-file aggregation — clustering preserves riskTagsByPath AN
     // individuals + 0 summaries, would fail this assertion AND one
     // of the others, with a precise diagnostic on each.
     expect(
-      result.results.filter((r) => r.id === "path-classifier.generic.gh-actions"),
+      result.report_results.findings.filter((r) => r.id === "path-classifier.generic.gh-actions"),
     ).toHaveLength(29);
 
     // Sharpness: targetPath was clustered away — no individual
     // finding for it remains in results.
     expect(
-      result.results.some(
+      result.report_results.findings.some(
         (r) => r.id === "path-classifier.generic.gh-actions" && r.evidence[0]?.file === targetPath,
       ),
     ).toBe(false);
@@ -245,7 +251,7 @@ describe("engine per-file aggregation — unmatched paths receive default entrie
     const result = runChecks([pathClassifierCheck], ctxFor(paths, [], { infra: true }));
 
     // No rule matches these paths → no findings.
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
 
     // riskTagsByPath: entries still initialized for every changed
     // file, with [] for unmatched. Locks the engine's "initialize all

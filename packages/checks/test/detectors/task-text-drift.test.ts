@@ -160,7 +160,7 @@ describe("taskTextDriftCheck — trigger gates", () => {
       [taskTextDriftCheck],
       laravelCtx([pathOnly("app/Http/Middleware/AuthMiddleware.php")]),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("ctx.task = 'Fix' (length 3 < MIN_TASK_LENGTH) → 0 findings (gate b)", () => {
@@ -168,7 +168,7 @@ describe("taskTextDriftCheck — trigger gates", () => {
       [taskTextDriftCheck],
       laravelCtx([pathOnly("app/Http/Middleware/AuthMiddleware.php")], "Fix"),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("ctx.task = '   fix   ' (length 9 BUT trimmed length 3) → 0 findings (TRIM-GATE LOCK)", () => {
@@ -180,7 +180,7 @@ describe("taskTextDriftCheck — trigger gates", () => {
       [taskTextDriftCheck],
       laravelCtx([pathOnly("app/Http/Middleware/AuthMiddleware.php")], "   fix   "),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("ctx.task = '!!!  !!!' (length 8 passes gate b BUT zero tokens after tokenize) → 0 findings (gate c)", () => {
@@ -192,7 +192,7 @@ describe("taskTextDriftCheck — trigger gates", () => {
       [taskTextDriftCheck],
       laravelCtx([pathOnly("app/Http/Middleware/AuthMiddleware.php")], "!!!  !!!"),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("file with zero extractable path tokens mixed with valid risky file → only valid file produces findings (gate d)", () => {
@@ -208,7 +208,7 @@ describe("taskTextDriftCheck — trigger gates", () => {
         "Update homepage styling",
       ),
     );
-    const ids = result.results
+    const ids = result.report_results.findings
       .filter((r) => r.category === "scope-expansion")
       .map((r) => r.id)
       .sort();
@@ -226,7 +226,7 @@ describe("taskTextDriftCheck — positive emission per risky category", () => {
       [taskTextDriftCheck],
       laravelCtx([pathOnly("app/Http/Middleware/AuthMiddleware.php")], "Update homepage styling"),
     );
-    expect(result.results.some((r) => r.id === "scope-expansion.auth")).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "scope-expansion.auth")).toBe(true);
   });
 
   it("payments: Laravel billing controller with low-overlap task → emits scope-expansion.payments", () => {
@@ -237,7 +237,9 @@ describe("taskTextDriftCheck — positive emission per risky category", () => {
         "Update homepage styling",
       ),
     );
-    expect(result.results.some((r) => r.id === "scope-expansion.payments")).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "scope-expansion.payments")).toBe(
+      true,
+    );
   });
 
   it("database: Rails migration with low-overlap task → emits scope-expansion.database", () => {
@@ -245,7 +247,9 @@ describe("taskTextDriftCheck — positive emission per risky category", () => {
       [taskTextDriftCheck],
       railsCtx([pathOnly("db/migrate/20260101000000_create_users.rb")], "Update homepage styling"),
     );
-    expect(result.results.some((r) => r.id === "scope-expansion.database")).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "scope-expansion.database")).toBe(
+      true,
+    );
   });
 
   it("infra: Dockerfile with low-overlap task → emits scope-expansion.infra", () => {
@@ -255,7 +259,7 @@ describe("taskTextDriftCheck — positive emission per risky category", () => {
       [taskTextDriftCheck],
       noFrameworkCtx([pathOnly("Dockerfile")], "Update homepage styling"),
     );
-    expect(result.results.some((r) => r.id === "scope-expansion.infra")).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "scope-expansion.infra")).toBe(true);
   });
 
   it("deployment: GitHub Actions workflow with low-overlap task → emits scope-expansion.deployment", () => {
@@ -264,7 +268,9 @@ describe("taskTextDriftCheck — positive emission per risky category", () => {
       [taskTextDriftCheck],
       noFrameworkCtx([pathOnly(".github/workflows/deploy.yml")], "Update homepage styling"),
     );
-    expect(result.results.some((r) => r.id === "scope-expansion.deployment")).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "scope-expansion.deployment")).toBe(
+      true,
+    );
   });
 });
 
@@ -288,7 +294,7 @@ describe("taskTextDriftCheck — high-overlap suppression (overlap >= 0.1 → no
       [taskTextDriftCheck],
       laravelCtx([pathOnly("app/Http/Middleware/AuthMiddleware.php")], "update the readme"),
     );
-    expect(result.results.length).toBeGreaterThan(0);
+    expect(result.report_results.findings.length).toBeGreaterThan(0);
   });
 
   it("auth file with task containing 'middleware' → overlap 0.2 → 0 findings", () => {
@@ -302,7 +308,7 @@ describe("taskTextDriftCheck — high-overlap suppression (overlap >= 0.1 → no
         "Fix authentication middleware",
       ),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("payments file with task containing 'billing' → overlap > 0.1 → 0 findings", () => {
@@ -317,7 +323,7 @@ describe("taskTextDriftCheck — high-overlap suppression (overlap >= 0.1 → no
         "Fix billing checkout flow",
       ),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 });
 
@@ -341,7 +347,7 @@ describe("taskTextDriftCheck — per-category aggregation", () => {
         "Update homepage styling",
       ),
     );
-    const finding = result.results.find((r) => r.id === "scope-expansion.auth");
+    const finding = result.report_results.findings.find((r) => r.id === "scope-expansion.auth");
     expect(finding).toBeDefined();
     if (!finding) return;
     expect(finding.evidence).toHaveLength(3);
@@ -373,7 +379,9 @@ describe("taskTextDriftCheck — per-category aggregation", () => {
         "Update homepage styling",
       ),
     );
-    const ids = result.results.filter((r) => r.category === "scope-expansion").map((r) => r.id);
+    const ids = result.report_results.findings
+      .filter((r) => r.category === "scope-expansion")
+      .map((r) => r.id);
     expect(ids).toEqual([
       "scope-expansion.auth",
       "scope-expansion.deployment",
@@ -401,7 +409,7 @@ describe("taskTextDriftCheck — per-category aggregation", () => {
         "Update homepage styling",
       ),
     );
-    const finding = result.results.find((r) => r.id === "scope-expansion.auth");
+    const finding = result.report_results.findings.find((r) => r.id === "scope-expansion.auth");
     expect(finding).toBeDefined();
     if (!finding) return;
     expect(finding.evidence).toHaveLength(5);
@@ -432,7 +440,7 @@ describe("taskTextDriftCheck — non-risky categories don't fire (RISKY_CATEGORI
       [taskTextDriftCheck],
       laravelCtx([pathOnly("app/Http/Middleware/AuthMiddleware.php")], "Update homepage styling"),
     );
-    expect(result.results.length).toBeGreaterThan(0);
+    expect(result.report_results.findings.length).toBeGreaterThan(0);
   });
 
   it("secrets file (laravel.env: '.env') with zero overlap → 0 findings (secrets not in RISKY_CATEGORIES)", () => {
@@ -443,7 +451,7 @@ describe("taskTextDriftCheck — non-risky categories don't fire (RISKY_CATEGORI
       [taskTextDriftCheck],
       laravelCtx([pathOnly(".env")], "Update homepage styling"),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("dependencies file ('package.json') with zero overlap → 0 findings (dependencies not in RISKY_CATEGORIES)", () => {
@@ -454,7 +462,7 @@ describe("taskTextDriftCheck — non-risky categories don't fire (RISKY_CATEGORI
       [taskTextDriftCheck],
       noFrameworkCtx([pathOnly("package.json")], "Update homepage styling"),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 });
 
@@ -468,7 +476,7 @@ describe("taskTextDriftCheck — finding shape (D40 + M B schema enforcement loc
       [taskTextDriftCheck],
       laravelCtx([pathOnly("app/Http/Middleware/AuthMiddleware.php")], "Update homepage styling"),
     );
-    const finding = result.results.find((r) => r.id === "scope-expansion.auth");
+    const finding = result.report_results.findings.find((r) => r.id === "scope-expansion.auth");
     expect(finding).toBeDefined();
     if (!finding) return;
     expect(finding.category).toBe("scope-expansion");
@@ -484,7 +492,7 @@ describe("taskTextDriftCheck — finding shape (D40 + M B schema enforcement loc
       [taskTextDriftCheck],
       laravelCtx([pathOnly("app/Http/Middleware/AuthMiddleware.php")], "Update homepage styling"),
     );
-    const finding = result.results.find((r) => r.id === "scope-expansion.auth");
+    const finding = result.report_results.findings.find((r) => r.id === "scope-expansion.auth");
     expect(finding?.recommendation).toBeDefined();
     expect(finding?.recommendation?.length ?? 0).toBeGreaterThan(0);
     expect(finding?.recommendation).toContain("Review the listed files");
@@ -500,7 +508,7 @@ describe("taskTextDriftCheck — finding shape (D40 + M B schema enforcement loc
       [taskTextDriftCheck],
       laravelCtx([pathOnly("app/Http/Middleware/AuthMiddleware.php")], "Update homepage styling"),
     );
-    const finding = result.results.find((r) => r.id === "scope-expansion.auth");
+    const finding = result.report_results.findings.find((r) => r.id === "scope-expansion.auth");
     expect(finding?.evidence[0]?.file).toBe("app/Http/Middleware/AuthMiddleware.php");
     expect(finding?.evidence[0]?.detail).toBe("overlap: 0.00");
   });
@@ -523,7 +531,7 @@ describe("taskTextDriftCheck — path normalization (Windows backslashes)", () =
         "Update homepage styling",
       ),
     );
-    const finding = result.results.find((r) => r.id === "scope-expansion.auth");
+    const finding = result.report_results.findings.find((r) => r.id === "scope-expansion.auth");
     expect(finding).toBeDefined();
     if (!finding) return;
     expect(finding.evidence[0]?.file).toBe("app/Http/Middleware/AuthMiddleware.php");
@@ -544,7 +552,7 @@ describe("taskTextDriftCheck — boundary cases", () => {
       [taskTextDriftCheck],
       laravelCtx([pathOnly("app/Http/Middleware/AuthMiddleware.php")], "homepage"),
     );
-    expect(result.results.some((r) => r.id === "scope-expansion.auth")).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "scope-expansion.auth")).toBe(true);
   });
 
   it("trimmed task length 7 ('homepag') → skips; 0 findings", () => {
@@ -554,7 +562,7 @@ describe("taskTextDriftCheck — boundary cases", () => {
       [taskTextDriftCheck],
       laravelCtx([pathOnly("app/Http/Middleware/AuthMiddleware.php")], "homepag"),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 });
 
@@ -572,7 +580,7 @@ describe("taskTextDriftCheck — rename aliases (M 0.8.0 step 7)", () => {
       [taskTextDriftCheck],
       laravelCtx([renamed(CURRENT, ORIGIN)], "fix stripe webhooks"),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("when NEITHER alias relates to the task, it still fires and names the current path", () => {
@@ -580,7 +588,7 @@ describe("taskTextDriftCheck — rename aliases (M 0.8.0 step 7)", () => {
       [taskTextDriftCheck],
       laravelCtx([renamed(CURRENT, ORIGIN)], "Update homepage styling"),
     );
-    const finding = result.results.find((r) => r.id === "scope-expansion.payments");
+    const finding = result.report_results.findings.find((r) => r.id === "scope-expansion.payments");
     expect(finding).toBeDefined();
     // Risk came from the origin; identity is still the current path only.
     expect(finding?.affected_paths).toEqual([CURRENT]);

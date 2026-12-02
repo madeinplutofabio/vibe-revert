@@ -70,7 +70,7 @@
 // can tell them apart).
 //
 // Why `[pathClassifierCheck]` instead of `BUILTIN_CHECKS`: tight
-// assertions like `result.results.map((r) => r.id).sort().toEqual(...)`
+// assertions like `result.report_results.findings.map((r) => r.id).sort().toEqual(...)`
 // would become brittle once Steps 4-7+ add detectors that might
 // legitimately emit on the same `.env` paths — failures unrelated to
 // the multi-rule survival invariant this file locks. Isolating to
@@ -150,13 +150,13 @@ describe("multi-rule survival — engine round-trip preserves distinct findings"
     // D40 distinctness: per-rule ids keep the dedup tuple distinct.
     // Sorted compare so a future change to engine sort order doesn't
     // break this assertion (engine sort is independent of distinctness).
-    expect(result.results.map((r) => r.id).sort()).toEqual([
+    expect(result.report_results.findings.map((r) => r.id).sort()).toEqual([
       "path-classifier.laravel.env",
       "path-classifier.next.env",
     ]);
     // Both findings are secrets/high per PATH_RULES defaults.
-    expect(result.results.every((r) => r.category === "secrets")).toBe(true);
-    expect(result.results.every((r) => r.level === "high")).toBe(true);
+    expect(result.report_results.findings.every((r) => r.category === "secrets")).toBe(true);
+    expect(result.report_results.findings.every((r) => r.level === "high")).toBe(true);
     // M B CheckResultSchema refine: high/critical findings MUST carry
     // a NON-BLANK recommendation. The engine's schema.parse() would
     // have thrown if any finding violated this; we assert non-blank
@@ -165,7 +165,7 @@ describe("multi-rule survival — engine round-trip preserves distinct findings"
     // provide no actionable guidance — the trim-length check catches
     // empty, whitespace-only, AND undefined-via-optional-chain.
     expect(
-      result.results.every(
+      result.report_results.findings.every(
         (r) => typeof r.recommendation === "string" && r.recommendation.trim().length > 0,
       ),
     ).toBe(true);
@@ -177,14 +177,14 @@ describe("multi-rule survival — engine round-trip preserves distinct findings"
       ctxFor(["apps/web/.env.local"], ["laravel", "nextjs"], { secrets: true }),
     );
 
-    expect(result.results.map((r) => r.id).sort()).toEqual([
+    expect(result.report_results.findings.map((r) => r.id).sort()).toEqual([
       "path-classifier.laravel.env",
       "path-classifier.next.env",
     ]);
-    expect(result.results.every((r) => r.category === "secrets")).toBe(true);
-    expect(result.results.every((r) => r.level === "high")).toBe(true);
+    expect(result.report_results.findings.every((r) => r.category === "secrets")).toBe(true);
+    expect(result.report_results.findings.every((r) => r.level === "high")).toBe(true);
     expect(
-      result.results.every(
+      result.report_results.findings.every(
         (r) => typeof r.recommendation === "string" && r.recommendation.trim().length > 0,
       ),
     ).toBe(true);
@@ -205,7 +205,7 @@ describe("multi-rule survival — matcher-level negatives survive engine round-t
       [pathClassifierCheck],
       ctxFor([".env.example"], ["laravel", "nextjs"], { secrets: true }),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("'.env' under [laravel] only + secrets:true produces ONE finding (framework gating drops next.env)", () => {
@@ -218,14 +218,16 @@ describe("multi-rule survival — matcher-level negatives survive engine round-t
       ctxFor([".env"], ["laravel"], { secrets: true }),
     );
 
-    expect(result.results.map((r) => r.id)).toEqual(["path-classifier.laravel.env"]);
-    expect(result.results[0]?.category).toBe("secrets");
-    expect(result.results[0]?.level).toBe("high");
+    expect(result.report_results.findings.map((r) => r.id)).toEqual([
+      "path-classifier.laravel.env",
+    ]);
+    expect(result.report_results.findings[0]?.category).toBe("secrets");
+    expect(result.report_results.findings[0]?.level).toBe("high");
     // Non-blank recommendation via optional chain (results[0] is the
     // single surviving finding). If recommendation is missing,
     // `?.trim().length` short-circuits to undefined and the
     // toBeGreaterThan(0) assertion fails.
-    expect(result.results[0]?.recommendation?.trim().length).toBeGreaterThan(0);
+    expect(result.report_results.findings[0]?.recommendation?.trim().length).toBeGreaterThan(0);
   });
 });
 
@@ -267,6 +269,6 @@ describe("multi-rule survival — D28 Layer 2 toggle filter drops findings whose
     );
 
     expect(runSpy).toHaveBeenCalledTimes(1);
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 });

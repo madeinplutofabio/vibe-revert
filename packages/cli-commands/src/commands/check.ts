@@ -850,7 +850,16 @@ Exit codes:
       // Step 13: exit code per D24. --threshold is NOT consulted here --
       // the gate always uses resolved.riskBlockOn from the authoritative
       // config source (snapshot or live config; see lock 1).
-      return shouldExitWithBlocker(runResult.results, resolved.riskBlockOn) ? 2 : 0;
+      //
+      // M 0.9.0 step 13 correction: the gate reads the RAW stream, because an
+      // exit code is an enforcement outcome and not presentation. Clustering
+      // is a noise budget, so a report that happens to cross the summary
+      // threshold must not be able to move the verdict. Today the two streams
+      // agree, because every summary except `cluster.low-tail` carries the
+      // maximum level of its members and that one summarizes only low
+      // findings; reading raw means the agreement is structural rather than a
+      // property of the current level rule.
+      return shouldExitWithBlocker(runResult.raw_results.findings, resolved.riskBlockOn) ? 2 : 0;
     } catch (err) {
       return handleKnownError(this.context.stderr, err);
     }

@@ -190,7 +190,9 @@ const reportFile = (digest?: string): ReportFile => ({
   // Exactly one entry, because the inner report cites exactly one rule. The
   // wrapper schema enforces that correspondence, so a fixture with an empty
   // array here would be invalid rather than merely incomplete.
-  rule_provenance: [{ rule_id: RULE_ID, detector_id: "secrets.regex", rule_version: 1 }],
+  rule_provenance: [
+    { kind: "detector_rule", rule_id: RULE_ID, detector_id: "secrets.regex", rule_version: 1 },
+  ],
 });
 
 // =============================================================================

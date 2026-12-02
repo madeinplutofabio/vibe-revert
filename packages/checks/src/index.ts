@@ -29,6 +29,12 @@
 //   - Stable severity helpers and cluster caps: compareLevel,
 //     sortFindings, clusterFindings, CLUSTER_CAP_LOW,
 //     CLUSTER_CAP_PER_CATEGORY, CLUSTER_CAP_TOTAL.
+//   - The clustering outcome vocabulary: RawFindingSet, ReportFindingSet,
+//     SummaryDerivation, DerivationSource, DERIVATION_VERSION, and the
+//     reserved synthetic namespace (SYNTHETIC_CLUSTER_PREFIX,
+//     isClusterRuleId). A consumer that builds provenance from a report
+//     MUST be able to tell a detector rule from a derived summary without
+//     pattern-matching strings itself.
 //   - The PathRule type (so check authors can compose against the
 //     classifier's rule shape).
 //
@@ -50,12 +56,25 @@ export {
   RULE_VERSION_OVERRIDE_IDS,
   ruleVersion,
 } from "./rule-versions.js";
+// M 0.9.0 step 13 correction: the two finding streams and the derivation
+// records that explain every synthetic summary. A consumer building report
+// provenance needs these; the clustering internals stay private.
+export type {
+  ClusteringOutcome,
+  DerivationSource,
+  RawFindingSet,
+  ReportFindingSet,
+  SummaryDerivation,
+} from "./severity.js";
 export {
   CLUSTER_CAP_LOW,
   CLUSTER_CAP_PER_CATEGORY,
   CLUSTER_CAP_TOTAL,
   clusterFindings,
   compareLevel,
+  DERIVATION_VERSION,
+  isClusterRuleId,
+  SYNTHETIC_CLUSTER_PREFIX,
   sortFindings,
 } from "./severity.js";
 export type {

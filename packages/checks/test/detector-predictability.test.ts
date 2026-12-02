@@ -179,7 +179,7 @@ describe("every registered detector can emit", () => {
     const result = runChecks([checkById(trigger.checkId)], trigger.context);
     // A detector that cannot emit makes every negative assertion it owns
     // vacuous. This is the control that keeps them meaningful.
-    expect(result.results.length).toBeGreaterThan(0);
+    expect(result.report_results.findings.length).toBeGreaterThan(0);
   });
 });
 
@@ -193,7 +193,7 @@ describe("every emitted rule id is namespaced under its detector id", () => {
   )("%s emits only ids equal to or prefixed by its check id", (_label, trigger) => {
     const check = checkById(trigger.checkId);
     const result = runChecks([check], trigger.context);
-    const offenders = result.results
+    const offenders = result.report_results.findings
       .map((r) => r.id)
       .filter((id) => id !== check.id && !id.startsWith(`${check.id}.`));
     // The documented rule on `Check.id`, enforced. Without it a consumer

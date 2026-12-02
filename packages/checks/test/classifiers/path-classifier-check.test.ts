@@ -99,8 +99,10 @@ describe("pathClassifierCheck — emission path normalization", () => {
     const file = pathOnly(".github\\workflows\\deploy.yml");
     const result = runChecks([pathClassifierCheck], ctxFor([file]));
 
-    expect(result.results.length).toBeGreaterThan(0);
-    const finding = result.results.find((r) => r.id === "path-classifier.generic.gh-actions");
+    expect(result.report_results.findings.length).toBeGreaterThan(0);
+    const finding = result.report_results.findings.find(
+      (r) => r.id === "path-classifier.generic.gh-actions",
+    );
     expect(finding).toBeDefined();
     if (!finding) return;
     // Finding semantics preserved (id/category/level intact through normalization).
@@ -121,8 +123,10 @@ describe("pathClassifierCheck — emission path normalization", () => {
     const file = pathOnly(".github/workflows/deploy.yml");
     const result = runChecks([pathClassifierCheck], ctxFor([file]));
 
-    expect(result.results.length).toBeGreaterThan(0);
-    const finding = result.results.find((r) => r.id === "path-classifier.generic.gh-actions");
+    expect(result.report_results.findings.length).toBeGreaterThan(0);
+    const finding = result.report_results.findings.find(
+      (r) => r.id === "path-classifier.generic.gh-actions",
+    );
     expect(finding).toBeDefined();
     if (!finding) return;
     expect(finding.evidence[0]?.file).toBe(".github/workflows/deploy.yml");
@@ -140,7 +144,7 @@ describe("pathClassifierCheck — rename aliases (M 0.8.0 step 7)", () => {
       [pathClassifierCheck],
       ctxFor([renamed("docs/deploy.yml", ".github/workflows/deploy.yml")]),
     );
-    const finding = result.results.find((r) => r.id === GH);
+    const finding = result.report_results.findings.find((r) => r.id === GH);
     expect(finding).toBeDefined();
 
     // The rule did NOT match the current path, and the copy says so rather
@@ -165,7 +169,7 @@ describe("pathClassifierCheck — rename aliases (M 0.8.0 step 7)", () => {
       [pathClassifierCheck],
       ctxFor([renamed(".github/workflows/release.yml", ".github/workflows/deploy.yml")]),
     );
-    const finding = result.results.find((r) => r.id === GH);
+    const finding = result.report_results.findings.find((r) => r.id === GH);
     expect(finding?.message).toBe(
       "File '.github/workflows/release.yml' matches path-classifier rule " +
         "'generic.gh-actions' for category 'deployment'.",
@@ -184,7 +188,7 @@ describe("pathClassifierCheck — rename aliases (M 0.8.0 step 7)", () => {
       [pathClassifierCheck],
       ctxFor([renamed(".github/workflows/deploy.yml", "docs/deploy.yml")]),
     );
-    const finding = result.results.find((r) => r.id === GH);
+    const finding = result.report_results.findings.find((r) => r.id === GH);
     expect(finding?.message).toBe(
       "File '.github/workflows/deploy.yml' matches path-classifier rule " +
         "'generic.gh-actions' for category 'deployment'.",

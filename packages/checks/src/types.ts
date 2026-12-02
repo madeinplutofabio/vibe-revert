@@ -57,6 +57,8 @@ import type {
   RiskLevel,
 } from "@viberevert/session-format";
 
+import type { RawFindingSet, ReportFindingSet, SummaryDerivation } from "./severity.js";
+
 // Re-export session-format types so consumers can pull them from this
 // package's barrel without a second import line.
 export type {
@@ -315,7 +317,27 @@ export interface IdentifiedRunChecksOptions extends RunChecksInjectables {
  * medium member's paths to critical.
  */
 interface RunChecksResultBase<TFinding> {
-  readonly results: readonly TFinding[];
+  /**
+   * Clustered findings, for persisted and human output ONLY.
+   *
+   * M 0.9.0 step 13 correction: the former flat `results` array is GONE, and
+   * deliberately so. Two interchangeable arrays would let a future refactor
+   * evaluate clustered summaries, which would make a policy outcome depend on
+   * whether the report crossed a noise threshold. The wrappers are
+   * type-distinct so that swap is a type error.
+   */
+  readonly report_results: ReportFindingSet<TFinding>;
+  /**
+   * Pre-clustering findings: the ONLY stream authoritative evaluation reads.
+   *
+   * ALWAYS pre-identity, even on the identified variant, because a
+   * `finding_id` is a REPORT concept: a raw finding absorbed into a summary
+   * has no report counterpart, so minting an identity for it would create ids
+   * that appear in no report.
+   */
+  readonly raw_results: RawFindingSet<DetectorResult>;
+  /** One per summary in `report_results`, bound structurally to its sources. */
+  readonly derivations: readonly SummaryDerivation[];
   readonly riskTagsByPath: ReadonlyMap<string, readonly string[]>;
   readonly riskLevelByPath: ReadonlyMap<string, RiskLevel>;
 }

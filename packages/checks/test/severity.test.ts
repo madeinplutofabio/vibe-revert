@@ -6,15 +6,22 @@
 // Covers:
 //   - sortFindings: deterministic [level desc, category asc, id asc,
 //     file asc, line asc] ordering, including undefined-field substitution
-//   - clusterFindings: D40's 4-pass post-process pipeline
-//     - Pass 1: identity-based dedup (exact duplicates collapse, distinct
-//       findings survive, JSON tuple encoding is collision-safe)
-//     - Pass 2: per-category cap (≤30 = 29 individual + 1 summary), plus
-//       summary evidence cap (≤11 entries), deterministic recommendation
-//       selection (first 3 distinct sorted by [level desc, id asc]), and
-//       recommendation truncation with ellipsis at 280 chars
-//     - Pass 3: low-finding global cap (≤20 = 19 + 1 summary)
-//     - Pass 4: total cap (≤90 = 89 + 1 summary)
+//   - clusterFindings: D40's post-process pipeline, per cap
+//     - identity-based dedup into candidates (exact duplicates collapse,
+//       distinct findings survive, JSON tuple encoding is collision-safe)
+//     - per-category cap (≤30 = 29 individual + 1 summary), plus summary
+//       evidence cap (≤11 entries), deterministic recommendation selection
+//       (first 3 distinct sorted by [level desc, id asc]), and recommendation
+//       truncation with ellipsis at 280 chars
+//     - low-finding global cap (≤20 = 19 + 1 summary)
+//     - total cap (≤90 = 89 + 1 summary)
+//
+//   M 0.9.0 step 13 correction: those caps are now PLANNED over candidates
+//   rather than applied as four sequential passes, so a summary is never an
+//   input to a later cap. The caps and their numbers are unchanged. The
+//   PROPERTIES of the pipeline (both partitions, raw immutability, determinism,
+//   the reserved synthetic namespace) live in clustering-partition.test.ts,
+//   because they are claims about all inputs rather than about these cases.
 //   - Cluster-summary construction:
 //     - level: max(...clustered) via compareLevel (except cluster.low-tail = "low")
 //     - recommendation populated for high/critical clusters
@@ -39,6 +46,18 @@ import {
   compareLevel,
   sortFindings,
 } from "../src/index.js";
+
+/**
+ * The report stream of a clustering run.
+ *
+ * M 0.9.0 step 13 correction: `clusterFindings` returns a `ClusteringOutcome`
+ * with two type-distinct streams rather than one array, so these tests go
+ * through the report stream explicitly. A test that wants the raw stream or a
+ * derivation asks for it by name, which is the point of the split.
+ */
+function reportFindings(findings: readonly DetectorResult[]): readonly DetectorResult[] {
+  return clusterFindings(findings).report_results.findings;
+}
 
 // =============================================================================
 // Test helpers
@@ -227,13 +246,13 @@ describe("sortFindings", () => {
 });
 
 // =============================================================================
-// clusterFindings — Pass 1: identity-based dedup
+// clusterFindings: identity-based dedup
 // =============================================================================
 
-describe("clusterFindings — Pass 1: identity-based dedup", () => {
+describe("clusterFindings: identity-based dedup", () => {
   it("collapses exact duplicates (same id/category/file/line/detail)", () => {
     const f = buildFinding({ id: "secrets.regex", file: "app.ts", line: 10 });
-    const result = clusterFindings([f, f, f]);
+    const result = reportFindings([f, f, f]);
     expect(result).toHaveLength(1);
     expectAllFindingsSchemaValid(result);
   });
@@ -253,7 +272,7 @@ describe("clusterFindings — Pass 1: identity-based dedup", () => {
       line: 10,
       detail: "same",
     });
-    const result = clusterFindings([low, critical]);
+    const result = reportFindings([low, critical]);
     expect(result).toHaveLength(1);
     expect(result[0]?.level).toBe("critical");
     expectAllFindingsSchemaValid(result);
@@ -265,7 +284,7 @@ describe("clusterFindings — Pass 1: identity-based dedup", () => {
     // collapse them per D40 lock.
     const ruleA = buildFinding({ id: "path-classifier.laravel.env", file: ".env" });
     const ruleB = buildFinding({ id: "path-classifier.next.env", file: ".env" });
-    const result = clusterFindings([ruleA, ruleB]);
+    const result = reportFindings([ruleA, ruleB]);
     expect(result).toHaveLength(2);
     expectAllFindingsSchemaValid(result);
   });
@@ -286,7 +305,7 @@ describe("clusterFindings — Pass 1: identity-based dedup", () => {
       line: 10,
       detail: "GitHub PAT [occurrence 2, col 92]",
     });
-    const result = clusterFindings([occA, occB]);
+    const result = reportFindings([occA, occB]);
     expect(result).toHaveLength(2);
     expectAllFindingsSchemaValid(result);
   });
@@ -325,25 +344,25 @@ describe("clusterFindings — Pass 1: identity-based dedup", () => {
       line: 10,
       detail: "same",
     });
-    const result = clusterFindings([findingA, findingB]);
+    const result = reportFindings([findingA, findingB]);
     expect(result).toHaveLength(2);
     expectAllFindingsSchemaValid(result);
   });
 });
 
 // =============================================================================
-// clusterFindings — Pass 2: per-category cap (≤30 = 29 + 1 summary)
+// clusterFindings: the per-category cap (≤30 = 29 + 1 summary)
 // =============================================================================
 
-describe("clusterFindings — Pass 2: per-category cap", () => {
+describe("clusterFindings: the per-category cap", () => {
   it("preserves all findings when count is at or below the cap", () => {
     // Exactly CLUSTER_CAP_PER_CATEGORY: no clustering should occur (the
-    // pass fires only on `> CAP`).
+    // the cap fires only on `> CAP`).
     const input: DetectorResult[] = [];
     for (let i = 0; i < CLUSTER_CAP_PER_CATEGORY; i++) {
       input.push(buildFinding({ id: `f${i}`, file: `f${i}.ts`, category: "cat-x" }));
     }
-    const result = clusterFindings(input);
+    const result = reportFindings(input);
     expect(result).toHaveLength(CLUSTER_CAP_PER_CATEGORY);
     expect(result.find((r) => r.id === "cluster.cat-x-tail")).toBeUndefined();
     expectAllFindingsSchemaValid(result);
@@ -354,7 +373,7 @@ describe("clusterFindings — Pass 2: per-category cap", () => {
     for (let i = 0; i < 35; i++) {
       input.push(buildFinding({ id: `f${i}`, file: `f${i}.ts`, category: "cat-x" }));
     }
-    const result = clusterFindings(input);
+    const result = reportFindings(input);
     expect(result).toHaveLength(CLUSTER_CAP_PER_CATEGORY);
     expect(result.filter((r) => r.id === "cluster.cat-x-tail")).toHaveLength(1);
     expectAllFindingsSchemaValid(result);
@@ -365,7 +384,7 @@ describe("clusterFindings — Pass 2: per-category cap", () => {
     for (let i = 0; i < 35; i++) {
       input.push(buildFinding({ id: `f${i}`, file: `f${i}.ts`, category: "auth" }));
     }
-    const result = clusterFindings(input);
+    const result = reportFindings(input);
     const summary = result.find((r) => r.id === "cluster.auth-tail");
     expect(summary?.category).toBe("summary");
     expectAllFindingsSchemaValid(result);
@@ -385,7 +404,7 @@ describe("clusterFindings — Pass 2: per-category cap", () => {
     for (let i = 0; i < 30; i++) {
       input.push(buildFinding({ id: `h${i}`, file: `h${i}.ts`, category: "auth", level: "high" }));
     }
-    const result = clusterFindings(input);
+    const result = reportFindings(input);
     const summary = result.find((r) => r.id === "cluster.auth-tail");
     expect(summary?.level).toBe("high");
     expectAllFindingsSchemaValid(result);
@@ -404,7 +423,7 @@ describe("clusterFindings — Pass 2: per-category cap", () => {
         }),
       );
     }
-    const result = clusterFindings(input);
+    const result = reportFindings(input);
     const summary = result.find((r) => r.id === "cluster.auth-tail");
     expect(summary?.recommendation).toBeDefined();
     expect(typeof summary?.recommendation).toBe("string");
@@ -417,7 +436,7 @@ describe("clusterFindings — Pass 2: per-category cap", () => {
     for (let i = 0; i < 35; i++) {
       input.push(buildFinding({ id: `f${i}`, file: `f${i}.ts`, category: "cat-x" }));
     }
-    const result = clusterFindings(input);
+    const result = reportFindings(input);
     const summary = result.find((r) => r.id === "cluster.cat-x-tail");
     expect(summary?.evidence[0]?.detail).toMatch(/^\+\d+ more findings summarized$/);
     expectAllFindingsSchemaValid(result);
@@ -436,7 +455,7 @@ describe("clusterFindings — Pass 2: per-category cap", () => {
     for (let i = 0; i < 35; i++) {
       input.push(buildFinding({ id: `f${i}`, file: `f${i}.ts`, category: "cat-x" }));
     }
-    const result = clusterFindings(input);
+    const result = reportFindings(input);
     const summary = result.find((r) => r.id === "cluster.cat-x-tail");
     // Positive: each surface contains the product-facing word "summarized".
     expect(summary?.title).toContain("summarized");
@@ -475,7 +494,7 @@ describe("clusterFindings — Pass 2: per-category cap", () => {
         }),
       );
     }
-    const result = clusterFindings(input);
+    const result = reportFindings(input);
     const summary = result.find((r) => r.id === "cluster.cat-x-tail");
     // evidence[0].file is the FIRST sorted path among dropped findings.
     expect(summary?.evidence[0]?.file).toBe("a.ts");
@@ -492,7 +511,7 @@ describe("clusterFindings — Pass 2: per-category cap", () => {
     for (let i = 0; i < 25; i++) {
       input.push(buildFinding({ id: `b${i}`, file: `b${i}.ts`, category: "cat-b" }));
     }
-    const result = clusterFindings(input);
+    const result = reportFindings(input);
     expect(result).toHaveLength(50);
     expect(result.find((r) => r.id === "cluster.cat-a-tail")).toBeUndefined();
     expect(result.find((r) => r.id === "cluster.cat-b-tail")).toBeUndefined();
@@ -510,7 +529,7 @@ describe("clusterFindings — Pass 2: per-category cap", () => {
       input.push(buildFinding({ id: `finding.${n}`, file: `file-${n}.ts`, category: "cat-x" }));
     }
 
-    const result = clusterFindings(input);
+    const result = reportFindings(input);
     const summary = result.find((r) => r.id === "cluster.cat-x-tail");
     expect(summary).toBeDefined();
     expect(summary?.evidence).toHaveLength(11);
@@ -543,7 +562,7 @@ describe("clusterFindings — Pass 2: per-category cap", () => {
       );
     }
 
-    const result = clusterFindings(input);
+    const result = reportFindings(input);
     const summary = result.find((r) => r.id === "cluster.auth-tail");
     expect(summary?.recommendation).toBe("rec-29; rec-30; rec-31");
     expectAllFindingsSchemaValid(result);
@@ -565,7 +584,7 @@ describe("clusterFindings — Pass 2: per-category cap", () => {
       );
     }
 
-    const result = clusterFindings(input);
+    const result = reportFindings(input);
     const summary = result.find((r) => r.id === "cluster.auth-tail");
     const recommendation = summary?.recommendation ?? "";
     expect(recommendation.length).toBeLessThanOrEqual(280);
@@ -575,10 +594,10 @@ describe("clusterFindings — Pass 2: per-category cap", () => {
 });
 
 // =============================================================================
-// clusterFindings — Pass 3: low-finding global cap (≤20 = 19 + 1 summary)
+// clusterFindings: the low-finding global cap (≤20 = 19 + 1 summary)
 // =============================================================================
 
-describe("clusterFindings — Pass 3: low-finding global cap", () => {
+describe("clusterFindings: the low-finding global cap", () => {
   it("preserves all lows when count is at or below the cap", () => {
     // 20 lows distributed across 2 categories (each ≤ 30 per-cat cap).
     const input: DetectorResult[] = [];
@@ -588,7 +607,7 @@ describe("clusterFindings — Pass 3: low-finding global cap", () => {
     for (let i = 0; i < 10; i++) {
       input.push(buildFinding({ id: `b${i}`, file: `b${i}.ts`, category: "cat-b", level: "low" }));
     }
-    const result = clusterFindings(input);
+    const result = reportFindings(input);
     expect(result.filter((r) => r.level === "low")).toHaveLength(CLUSTER_CAP_LOW);
     expect(result.find((r) => r.id === "cluster.low-tail")).toBeUndefined();
     expectAllFindingsSchemaValid(result);
@@ -608,7 +627,7 @@ describe("clusterFindings — Pass 3: low-finding global cap", () => {
     for (let i = 0; i < 8; i++) {
       input.push(buildFinding({ id: `c${i}`, file: `c${i}.ts`, category: "cat-c", level: "low" }));
     }
-    const result = clusterFindings(input);
+    const result = reportFindings(input);
     const lows = result.filter((r) => r.level === "low");
     expect(lows).toHaveLength(CLUSTER_CAP_LOW);
     expect(result.filter((r) => r.id === "cluster.low-tail")).toHaveLength(1);
@@ -622,7 +641,7 @@ describe("clusterFindings — Pass 3: low-finding global cap", () => {
         buildFinding({ id: `f${i}`, file: `f${i}.ts`, category: `cat-${i % 3}`, level: "low" }),
       );
     }
-    const result = clusterFindings(input);
+    const result = reportFindings(input);
     const summary = result.find((r) => r.id === "cluster.low-tail");
     expect(summary?.level).toBe("low");
     expectAllFindingsSchemaValid(result);
@@ -630,10 +649,10 @@ describe("clusterFindings — Pass 3: low-finding global cap", () => {
 });
 
 // =============================================================================
-// clusterFindings — Pass 4: total cap (≤90 = 89 + 1 summary)
+// clusterFindings: the total cap (≤90 = 89 + 1 summary)
 // =============================================================================
 
-describe("clusterFindings — Pass 4: total cap", () => {
+describe("clusterFindings: the total cap", () => {
   it("preserves all findings when total is at or below the cap", () => {
     // 80 medium findings spread across 4 categories. No per-cat hit, no
     // low cap (all medium), no total cap (80 < 90).
@@ -643,7 +662,7 @@ describe("clusterFindings — Pass 4: total cap", () => {
         buildFinding({ id: `f${i}`, file: `f${i}.ts`, category: `cat-${i % 4}`, level: "medium" }),
       );
     }
-    const result = clusterFindings(input);
+    const result = reportFindings(input);
     expect(result).toHaveLength(80);
     expect(result.find((r) => r.id === "cluster.tail")).toBeUndefined();
     expectAllFindingsSchemaValid(result);
@@ -658,7 +677,7 @@ describe("clusterFindings — Pass 4: total cap", () => {
         buildFinding({ id: `f${i}`, file: `f${i}.ts`, category: `cat-${i % 4}`, level: "medium" }),
       );
     }
-    const result = clusterFindings(input);
+    const result = reportFindings(input);
     expect(result).toHaveLength(CLUSTER_CAP_TOTAL);
     expect(result.filter((r) => r.id === "cluster.tail")).toHaveLength(1);
     expectAllFindingsSchemaValid(result);
@@ -685,7 +704,7 @@ describe("clusterFindings — Pass 4: total cap", () => {
         buildFinding({ id: `m${i}`, file: `m${i}.ts`, category: `cat-${i % 4}`, level: "medium" }),
       );
     }
-    const result = clusterFindings(input);
+    const result = reportFindings(input);
     const summary = result.find((r) => r.id === "cluster.tail");
     expect(summary?.level).toBe("medium");
     expectAllFindingsSchemaValid(result);
@@ -696,8 +715,8 @@ describe("clusterFindings — Pass 4: total cap", () => {
 // clusterFindings — pass-ordering invariant
 // =============================================================================
 
-describe("clusterFindings — pass-ordering invariant", () => {
-  it("dedup happens before per-category cap (duplicates don't inflate count)", () => {
+describe("clusterFindings: cap-ordering invariant", () => {
+  it("dedup happens before the per-category cap (duplicates don't inflate count)", () => {
     // 35 identical findings in one category. Dedup collapses to 1 → per-cat
     // cap (30) does not fire.
     const same = buildFinding({
@@ -707,23 +726,23 @@ describe("clusterFindings — pass-ordering invariant", () => {
       category: "secrets",
     });
     const input = Array.from({ length: 35 }, () => same);
-    const result = clusterFindings(input);
+    const result = reportFindings(input);
     expect(result).toHaveLength(1);
     expect(result[0]?.id).toBe("secrets.regex");
     expectAllFindingsSchemaValid(result);
   });
 
-  it("per-category cap happens before low cap (low count stays at cap)", () => {
+  it("the per-category cap is applied before the low cap (low count stays at cap)", () => {
     // 35 lows in one category. Per-cat fires first (35 > 30): 29 lows
     // kept + 1 cluster.cat-x-tail (low). Then low cap sees 30 lows → keep
     // ≤20. The exact composition is implementation-determined; what we
     // assert is the OBSERVABLE invariant: total low count never exceeds
-    // CLUSTER_CAP_LOW after both passes.
+    // CLUSTER_CAP_LOW once both caps are applied.
     const input: DetectorResult[] = [];
     for (let i = 0; i < 35; i++) {
       input.push(buildFinding({ id: `f${i}`, file: `f${i}.ts`, category: "cat-x", level: "low" }));
     }
-    const result = clusterFindings(input);
+    const result = reportFindings(input);
     const lows = result.filter((r) => r.level === "low");
     expect(lows.length).toBeLessThanOrEqual(CLUSTER_CAP_LOW);
     expectAllFindingsSchemaValid(result);
@@ -771,7 +790,7 @@ describe("clusterFindings: affected_paths preservation", () => {
         affectedPaths: ["src/c.ts"],
       }),
     ];
-    const [survivor, ...rest] = clusterFindings(input);
+    const [survivor, ...rest] = reportFindings(input);
     expect(rest).toHaveLength(0);
     // Winner selection took the higher level and ITS other fields...
     expect(survivor?.level).toBe("high");
@@ -804,7 +823,7 @@ describe("clusterFindings: affected_paths preservation", () => {
         affectedPaths: ["src/a.ts", "src/b.ts"],
       }),
     ];
-    const [survivor, ...rest] = clusterFindings(input);
+    const [survivor, ...rest] = reportFindings(input);
     expect(rest).toHaveLength(0);
     expect(survivor?.level).toBe("high");
     expect(survivor?.recommendation).toBe("from-f");
@@ -825,7 +844,7 @@ describe("clusterFindings: affected_paths preservation", () => {
         buildFinding({ id: `f${n}`, category: "auth", level: "medium", file: `src/f${n}.ts` }),
       );
     }
-    const result = clusterFindings(input);
+    const result = reportFindings(input);
     const summary = result.find((r) => r.id === "cluster.auth-tail");
     expect(summary).toBeDefined();
     // EXACTLY 1 descriptive entry + CLUSTER_EVIDENCE_FILE_CAP (10)
@@ -841,21 +860,20 @@ describe("clusterFindings: affected_paths preservation", () => {
     expectAllFindingsSchemaValid(result);
   });
 
-  it("paths survive a summary being absorbed by a LATER cap pass", () => {
-    // The strongest case: a synthetic summary is itself swept up downstream.
+  it("a summary is NEVER absorbed by a later cap, and the members PARTITION", () => {
+    // This test previously asserted the OPPOSITE, and documented it as "the
+    // strongest case: a synthetic summary is itself swept up downstream". That
+    // absorption was a defect: with 35 low findings in one category, the
+    // per-category summary over 6 members was swept into `cluster.low-tail`,
+    // which then carried 16 paths (10 individuals plus the absorbed summary's
+    // 6). Those 6 findings were members of TWO summaries, so no completeness
+    // assertion could hold and no derivation could bind a summary to its real
+    // sources.
     //
-    // LOW findings, so both caps engage. The per-category pass keeps
-    // CLUSTER_CAP_PER_CATEGORY - 1 and emits cluster.auth-tail carrying the
-    // rest. That leaves CLUSTER_CAP_PER_CATEGORY lows — more than
-    // CLUSTER_CAP_LOW — so the low cap keeps CLUSTER_CAP_LOW - 1 and absorbs
-    // the remainder INCLUDING the summary, because among equal levels the sort
-    // key is category ASC and "auth" < "summary".
-    //
-    // cluster.low-tail must therefore carry every path from the low-cap
-    // boundary onward, including ones that reached it only THROUGH an
-    // intermediate summary, with no schema parse in between.
+    // M 0.9.0 step 13 correction: summaries are OUTPUTS ONLY. Capacity is
+    // reserved for them instead of being reclaimed by absorbing them, which is
+    // why one or two fewer individual low findings stay visible.
     const count = CLUSTER_CAP_PER_CATEGORY + 5;
-    const firstAbsorbedByLowCap = CLUSTER_CAP_LOW - 1;
     const input: DetectorResult[] = [];
     for (let i = 0; i < count; i++) {
       const n = String(i).padStart(2, "0");
@@ -863,13 +881,32 @@ describe("clusterFindings: affected_paths preservation", () => {
         buildFinding({ id: `f${n}`, category: "auth", level: "low", file: `src/f${n}.ts` }),
       );
     }
-    const result = clusterFindings(input);
+    const result = reportFindings(input);
+
+    // The intermediate summary SURVIVES now.
+    const authTail = result.find((r) => r.id === "cluster.auth-tail");
     const lowTail = result.find((r) => r.id === "cluster.low-tail");
+    expect(authTail).toBeDefined();
     expect(lowTail).toBeDefined();
-    // The intermediate summary is gone, absorbed.
-    expect(result.some((r) => r.id === "cluster.auth-tail")).toBe(false);
-    // Its paths are not.
-    expect(lowTail?.affected_paths).toEqual(pathRange(firstAbsorbedByLowCap, count - 1));
+
+    // And the two summaries are DISJOINT: no path reaches one through the
+    // other, which is what "never nested" means in observable terms.
+    const authPaths = new Set(authTail?.affected_paths ?? []);
+    const overlap = (lowTail?.affected_paths ?? []).filter((p) => authPaths.has(p));
+    expect(overlap).toEqual([]);
+
+    // Every input path still appears exactly once across the whole report.
+    const seen = new Map<string, number>();
+    for (const f of result) {
+      for (const p of f.affected_paths) {
+        seen.set(p, (seen.get(p) ?? 0) + 1);
+      }
+    }
+    expect([...seen.keys()].sort()).toEqual(pathRange(0, count - 1));
+    expect([...seen.values()].filter((n) => n !== 1)).toEqual([]);
+
+    // The schema cap that the old absorption was quietly upholding.
+    expect(result.filter((f) => f.level === "low").length).toBeLessThanOrEqual(CLUSTER_CAP_LOW);
     expectAllFindingsSchemaValid(result);
   });
 });

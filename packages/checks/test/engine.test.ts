@@ -201,7 +201,7 @@ function buildContext(opts: {
 describe("runChecks — empty / sanity", () => {
   it("empty checks + empty context → empty result with no leaked map keys", () => {
     const result = runChecks([], buildContext({}));
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
     expect([...result.riskTagsByPath.keys()]).toEqual([]);
     expect([...result.riskLevelByPath.keys()]).toEqual([]);
   });
@@ -216,7 +216,7 @@ describe("runChecks — empty / sanity", () => {
         ],
       }),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
     expect(result.riskLevelByPath.get("src/a.ts")).toBe("low");
     expect(result.riskLevelByPath.get("src/b.ts")).toBe("low");
     expect([...result.riskLevelByPath.keys()].sort()).toEqual(["src/a.ts", "src/b.ts"]);
@@ -257,8 +257,8 @@ describe("runChecks — single-check pipeline smoke", () => {
       [check],
       buildContext({ changedFiles: [buildChangedFile({ path: "src/a.ts" })] }),
     );
-    expect(result.results).toHaveLength(1);
-    expect(result.results[0]?.id).toBe("smoke.1");
+    expect(result.report_results.findings).toHaveLength(1);
+    expect(result.report_results.findings[0]?.id).toBe("smoke.1");
   });
 
   it("a finding's level bumps the file's riskLevelByPath entry", () => {
@@ -388,7 +388,7 @@ describe("runChecks — two-layer toggle filter (D28)", () => {
         configChecks: { auth: true, payments: true },
       }),
     );
-    expect(result.results.map((r) => r.id).sort()).toEqual(["auth.1", "pay.1"]);
+    expect(result.report_results.findings.map((r) => r.id).sort()).toEqual(["auth.1", "pay.1"]);
   });
 
   it("Layer 2: findings whose result.category is disabled are silently dropped", () => {
@@ -409,7 +409,7 @@ describe("runChecks — two-layer toggle filter (D28)", () => {
         configChecks: { auth: true, payments: false },
       }),
     );
-    expect(result.results.map((r) => r.id)).toEqual(["auth.1"]);
+    expect(result.report_results.findings.map((r) => r.id)).toEqual(["auth.1"]);
   });
 
   it("Layer 2: when all returned findings have disabled categories, results is empty", () => {
@@ -441,7 +441,7 @@ describe("runChecks — two-layer toggle filter (D28)", () => {
     );
 
     expect(runSpy).toHaveBeenCalledTimes(1);
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 });
 
@@ -672,7 +672,7 @@ describe("runChecks — riskLevelByPath", () => {
       }),
     );
 
-    expect(result.results.map((r) => r.id)).toEqual(["auth.low"]);
+    expect(result.report_results.findings.map((r) => r.id)).toEqual(["auth.low"]);
     expect(result.riskLevelByPath.get("a.ts")).toBe("low");
   });
 
@@ -711,7 +711,7 @@ describe("runChecks — riskLevelByPath", () => {
       }),
     );
     // Finding still appears in results...
-    expect(result.results.map((r) => r.id)).toEqual(["advisory.finding"]);
+    expect(result.report_results.findings.map((r) => r.id)).toEqual(["advisory.finding"]);
     // ...but its evidence path is NOT a riskLevelByPath key.
     expect(result.riskLevelByPath.has("tests/Feature/SomewhereElse.php")).toBe(false);
     // And the actually-changed file stays at "low" (no finding named it).
@@ -815,9 +815,9 @@ describe("runChecks — riskLevelByPath", () => {
 
     // finding.34 was swept into the cluster (it's the LAST by id ASC,
     // so it's in the dropped 6 after sort).
-    expect(result.results.some((r) => r.id === "finding.34")).toBe(false);
+    expect(result.report_results.findings.some((r) => r.id === "finding.34")).toBe(false);
     // The cluster summary was created.
-    expect(result.results.some((r) => r.id === "cluster.auth-tail")).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "cluster.auth-tail")).toBe(true);
     // The PRE-clustering lock: src/critical.ts STILL shows as critical
     // even though its finding was swept into the summary.
     expect(result.riskLevelByPath.get("src/critical.ts")).toBe("critical");
@@ -858,7 +858,7 @@ describe("runChecks — final result sort order", () => {
       }),
     );
 
-    expect(result.results.map((r) => r.id)).toEqual(["a", "b", "c", "z"]);
+    expect(result.report_results.findings.map((r) => r.id)).toEqual(["a", "b", "c", "z"]);
   });
 });
 
@@ -1052,7 +1052,7 @@ describe("runChecks: affected_paths drives risk aggregation", () => {
       buildContext({ changedFiles, configChecks: { auth: true } }),
     );
     // The summary exists and is critical...
-    const summary = result.results.find((r) => r.id === "cluster.auth-tail");
+    const summary = result.report_results.findings.find((r) => r.id === "cluster.auth-tail");
     expect(summary?.level).toBe("critical");
     // ...an absorbed critical member's path is still critical...
     expect(result.riskLevelByPath.get("src/f29.ts")).toBe("critical");
@@ -1119,7 +1119,7 @@ describe("runChecks: identity modes", () => {
     // some unrelated typing reason.
     const identified = runChecks([], buildContext({}), { reportId: REPORT_ID });
     const right: IdentifiedRunChecksResult = identified;
-    expect(right.results).toEqual([]);
+    expect(right.report_results.findings).toEqual([]);
   });
 
   it("derives finding_id from the final affected_paths when reportId is supplied", () => {
@@ -1134,20 +1134,20 @@ describe("runChecks: identity modes", () => {
     });
 
     const identified = runChecks([check], ctx, { reportId: REPORT_ID });
-    expect(identified.results[0]?.finding_id).toBe(
+    expect(identified.report_results.findings[0]?.finding_id).toBe(
       deriveFindingId(REPORT_ID, "auth.one", ["src/a.ts"]),
     );
 
     const omitted = runChecks([check], ctx);
-    expect(omitted.results[0]).not.toHaveProperty("finding_id");
+    expect(omitted.report_results.findings[0]).not.toHaveProperty("finding_id");
 
     // Explicit `undefined` must select PRE-IDENTITY mode, identically to
     // omission. This is the runtime regression for the discriminator: a
     // `"reportId" in opts` test would classify this as identity-bearing and
     // mint ids from a caller that never asked for them.
     const explicitUndefined = runChecks([check], ctx, { reportId: undefined });
-    expect(explicitUndefined.results[0]).not.toHaveProperty("finding_id");
-    expect(explicitUndefined.results).toEqual(omitted.results);
+    expect(explicitUndefined.report_results.findings[0]).not.toHaveProperty("finding_id");
+    expect(explicitUndefined.report_results.findings).toEqual(omitted.report_results.findings);
   });
 });
 

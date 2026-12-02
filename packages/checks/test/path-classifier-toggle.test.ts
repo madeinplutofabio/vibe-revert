@@ -183,7 +183,7 @@ describe("path-classifier toggle behavior — D28 Layer 1 skip when all emittedC
 
     // Layer 1 skip: spy proves check.run was NEVER invoked.
     expect(runSpy).not.toHaveBeenCalled();
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
 
     // Per-file map invariants: even though the engine's direct
     // classify call would normally populate riskTagsByPath from
@@ -209,7 +209,7 @@ describe("path-classifier toggle behavior — D28 Layer 1 skip when all emittedC
     const result = runChecks([check], ctxFor([".env"], ["laravel", "nextjs"], {}));
 
     expect(runSpy).not.toHaveBeenCalled();
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
     expect(result.riskTagsByPath.get(".env")).toEqual([]);
     expect(result.riskLevelByPath.get(".env")).toBe("low");
   });
@@ -251,7 +251,7 @@ describe("path-classifier toggle behavior — D28 Layer 2 per-finding filter (al
 
     // All 3 findings survive Layer 2 — one per path/category.
     // Sorted alphabetically by id for deterministic compare.
-    expect(result.results.map((r) => r.id).sort()).toEqual([
+    expect(result.report_results.findings.map((r) => r.id).sort()).toEqual([
       "path-classifier.laravel.env",
       "path-classifier.laravel.middleware",
       "path-classifier.laravel.migrations",
@@ -288,7 +288,7 @@ describe("path-classifier toggle behavior — D28 Layer 2 per-finding filter (al
     );
 
     // Two findings survive — secrets + auth.
-    expect(result.results.map((r) => r.id).sort()).toEqual([
+    expect(result.report_results.findings.map((r) => r.id).sort()).toEqual([
       "path-classifier.laravel.env",
       "path-classifier.laravel.middleware",
     ]);
@@ -298,7 +298,9 @@ describe("path-classifier toggle behavior — D28 Layer 2 per-finding filter (al
     // false — the negative assertion makes that regression fail
     // with a precise diagnostic rather than a less obvious
     // length-mismatch.
-    expect(result.results.some((r) => r.id === "path-classifier.laravel.migrations")).toBe(false);
+    expect(
+      result.report_results.findings.some((r) => r.id === "path-classifier.laravel.migrations"),
+    ).toBe(false);
 
     // Per-file maps reflect Layer 2 selectivity UNIFORMLY across the
     // findings array AND the engine's direct classifier loop. A
@@ -349,7 +351,7 @@ describe("path-classifier toggle behavior — CHECKS_TOGGLE_MAP fan-out (single 
 
     // BOTH findings survive — the infra toggle enabled both
     // categories through CHECKS_TOGGLE_MAP fan-out.
-    expect(result.results.map((r) => r.id).sort()).toEqual([
+    expect(result.report_results.findings.map((r) => r.id).sort()).toEqual([
       "path-classifier.generic.dockerfile",
       "path-classifier.generic.gh-actions",
     ]);
@@ -361,7 +363,9 @@ describe("path-classifier toggle behavior — CHECKS_TOGGLE_MAP fan-out (single 
     // because both categories are enabled — but the test would no
     // longer be exercising the fan-out behavior it claims to lock.
     // Asserting (id → category) makes the test semantically airtight.
-    expect(Object.fromEntries(result.results.map((r) => [r.id, r.category]))).toEqual({
+    expect(
+      Object.fromEntries(result.report_results.findings.map((r) => [r.id, r.category])),
+    ).toEqual({
       "path-classifier.generic.dockerfile": "infra",
       "path-classifier.generic.gh-actions": "deployment",
     });

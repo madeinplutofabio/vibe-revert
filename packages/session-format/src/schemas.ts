@@ -905,23 +905,98 @@ const AD_HOC_SINCE_KINDS: ReadonlySet<SinceKind> = new Set([
   "git_ref",
 ]);
 
+// =============================================================================
+// Rule provenance (M 0.9.0 step 13)
+// =============================================================================
+//
+// Which detector owns each cited rule, and which version of it ran.
+//
+// It lives on the WRAPPER rather than on each finding, and the reason is
+// structural: `SessionReportSchema` shares its version constant with
+// `ManifestSchema`, so adding fields to findings would declare every existing
+// checkpoint manifest stale for a change about detectors.
+//
+// `rule_version` is deliberately NOT part of `rule_id`. `deriveFindingId`
+// hashes the rule id, so folding a version in would change every finding id on
+// every increment, breaking `--finding` values recorded in existing receipts.
+
 /**
- * One rule's provenance: which detector owns it, and which version of it ran.
+ * One rule that contributed members to a derived summary.
  *
- * M 0.9.0 step 13. Lives on the WRAPPER rather than on each finding, and the
- * reason is structural: `SessionReportSchema` shares its version constant with
- * `ManifestSchema`, so adding fields to findings would declare every existing
- * checkpoint manifest stale for a change about detectors.
- *
- * `rule_version` is deliberately NOT part of `rule_id`. `deriveFindingId` hashes
- * the rule id, so folding a version in would change every finding id on every
- * increment, breaking `--finding` values recorded in existing receipts.
+ * `finding_count` counts POST-DEDUPLICATION candidates, because candidates are
+ * what the noise budget operates on. It is bounded completeness evidence: the
+ * counts prove the derivation covered every member without persisting every
+ * omitted finding.
  */
-export const RuleProvenanceEntrySchema = z.strictObject({
+export const DerivationSourceSchema = z.strictObject({
   rule_id: nonBlankString,
   detector_id: nonBlankString,
   rule_version: z.int().positive(),
+  finding_count: z.int().positive(),
 });
+export type DerivationSource = z.infer<typeof DerivationSourceSchema>;
+
+/**
+ * Provenance for one rule id in `report.results`.
+ *
+ * ## Why this is a union (M 0.9.0 step 13 correction)
+ *
+ * The flat shape could describe only a detector's own rule. A CLUSTER SUMMARY
+ * is not a detector's rule: it is a presentation artifact the noise budget
+ * synthesizes, and its id (`cluster.low-tail`, `cluster.<category>-tail`,
+ * `cluster.tail`) maps to NO registered detector. The previous shape forced
+ * `detectorIdForRule` to be called on it, which THREW, so a report with enough
+ * findings to cluster could not be written at all. That is the defect this
+ * union fixes.
+ *
+ * Registering a fake `cluster` detector was rejected: it would put a
+ * non-detector in the detector registry and make every consumer that reasons
+ * about detectors wrong. Emitting several top-level rows sharing the cluster
+ * rule id was rejected too: the array is refined one entry per unique rule id,
+ * and duplicating the id would make "which row describes this finding"
+ * ambiguous.
+ *
+ * So a summary gets ONE row that names its sources as NESTED rows, built
+ * structurally from the member candidates rather than parsed out of the
+ * summary's message or evidence prose.
+ */
+export const RuleProvenanceEntrySchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("detector_rule"),
+    rule_id: nonBlankString,
+    detector_id: nonBlankString,
+    rule_version: z.int().positive(),
+  }),
+  z
+    .strictObject({
+      kind: z.literal("derived_summary"),
+      rule_id: nonBlankString,
+      /**
+       * The CLUSTERING derivation's version, separate from any rule version.
+       * Without it a change to clustering semantics would be invisible: the
+       * cited members' rule versions would be unchanged while the meaning of
+       * the summary citing them had moved.
+       */
+      derivation_version: z.int().positive(),
+      /** Post-dedup candidates absorbed. */
+      member_count: z.int().positive(),
+      sources: z
+        .array(DerivationSourceSchema)
+        .refine((rows) => rows.length > 0, { message: "sources must not be empty" })
+        .refine((rows) => isSortedUniqueStringArray(rows.map((r) => r.rule_id)), {
+          message: "sources must be sorted by rule_id and contain no duplicates",
+        }),
+    })
+    .refine(
+      (entry) =>
+        entry.sources.reduce((sum, row) => sum + row.finding_count, 0) === entry.member_count,
+      {
+        message:
+          "source finding_count values must sum EXACTLY to member_count: a mismatch means the derivation is incomplete or double-counts",
+        path: ["member_count"],
+      },
+    ),
+]);
 export type RuleProvenanceEntry = z.infer<typeof RuleProvenanceEntrySchema>;
 
 /**

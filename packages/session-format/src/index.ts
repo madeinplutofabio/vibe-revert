@@ -286,8 +286,12 @@ export {
   RuleOriginSchema,
 } from "./policy-decision.js";
 // M 0.9.0 step 13: rule provenance on the report wrapper.
-export type { RuleProvenance, RuleProvenanceEntry } from "./schemas.js";
-export { RuleProvenanceEntrySchema, RuleProvenanceSchema } from "./schemas.js";
+export type { DerivationSource, RuleProvenance, RuleProvenanceEntry } from "./schemas.js";
+export {
+  DerivationSourceSchema,
+  RuleProvenanceEntrySchema,
+  RuleProvenanceSchema,
+} from "./schemas.js";
 // M 0.9.0 step 5b: stored session intent, replacing `SessionState.task`.
 //
 // Intent is CONTEXT, never authority: it is not in `authority_snapshot` and

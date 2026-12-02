@@ -85,6 +85,7 @@ function makeReport(overrides: Partial<ReportFile["report"]> = {}): ReportFile {
     rule_provenance: [...new Set((overrides.results ?? []).map((r) => r.id))]
       .sort()
       .map((rule_id) => ({
+        kind: "detector_rule" as const,
         rule_id,
         detector_id: rule_id.split(".")[0] ?? rule_id,
         rule_version: 1,

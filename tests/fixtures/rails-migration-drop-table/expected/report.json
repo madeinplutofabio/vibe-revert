@@ -110,21 +110,25 @@
   },
   "rule_provenance": [
     {
+      "kind": "detector_rule",
       "rule_id": "migration.danger-term.rails.drop-table",
       "detector_id": "migration",
       "rule_version": 1
     },
     {
+      "kind": "detector_rule",
       "rule_id": "migration.missing-down",
       "detector_id": "migration",
       "rule_version": 1
     },
     {
+      "kind": "detector_rule",
       "rule_id": "path-classifier.rails.migrations",
       "detector_id": "path-classifier",
       "rule_version": 1
     },
     {
+      "kind": "detector_rule",
       "rule_id": "test-gap.rails.migrations",
       "detector_id": "test-gap",
       "rule_version": 1

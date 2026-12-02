@@ -162,31 +162,37 @@
   },
   "rule_provenance": [
     {
+      "kind": "detector_rule",
       "rule_id": "dependencies.install-script",
       "detector_id": "dependencies",
       "rule_version": 1
     },
     {
+      "kind": "detector_rule",
       "rule_id": "dependencies.new-dependencies",
       "detector_id": "dependencies",
       "rule_version": 1
     },
     {
+      "kind": "detector_rule",
       "rule_id": "path-classifier.generic.lockfiles",
       "detector_id": "path-classifier",
       "rule_version": 1
     },
     {
+      "kind": "detector_rule",
       "rule_id": "path-classifier.generic.manifests",
       "detector_id": "path-classifier",
       "rule_version": 1
     },
     {
+      "kind": "detector_rule",
       "rule_id": "path-classifier.next.payment-api-files",
       "detector_id": "path-classifier",
       "rule_version": 1
     },
     {
+      "kind": "detector_rule",
       "rule_id": "test-gap.next.payment-api-files",
       "detector_id": "test-gap",
       "rule_version": 1

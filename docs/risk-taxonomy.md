@@ -113,6 +113,14 @@ Two groups of category names are **not** produced by any configurable check:
 
 - `summary` — produced only by the engine when it condenses many findings into a
   single summary entry. It is not a check and is not user-toggleable.
+
+  A summary preserves the **complete path set** of every finding it absorbed,
+  the counts, and the rule provenance recorded on the report wrapper. It does
+  not preserve their individual titles, messages or evidence: that compression
+  is the whole point of a noise budget. Each summary also occupies one of the
+  budget's slots, so a report sitting at the caps shows slightly fewer
+  individual low-risk findings than the number of slots suggests, and the
+  summary accounts for the rest.
 - `permissions`, `admin`, `user-data`, `network`, `unknown-large-change` —
   reserved names not emitted by any check in this release.
 

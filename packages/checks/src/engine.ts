@@ -359,7 +359,7 @@ export function runChecks(
   }
 
   // ---- Steps 5-7: cluster, re-validate, sort -----------------------------
-  const clustered = clusterFindings(preClusterFindings);
+  const outcome = clusterFindings(preClusterFindings);
 
   // Re-validate the whole clustered set so severity-pipeline construction
   // bugs surface as throws rather than producing schema-invalid output.
@@ -367,7 +367,7 @@ export function runChecks(
   // recomputed path unions and cluster summaries are constructed wholesale by
   // severity.ts — neither has been validated yet, and this is the boundary
   // that exists to distrust exactly those transformations.
-  const validated = clustered.map((r) => {
+  const validated = outcome.report_results.findings.map((r) => {
     const parsed = DetectorResultSchema.parse(r);
     assertAffectedPathsWithinChangedFiles(parsed, changedPathSet);
     return parsed;
@@ -376,11 +376,24 @@ export function runChecks(
   const sorted = sortFindings(validated);
 
   // ---- Step 8: return in the mode the caller selected ---------------------
+  // The raw stream is returned verbatim and is NEVER identified: see
+  // `RunChecksResultBase.raw_results` for why identity is a report concept.
   if (reportId === undefined) {
-    return { results: sorted, riskTagsByPath, riskLevelByPath };
+    return {
+      report_results: { kind: "report", findings: sorted },
+      raw_results: outcome.raw_results,
+      derivations: outcome.derivations,
+      riskTagsByPath,
+      riskLevelByPath,
+    };
   }
   return {
-    results: sorted.map((f) => identifyFinding(f, reportId)),
+    report_results: {
+      kind: "report",
+      findings: sorted.map((f) => identifyFinding(f, reportId)),
+    },
+    raw_results: outcome.raw_results,
+    derivations: outcome.derivations,
     riskTagsByPath,
     riskLevelByPath,
   };

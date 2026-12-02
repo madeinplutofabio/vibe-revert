@@ -192,6 +192,7 @@ function makeReportFile(
     // M 0.9.0 step 13. Derived from the report body, since the wrapper schema
     // requires exactly one entry per unique cited rule id.
     rule_provenance: [...new Set(report.results.map((r) => r.id))].sort().map((rule_id) => ({
+      kind: "detector_rule" as const,
       rule_id,
       detector_id: rule_id.split(".")[0] ?? rule_id,
       rule_version: 1,

@@ -5,9 +5,14 @@
 //
 // Re-exports `compareLevel` from @viberevert/session-format as the single
 // source of truth for `low < medium < high < critical` ordering (D25). Adds
-// the engine's D40 post-process pipeline: `clusterFindings` (4 ordered
-// passes: identity dedup → per-category cap → low cap → total cap) and
-// `sortFindings` (deterministic byte-stable ordering).
+// the engine's D40 post-process pipeline: `clusterFindings` (deduplicate into
+// candidates, PLAN every cap and reservation over those candidates, then
+// materialize) and `sortFindings` (deterministic byte-stable ordering).
+//
+// M 0.9.0 step 13 correction: the four sequential passes are GONE. Each one
+// used to consume the previous pass's output, which let a synthetic summary
+// become an input to a later cap. See the planning section below for the
+// defect that produced, and for why summaries are now outputs only.
 //
 // All functions are PURE and SYNCHRONOUS per D29. NO schema validation
 // here — clustering is pure transformation; the engine (engine.ts)
@@ -174,12 +179,30 @@ export function sortFindings<T extends SortableFinding>(findings: readonly T[]):
 }
 
 // =============================================================================
-// clusterFindings — D40's 4-pass post-process
+// clusterFindings: shared primitives
 // =============================================================================
+//
+// Everything below here is used by the planned pipeline further down. The
+// dedup key, the summary builder and the cap constants are unchanged from the
+// four-pass implementation; only the ORDER they are applied in changed.
 
 /** Identity-based dedup key per D40. */
 type DedupKey = string;
 
+/**
+ * The D40 identity key: `(id, category, evidence[0].file/.line/.detail)`.
+ *
+ * Per D40 lock, this does NOT collapse distinct findings from the same check
+ * on the same file. Multiple legitimately distinct findings (path-classifier
+ * emitting via `path-classifier.<rule.id>` namespacing, secrets emitting per
+ * occurrence) all survive, because their `id` or `evidence[0].detail` differs.
+ *
+ * M 0.8.0 step 6: the key is deliberately unchanged. Adding `affected_paths`
+ * to it would redefine what "the same finding" means and could move finding
+ * counts, cap behavior and presentation. The survivor absorbs the union of
+ * both path sets instead, so the established identity notion is preserved
+ * while the machine-complete set is not destroyed.
+ */
 function dedupKey(r: DetectorResult): DedupKey {
   const e = r.evidence[0];
   const file = e?.file ?? "";
@@ -189,44 +212,6 @@ function dedupKey(r: DetectorResult): DedupKey {
   // JSON tuple encoding avoids delimiter-collision footguns if any string
   // field contains a separator-like control character.
   return JSON.stringify([r.id, r.category, file, line, detail]);
-}
-
-/**
- * Pass 1 — identity-based dedup. Two findings with identical
- * `(id, category, evidence[0].file/.line/.detail)` collapse — keep the
- * higher-level one (via `compareLevel`); same level → keep the first
- * encountered in input order.
- *
- * Per D40 lock: this does NOT collapse distinct findings from the same
- * check on the same file. Multiple legitimately-distinct findings (e.g.,
- * path-classifier emitting via `path-classifier.<rule.id>` namespacing,
- * secrets emitting per-occurrence) all survive because their `id` or
- * `evidence[0].detail` differs.
- *
- * M 0.8.0 step 6: the dedup KEY is deliberately unchanged. Adding
- * `affected_paths` to it would redefine what "the same finding" means and
- * could move finding counts, cap behavior, and presentation. Instead the
- * survivor absorbs the union of both path sets, so the established identity
- * notion is preserved while the machine-complete set is not destroyed.
- */
-function dedupByIdentity(findings: readonly DetectorResult[]): DetectorResult[] {
-  const seen = new Map<DedupKey, DetectorResult>();
-  for (const f of findings) {
-    const key = dedupKey(f);
-    const prev = seen.get(key);
-    if (prev === undefined) {
-      seen.set(key, f);
-      continue;
-    }
-    // The union is computed from BOTH regardless of which wins: winner
-    // selection concerns level and order, and must never decide whose paths
-    // survive. A new object is constructed rather than mutating either input,
-    // keeping this pass pure.
-    const mergedPaths = unionAffectedPaths([prev.affected_paths, f.affected_paths]);
-    const winner = compareLevel(f.level, prev.level) > 0 ? f : prev;
-    seen.set(key, { ...winner, affected_paths: mergedPaths });
-  }
-  return [...seen.values()];
 }
 
 /**
@@ -354,113 +339,442 @@ function buildClusterSummary(
   return result;
 }
 
+// =============================================================================
+// The two finding streams (M 0.9.0 step 13 correction)
+// =============================================================================
+//
+// Clustering is a PRESENTATION and noise-budget transform. It must never
+// change, hide, combine or manufacture authoritative policy evidence, because
+// otherwise a policy outcome could depend on whether a report happened to
+// cross a noise threshold.
+//
+// So the two streams are type-distinct wrappers rather than two interchangeable
+// arrays. The evaluator accepts only `RawFindingSet`; the report writer accepts
+// only `ReportFindingSet`. A future refactor that swapped them is a type error,
+// and the `kind` discriminant makes it detectable at runtime too.
+
+/** Pre-clustering findings. The ONLY stream authoritative evaluation may read. */
+export interface RawFindingSet<TFinding = DetectorResult> {
+  readonly kind: "raw";
+  readonly findings: readonly TFinding[];
+}
+
+/** Post-clustering findings, for persisted and human output only. */
+export interface ReportFindingSet<TFinding = DetectorResult> {
+  readonly kind: "report";
+  readonly findings: readonly TFinding[];
+}
+
 /**
- * Pass 2 — per-category cap. For any single category with >
- * CLUSTER_CAP_PER_CATEGORY entries, keep the first
- * (CLUSTER_CAP_PER_CATEGORY - 1) by sort order and replace the rest with
- * ONE `cluster.<category>-tail` summary.
+ * The clustering derivation's own version, separate from any detector rule
+ * version.
  *
- * Categories not exceeding the cap pass through unchanged.
+ * Without it, a change to clustering semantics would be invisible in a
+ * persisted report: the rule versions of the summarized members would be
+ * unchanged while the meaning of the summary that cites them had moved.
  */
-function applyPerCategoryCap(findings: readonly DetectorResult[]): DetectorResult[] {
-  // Group by category, preserving original order within groups.
-  const groups = new Map<string, DetectorResult[]>();
+export const DERIVATION_VERSION = 1 as const;
+
+/** The reserved synthetic namespace. Only this stage may produce these ids. */
+export const SYNTHETIC_CLUSTER_PREFIX = "cluster";
+
+/** Whether a rule id belongs to the reserved synthetic namespace. */
+export function isClusterRuleId(ruleId: string): boolean {
+  return ruleId === SYNTHETIC_CLUSTER_PREFIX || ruleId.startsWith(`${SYNTHETIC_CLUSTER_PREFIX}.`);
+}
+
+const LOW_TAIL_ID = "cluster.low-tail";
+const TOTAL_TAIL_ID = "cluster.tail";
+const RESERVED_SUMMARY_IDS: readonly string[] = [LOW_TAIL_ID, TOTAL_TAIL_ID];
+
+/**
+ * One rule that contributed members to a summary, with how many.
+ *
+ * `finding_count` counts POST-DEDUPLICATION candidates, because candidates are
+ * what the noise budget operates on. Raw-to-candidate completeness is a
+ * separate partition with its own assertion.
+ */
+export interface DerivationSource {
+  readonly rule_id: string;
+  readonly finding_count: number;
+}
+
+/**
+ * The complete, structural binding of one summary to the rules it derived from.
+ *
+ * Never parsed from the summary's message or evidence prose: it is built from
+ * the member candidates themselves while the plan is still in memory.
+ */
+export interface SummaryDerivation {
+  readonly summary_rule_id: string;
+  readonly derivation_version: number;
+  /** Post-dedup candidates absorbed. Equals the sum of source counts. */
+  readonly member_count: number;
+  /** Non-empty, sorted by rule_id, deduplicated. */
+  readonly sources: readonly DerivationSource[];
+}
+
+/** Both streams plus the bindings between them. */
+export interface ClusteringOutcome {
+  readonly raw_results: RawFindingSet;
+  readonly report_results: ReportFindingSet;
+  readonly derivations: readonly SummaryDerivation[];
+  /** Post-dedup candidate count, for the raw-to-candidate partition check. */
+  readonly candidate_count: number;
+}
+
+// =============================================================================
+// Planned clustering: summaries are OUTPUTS ONLY
+// =============================================================================
+//
+// The previous implementation ran four passes in sequence, each consuming the
+// previous pass's output. That let a summary become an input to a later cap,
+// and it did: with 35 distinct low findings in one category, the per-category
+// summary over 6 members was absorbed into `cluster.low-tail`, which then
+// carried 16 paths (10 individuals plus the absorbed summary's 6). Six findings
+// were members of two summaries, so no completeness assertion could have held.
+//
+// Worse, that absorption was LOAD-BEARING. `ReportFileSchema` refines the low
+// count over ALL results including summaries, and a low-level summary that
+// could not be dropped would have pushed the count past the cap. So "never
+// absorb a summary" cannot stand alone: capacity has to be RESERVED for the
+// summaries that will exist.
+//
+// Hence planning before materialization, in six steps:
+//
+//   1. the raw stream is preserved, untouched;
+//   2. raw findings are deduplicated into CANDIDATES that retain how many raw
+//      findings merged into each;
+//   3. every cap and every required summary reservation is computed over
+//      candidates;
+//   4. summary slots are allocated BEFORE individual slots;
+//   5. every candidate is assigned exactly one terminal output;
+//   6. findings and summaries are materialized only after planning finishes.
+//
+// Two partitions follow, and both are asserted rather than assumed:
+// raw -> candidates, and candidates -> terminal outputs, where every candidate
+// terminates exactly once as a retained finding or as a member of exactly one
+// summary.
+//
+// WHAT IS LOST, stated plainly: detailed individual presentation is
+// intentionally compressed. Paths, counts and rule provenance are preserved;
+// the absorbed findings' own titles, messages and evidence are not. And because
+// summary capacity is now reserved rather than reclaimed by absorption, a
+// report at the caps keeps one or two FEWER individual low findings visible
+// than the previous implementation did. That is the approved cost of the
+// correction.
+
+/** A post-dedup candidate, carrying its raw membership count. */
+interface Candidate {
+  readonly finding: DetectorResult;
+  /** How many raw findings merged into this candidate. At least 1. */
+  readonly rawCount: number;
+}
+
+/** The terminal assignment of every candidate, before materialization. */
+interface ClusterPlan {
+  readonly individuals: readonly Candidate[];
+  /** Summary id to its member candidates. Non-empty values only. */
+  readonly summaries: ReadonlyMap<string, readonly Candidate[]>;
+}
+
+function sortCandidates(candidates: readonly Candidate[]): Candidate[] {
+  // One comparator, the same `compareFindings` individual findings use, applied
+  // to the inner finding so priority order cannot drift between the two.
+  return [...candidates].sort((a, b) => compareFindings(a.finding, b.finding));
+}
+
+/**
+ * Partition 1: raw findings to candidates.
+ *
+ * A merge constructs a new object and never mutates either input, so the raw
+ * stream stays byte-identical. `rawCount` is what makes the raw-to-candidate
+ * partition checkable: the counts sum to the raw length exactly.
+ */
+function dedupToCandidates(findings: readonly DetectorResult[]): Candidate[] {
+  const seen = new Map<DedupKey, Candidate>();
   for (const f of findings) {
-    const arr = groups.get(f.category);
-    if (arr === undefined) groups.set(f.category, [f]);
-    else arr.push(f);
+    const key = dedupKey(f);
+    const prev = seen.get(key);
+    if (prev === undefined) {
+      seen.set(key, { finding: f, rawCount: 1 });
+      continue;
+    }
+    const mergedPaths = unionAffectedPaths([prev.finding.affected_paths, f.affected_paths]);
+    const winner = compareLevel(f.level, prev.finding.level) > 0 ? f : prev.finding;
+    seen.set(key, {
+      finding: { ...winner, affected_paths: mergedPaths },
+      rawCount: prev.rawCount + 1,
+    });
   }
-  const output: DetectorResult[] = [];
-  for (const [category, group] of groups) {
+  return [...seen.values()];
+}
+
+/**
+ * The level a planned summary will have, computed without materializing it.
+ *
+ * Mirrors `buildClusterSummary` exactly: `cluster.low-tail` is low by
+ * definition and everything else takes the maximum of its members. Planning
+ * needs this because the low cap counts summaries, so their levels decide how
+ * many slots remain.
+ */
+function plannedSummaryLevel(summaryId: string, members: readonly Candidate[]): RiskLevel {
+  if (summaryId === LOW_TAIL_ID) {
+    return "low";
+  }
+  return members.reduce<RiskLevel>(
+    (acc, m) => (compareLevel(m.finding.level, acc) > 0 ? m.finding.level : acc),
+    "low",
+  );
+}
+
+/**
+ * Dissolves planned summaries into a higher-level summary's member list, in
+ * deterministic id order, until the remaining reserved summaries fit.
+ *
+ * This is the flattening rule, and it exists so a reserved summary can never
+ * itself exceed a cap. Members go in as the ORIGINAL CANDIDATES, so nothing is
+ * ever nested and no member is counted twice.
+ */
+function flattenUntilSlotsAvailable(
+  summaries: Map<string, readonly Candidate[]>,
+  eligibleIds: readonly string[],
+  into: Candidate[],
+  cap: number,
+  reservedCount: () => number,
+): void {
+  for (const id of [...eligibleIds].sort()) {
+    if (cap - reservedCount() - 1 >= 0) {
+      return;
+    }
+    const members = summaries.get(id);
+    if (members === undefined) {
+      continue;
+    }
+    summaries.delete(id);
+    into.push(...members);
+  }
+}
+
+/** Reserves the low-tail slot, then fills the remaining low slots. */
+function reserveLowSlots(
+  individuals: readonly Candidate[],
+  summaries: Map<string, readonly Candidate[]>,
+): readonly Candidate[] {
+  const lowIndividuals = individuals.filter((c) => c.finding.level === "low");
+  const lowSummaryIds = [...summaries.keys()].filter(
+    (id) => plannedSummaryLevel(id, summaries.get(id) ?? []) === "low",
+  );
+  if (lowIndividuals.length + lowSummaryIds.length <= CLUSTER_CAP_LOW) {
+    return individuals;
+  }
+
+  const lowTailMembers: Candidate[] = [];
+  flattenUntilSlotsAvailable(
+    summaries,
+    lowSummaryIds,
+    lowTailMembers,
+    CLUSTER_CAP_LOW,
+    () =>
+      [...summaries.keys()].filter(
+        (id) => plannedSummaryLevel(id, summaries.get(id) ?? []) === "low",
+      ).length,
+  );
+
+  const survivingLowSummaries = [...summaries.keys()].filter(
+    (id) => plannedSummaryLevel(id, summaries.get(id) ?? []) === "low",
+  ).length;
+  const slots = Math.max(0, CLUSTER_CAP_LOW - survivingLowSummaries - 1);
+
+  const sortedLows = sortCandidates(lowIndividuals);
+  const keep = new Set(sortedLows.slice(0, slots));
+  lowTailMembers.push(...sortedLows.slice(slots));
+  if (lowTailMembers.length > 0) {
+    summaries.set(LOW_TAIL_ID, lowTailMembers);
+  }
+  return individuals.filter((c) => c.finding.level !== "low" || keep.has(c));
+}
+
+/** Reserves the total-tail slot, then fills the remaining total slots. */
+function reserveTotalSlots(
+  individuals: readonly Candidate[],
+  summaries: Map<string, readonly Candidate[]>,
+): readonly Candidate[] {
+  if (individuals.length + summaries.size <= CLUSTER_CAP_TOTAL) {
+    return individuals;
+  }
+
+  const tailMembers: Candidate[] = [];
+  flattenUntilSlotsAvailable(
+    summaries,
+    [...summaries.keys()],
+    tailMembers,
+    CLUSTER_CAP_TOTAL,
+    () => summaries.size,
+  );
+
+  const slots = Math.max(0, CLUSTER_CAP_TOTAL - summaries.size - 1);
+  const sorted = sortCandidates(individuals);
+  tailMembers.push(...sorted.slice(slots));
+  if (tailMembers.length > 0) {
+    summaries.set(TOTAL_TAIL_ID, tailMembers);
+  }
+  return sorted.slice(0, slots);
+}
+
+/**
+ * Partition 2: candidates to terminal outputs.
+ *
+ * Summaries are produced here and never read back as cap inputs, which is the
+ * structural property the previous four-pass pipeline could not provide.
+ */
+function planClusters(candidates: readonly Candidate[]): ClusterPlan {
+  const byCategory = new Map<string, Candidate[]>();
+  for (const c of candidates) {
+    const arr = byCategory.get(c.finding.category);
+    if (arr === undefined) {
+      byCategory.set(c.finding.category, [c]);
+    } else {
+      arr.push(c);
+    }
+  }
+
+  let individuals: readonly Candidate[] = [];
+  const summaries = new Map<string, readonly Candidate[]>();
+  const kept: Candidate[] = [];
+  for (const category of [...byCategory.keys()].sort()) {
+    const group = byCategory.get(category) ?? [];
     if (group.length <= CLUSTER_CAP_PER_CATEGORY) {
-      output.push(...group);
+      kept.push(...group);
       continue;
     }
-    // Sort the group by the locked finding order, take first (cap - 1),
-    // cluster the rest into ONE summary.
-    const sorted = [...group].sort(compareFindings);
-    const keep = sorted.slice(0, CLUSTER_CAP_PER_CATEGORY - 1);
-    const drop = sorted.slice(CLUSTER_CAP_PER_CATEGORY - 1);
-    output.push(...keep, buildClusterSummary(`cluster.${category}-tail`, drop));
-  }
-  return output;
-}
-
-/**
- * Pass 3 — low-finding global cap. If > CLUSTER_CAP_LOW low findings
- * remain after pass 2, keep the first (CLUSTER_CAP_LOW - 1) by sort order
- * and replace the rest with ONE `cluster.low-tail` summary.
- *
- * Non-low findings pass through untouched.
- */
-function applyLowCap(findings: readonly DetectorResult[]): DetectorResult[] {
-  const lows = findings.filter((f) => f.level === "low");
-  if (lows.length <= CLUSTER_CAP_LOW) return [...findings];
-  const sortedLows = [...lows].sort(compareFindings);
-  const keepLows = new Set(sortedLows.slice(0, CLUSTER_CAP_LOW - 1));
-  const dropLows = sortedLows.slice(CLUSTER_CAP_LOW - 1);
-  const output: DetectorResult[] = [];
-  let droppedSummaryAdded = false;
-  for (const f of findings) {
-    if (f.level !== "low") {
-      output.push(f);
-      continue;
+    const summaryId = `${SYNTHETIC_CLUSTER_PREFIX}.${category}-tail`;
+    if (RESERVED_SUMMARY_IDS.includes(summaryId)) {
+      // A category literally named `low` or named so that its tail id collides
+      // with a reserved one would make two different summaries share an id,
+      // and the derivation binding is keyed on that id.
+      throw new Error(
+        `category ${JSON.stringify(category)} produces the reserved summary id ${JSON.stringify(summaryId)}`,
+      );
     }
-    if (keepLows.has(f)) {
-      output.push(f);
-    } else if (!droppedSummaryAdded) {
-      output.push(buildClusterSummary("cluster.low-tail", dropLows));
-      droppedSummaryAdded = true;
-    }
-    // else: dropped as an individual finding. Safe ONLY because the summary
-    // above carries the union of every dropped member's affected_paths.
+    const sorted = sortCandidates(group);
+    kept.push(...sorted.slice(0, CLUSTER_CAP_PER_CATEGORY - 1));
+    summaries.set(summaryId, sorted.slice(CLUSTER_CAP_PER_CATEGORY - 1));
   }
-  return output;
+  individuals = kept;
+  individuals = reserveLowSlots(individuals, summaries);
+  individuals = reserveTotalSlots(individuals, summaries);
+  return { individuals, summaries };
+}
+
+/** Groups a summary's members into sorted, deduplicated, counted sources. */
+function deriveSources(members: readonly Candidate[]): readonly DerivationSource[] {
+  const counts = new Map<string, number>();
+  for (const m of members) {
+    counts.set(m.finding.id, (counts.get(m.finding.id) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([rule_id, finding_count]) => ({ rule_id, finding_count }));
 }
 
 /**
- * Pass 4 — total cap. If > CLUSTER_CAP_TOTAL findings remain after passes
- * 1-3, keep the first (CLUSTER_CAP_TOTAL - 1) by sort order and replace
- * the rest with ONE `cluster.tail` summary.
+ * Clusters findings into the two streams, with the bindings between them.
+ *
+ * Replaces the four-pass `clusterFindings`. The post-conditions below are
+ * assertions rather than comments, because every one of them is a property the
+ * previous implementation silently violated or could not express.
  */
-function applyTotalCap(findings: readonly DetectorResult[]): DetectorResult[] {
-  if (findings.length <= CLUSTER_CAP_TOTAL) return [...findings];
-  const sorted = [...findings].sort(compareFindings);
-  const keep = sorted.slice(0, CLUSTER_CAP_TOTAL - 1);
-  const drop = sorted.slice(CLUSTER_CAP_TOTAL - 1);
-  return [...keep, buildClusterSummary("cluster.tail", drop)];
-}
+export function clusterFindings(findings: readonly DetectorResult[]): ClusteringOutcome {
+  const candidates = dedupToCandidates(findings);
 
-/**
- * D40's full 4-pass post-process pipeline. Caller is expected to invoke
- * `sortFindings` on the result to produce the final byte-stable ordering.
- *
- * Passes (LOCKED order):
- *   1. Identity-based dedup
- *   2. Per-category cap (≤30 = 29 + 1 summary)
- *   3. Low-finding global cap (≤20 = 19 + 1 summary)
- *   4. Total cap (≤90 = 89 + 1 summary)
- *
- * Cluster summaries are EvidenceSchema-compliant: each entry carries
- * `detail` (non-blank), and where file context exists, `file` (canonical
- * relative POSIX path).
- *
- * Cluster-summary findings carry `category: "summary"`. Their `level` is
- * `"low"` for `cluster.low-tail` (by definition) and `max(...clustered)`
- * for the other two. When level ∈ {"high", "critical"}, `recommendation`
- * is populated from the first 3 distinct recommendations of clustered
- * findings, joined and truncated to CLUSTER_RECOMMENDATION_CAP chars,
- * satisfying M B's CheckResultSchema refine.
- *
- * M 0.8.0 step 6: every output finding carries a complete `affected_paths`,
- * whether it passed through untouched, absorbed a duplicate's paths, or was
- * synthesized as a summary. No output carries a `finding_id` — identity is
- * the engine's job, after this pipeline has finished changing path sets.
- */
-export function clusterFindings(findings: readonly DetectorResult[]): DetectorResult[] {
-  const afterDedup = dedupByIdentity(findings);
-  const afterCategoryCap = applyPerCategoryCap(afterDedup);
-  const afterLowCap = applyLowCap(afterCategoryCap);
-  const afterTotalCap = applyTotalCap(afterLowCap);
-  return afterTotalCap;
+  // Partition 1: raw -> candidates, exactly once each.
+  const rawAccounted = candidates.reduce((sum, c) => sum + c.rawCount, 0);
+  if (rawAccounted !== findings.length) {
+    throw new Error(
+      `clustering partition 1 broken: ${rawAccounted} raw findings accounted for, ${findings.length} supplied`,
+    );
+  }
+
+  const plan = planClusters(candidates);
+
+  // Partition 2: candidates -> terminal outputs, exactly once each.
+  const terminals = new Set<Candidate>();
+  let duplicated: Candidate | undefined;
+  const claim = (c: Candidate): void => {
+    if (terminals.has(c)) {
+      duplicated = c;
+    }
+    terminals.add(c);
+  };
+  for (const c of plan.individuals) claim(c);
+  for (const members of plan.summaries.values()) for (const c of members) claim(c);
+  if (duplicated !== undefined) {
+    throw new Error(
+      `clustering partition 2 broken: candidate ${JSON.stringify(duplicated.finding.id)} terminates more than once`,
+    );
+  }
+  if (terminals.size !== candidates.length) {
+    throw new Error(
+      `clustering partition 2 broken: ${terminals.size} candidates terminated, ${candidates.length} planned`,
+    );
+  }
+
+  // Step 6: materialize only now.
+  const summaryIds = [...plan.summaries.keys()].sort();
+  const summaryFindings = summaryIds.map((id) =>
+    buildClusterSummary(
+      id,
+      (plan.summaries.get(id) ?? []).map((c) => c.finding),
+    ),
+  );
+  const reportFindings = [...plan.individuals.map((c) => c.finding), ...summaryFindings];
+
+  const derivations: SummaryDerivation[] = summaryIds.map((id) => {
+    const members = plan.summaries.get(id) ?? [];
+    const sources = deriveSources(members);
+    const summed = sources.reduce((sum, s) => sum + s.finding_count, 0);
+    if (summed !== members.length) {
+      throw new Error(
+        `derivation for ${JSON.stringify(id)} is incomplete: sources sum to ${summed}, ${members.length} members`,
+      );
+    }
+    if (sources.length === 0) {
+      throw new Error(`derivation for ${JSON.stringify(id)} has no sources`);
+    }
+    return {
+      summary_rule_id: id,
+      derivation_version: DERIVATION_VERSION,
+      member_count: members.length,
+      sources,
+    };
+  });
+
+  // No individual may carry a synthetic id: only this stage mints them.
+  for (const c of plan.individuals) {
+    if (isClusterRuleId(c.finding.id)) {
+      throw new Error(
+        `a detector emitted the reserved synthetic rule id ${JSON.stringify(c.finding.id)}`,
+      );
+    }
+  }
+
+  // The schema caps are refines on ReportFile, so a planning bug must throw
+  // here rather than produce a report that cannot be written.
+  const lowCount = reportFindings.filter((f) => f.level === "low").length;
+  if (lowCount > CLUSTER_CAP_LOW) {
+    throw new Error(`clustering left ${lowCount} low findings, cap is ${CLUSTER_CAP_LOW}`);
+  }
+  if (reportFindings.length > CLUSTER_CAP_TOTAL) {
+    throw new Error(
+      `clustering left ${reportFindings.length} findings, cap is ${CLUSTER_CAP_TOTAL}`,
+    );
+  }
+
+  return {
+    raw_results: { kind: "raw", findings },
+    report_results: { kind: "report", findings: reportFindings },
+    derivations,
+    candidate_count: candidates.length,
+  };
 }

@@ -202,7 +202,7 @@ const noFrameworkCtx = (files: readonly ChangedFileInput[]) => ctxFor(files, [])
 // DANGER_TERM_SMOKE_CASES — all-term smoke matrix
 //
 // One row per entry in MIGRATION_DANGER_TERMS. Each row asserts:
-//   expect(result.results.some((r) => r.id === `migration.danger-term.${id}`)).toBe(true)
+//   expect(result.report_results.findings.some((r) => r.id === `migration.danger-term.${id}`)).toBe(true)
 //
 // Lines deliberately use realistic syntax for the ecosystem
 // (Schema::dropTable for Laravel, drop_table for Rails, etc.) and
@@ -514,7 +514,7 @@ describe("migrationsCheck — scope gate (database-category files only)", () => 
         ]),
       ]),
     );
-    expect(result.results.length).toBeGreaterThan(0);
+    expect(result.report_results.findings.length).toBeGreaterThan(0);
   });
 
   it("non-DB file (no path-classifier match) → 0 findings", () => {
@@ -526,7 +526,7 @@ describe("migrationsCheck — scope gate (database-category files only)", () => 
         ]),
       ]),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("DB-shaped path but no matching framework detected → 0 findings (framework gate)", () => {
@@ -538,7 +538,7 @@ describe("migrationsCheck — scope gate (database-category files only)", () => 
         ]),
       ]),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("binary DB file → 0 findings (early skip)", () => {
@@ -546,7 +546,7 @@ describe("migrationsCheck — scope gate (database-category files only)", () => 
       [migrationsCheck],
       laravelCtx([binaryFile("database/migrations/2026_01_01_drop.php")]),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("empty addedLines on a DB file → 0 findings (early skip)", () => {
@@ -554,7 +554,7 @@ describe("migrationsCheck — scope gate (database-category files only)", () => 
       [migrationsCheck],
       laravelCtx([pathOnly("database/migrations/2026_01_01_drop.php")]),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 });
 
@@ -582,7 +582,7 @@ describe("migrationsCheck — Rule 1: all-term smoke matrix", () => {
     const file = withAddedLines(path, [{ line: 1, text: line }]);
     const result = runChecks([migrationsCheck], ctxFor([file], frameworks));
     expect(
-      result.results.some((r) => r.id === `migration.danger-term.${id}`),
+      result.report_results.findings.some((r) => r.id === `migration.danger-term.${id}`),
       `Expected term '${id}' to fire on '${line}' (path '${path}', frameworks ${JSON.stringify(frameworks)})`,
     ).toBe(true);
   });
@@ -602,7 +602,9 @@ describe("migrationsCheck — sql.truncate negative-lookahead lock", () => {
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.sql.truncate")).toBe(true);
+    expect(
+      result.report_results.findings.some((r) => r.id === "migration.danger-term.sql.truncate"),
+    ).toBe(true);
   });
 
   it("B (MANDATORY): '$model->truncate();' → ONLY laravel.truncate fires, NOT sql.truncate", () => {
@@ -622,10 +624,12 @@ describe("migrationsCheck — sql.truncate negative-lookahead lock", () => {
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.laravel.truncate")).toBe(
-      true,
-    );
-    expect(result.results.some((r) => r.id === "migration.danger-term.sql.truncate")).toBe(false);
+    expect(
+      result.report_results.findings.some((r) => r.id === "migration.danger-term.laravel.truncate"),
+    ).toBe(true);
+    expect(
+      result.report_results.findings.some((r) => r.id === "migration.danger-term.sql.truncate"),
+    ).toBe(false);
   });
 
   it("bare 'truncate();' (no '->' prefix, no TABLE follow) → NEITHER rule fires", () => {
@@ -640,10 +644,12 @@ describe("migrationsCheck — sql.truncate negative-lookahead lock", () => {
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.laravel.truncate")).toBe(
-      false,
-    );
-    expect(result.results.some((r) => r.id === "migration.danger-term.sql.truncate")).toBe(false);
+    expect(
+      result.report_results.findings.some((r) => r.id === "migration.danger-term.laravel.truncate"),
+    ).toBe(false);
+    expect(
+      result.report_results.findings.some((r) => r.id === "migration.danger-term.sql.truncate"),
+    ).toBe(false);
   });
 });
 
@@ -661,12 +667,16 @@ describe("migrationsCheck — fileExtensions scoping (cross-ecosystem identifier
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.laravel.drop-table")).toBe(
-      true,
-    );
-    expect(result.results.some((r) => r.id === "migration.danger-term.sequelize.drop-table")).toBe(
-      false,
-    );
+    expect(
+      result.report_results.findings.some(
+        (r) => r.id === "migration.danger-term.laravel.drop-table",
+      ),
+    ).toBe(true);
+    expect(
+      result.report_results.findings.some(
+        (r) => r.id === "migration.danger-term.sequelize.drop-table",
+      ),
+    ).toBe(false);
   });
 
   it("D: Sequelize .ts with 'dropTable' under [sequelize] → ONLY sequelize.drop-table, NOT laravel.drop-table", () => {
@@ -678,12 +688,16 @@ describe("migrationsCheck — fileExtensions scoping (cross-ecosystem identifier
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.sequelize.drop-table")).toBe(
-      true,
-    );
-    expect(result.results.some((r) => r.id === "migration.danger-term.laravel.drop-table")).toBe(
-      false,
-    );
+    expect(
+      result.report_results.findings.some(
+        (r) => r.id === "migration.danger-term.sequelize.drop-table",
+      ),
+    ).toBe(true);
+    expect(
+      result.report_results.findings.some(
+        (r) => r.id === "migration.danger-term.laravel.drop-table",
+      ),
+    ).toBe(false);
   });
 
   it("TypeORM .ts with 'dropTable' under [typeorm] → ONLY sequelize.drop-table (shared term), NOT laravel.drop-table", () => {
@@ -701,12 +715,16 @@ describe("migrationsCheck — fileExtensions scoping (cross-ecosystem identifier
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.sequelize.drop-table")).toBe(
-      true,
-    );
-    expect(result.results.some((r) => r.id === "migration.danger-term.laravel.drop-table")).toBe(
-      false,
-    );
+    expect(
+      result.report_results.findings.some(
+        (r) => r.id === "migration.danger-term.sequelize.drop-table",
+      ),
+    ).toBe(true);
+    expect(
+      result.report_results.findings.some(
+        (r) => r.id === "migration.danger-term.laravel.drop-table",
+      ),
+    ).toBe(false);
   });
 
   it("Laravel Artisan command 'MIGRATE:FRESH' (uppercase) → does NOT match laravel.migrate-fresh (case-sensitive)", () => {
@@ -722,9 +740,11 @@ describe("migrationsCheck — fileExtensions scoping (cross-ecosystem identifier
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.laravel.migrate-fresh")).toBe(
-      false,
-    );
+    expect(
+      result.report_results.findings.some(
+        (r) => r.id === "migration.danger-term.laravel.migrate-fresh",
+      ),
+    ).toBe(false);
   });
 });
 
@@ -745,10 +765,14 @@ describe("migrationsCheck — Rule 2: missing-down positive (new + destructive +
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.laravel.drop-table")).toBe(
+    expect(
+      result.report_results.findings.some(
+        (r) => r.id === "migration.danger-term.laravel.drop-table",
+      ),
+    ).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "migration.missing-down")).toBe(
       true,
     );
-    expect(result.results.some((r) => r.id === "migration.missing-down")).toBe(true);
   });
 
   it("new Rails migration with drop_table + no def down → missing-down fires (RAILS COVERAGE)", () => {
@@ -768,10 +792,12 @@ describe("migrationsCheck — Rule 2: missing-down positive (new + destructive +
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.rails.drop-table")).toBe(
+    expect(
+      result.report_results.findings.some((r) => r.id === "migration.danger-term.rails.drop-table"),
+    ).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "migration.missing-down")).toBe(
       true,
     );
-    expect(result.results.some((r) => r.id === "migration.missing-down")).toBe(true);
   });
 
   it("new Sequelize .ts migration with dropTable + no down() → missing-down fires", () => {
@@ -785,10 +811,14 @@ describe("migrationsCheck — Rule 2: missing-down positive (new + destructive +
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.sequelize.drop-table")).toBe(
+    expect(
+      result.report_results.findings.some(
+        (r) => r.id === "migration.danger-term.sequelize.drop-table",
+      ),
+    ).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "migration.missing-down")).toBe(
       true,
     );
-    expect(result.results.some((r) => r.id === "migration.missing-down")).toBe(true);
   });
 });
 
@@ -810,10 +840,14 @@ describe("migrationsCheck — Rule 2: missing-down cancellation (down() definiti
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.laravel.drop-table")).toBe(
-      true,
+    expect(
+      result.report_results.findings.some(
+        (r) => r.id === "migration.danger-term.laravel.drop-table",
+      ),
+    ).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "migration.missing-down")).toBe(
+      false,
     );
-    expect(result.results.some((r) => r.id === "migration.missing-down")).toBe(false);
   });
 
   it("L: Rails 'def down' cancels missing-down (RAILS COVERAGE)", () => {
@@ -837,10 +871,12 @@ describe("migrationsCheck — Rule 2: missing-down cancellation (down() definiti
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.rails.drop-table")).toBe(
-      true,
+    expect(
+      result.report_results.findings.some((r) => r.id === "migration.danger-term.rails.drop-table"),
+    ).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "migration.missing-down")).toBe(
+      false,
     );
-    expect(result.results.some((r) => r.id === "migration.missing-down")).toBe(false);
   });
 
   it("Rails 'def self.down' cancels missing-down (RAILS COVERAGE — class-method form)", () => {
@@ -859,10 +895,12 @@ describe("migrationsCheck — Rule 2: missing-down cancellation (down() definiti
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.rails.drop-table")).toBe(
-      true,
+    expect(
+      result.report_results.findings.some((r) => r.id === "migration.danger-term.rails.drop-table"),
+    ).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "migration.missing-down")).toBe(
+      false,
     );
-    expect(result.results.some((r) => r.id === "migration.missing-down")).toBe(false);
   });
 
   it("Sequelize/TS class method 'async down(qi): Promise<void> {' cancels missing-down", () => {
@@ -881,10 +919,14 @@ describe("migrationsCheck — Rule 2: missing-down cancellation (down() definiti
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.sequelize.drop-table")).toBe(
-      true,
+    expect(
+      result.report_results.findings.some(
+        (r) => r.id === "migration.danger-term.sequelize.drop-table",
+      ),
+    ).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "migration.missing-down")).toBe(
+      false,
     );
-    expect(result.results.some((r) => r.id === "migration.missing-down")).toBe(false);
   });
 
   it("Sequelize object property 'down: async function (qi) {' cancels missing-down", () => {
@@ -903,10 +945,14 @@ describe("migrationsCheck — Rule 2: missing-down cancellation (down() definiti
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.sequelize.drop-table")).toBe(
-      true,
+    expect(
+      result.report_results.findings.some(
+        (r) => r.id === "migration.danger-term.sequelize.drop-table",
+      ),
+    ).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "migration.missing-down")).toBe(
+      false,
     );
-    expect(result.results.some((r) => r.id === "migration.missing-down")).toBe(false);
   });
 
   it("Sequelize object property 'down: async (qi) => {' cancels missing-down", () => {
@@ -925,10 +971,14 @@ describe("migrationsCheck — Rule 2: missing-down cancellation (down() definiti
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.sequelize.drop-table")).toBe(
-      true,
+    expect(
+      result.report_results.findings.some(
+        (r) => r.id === "migration.danger-term.sequelize.drop-table",
+      ),
+    ).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "migration.missing-down")).toBe(
+      false,
     );
-    expect(result.results.some((r) => r.id === "migration.missing-down")).toBe(false);
   });
 
   it("H: 'module.exports.down = async (qi) => ...' cancels missing-down (CommonJS export pattern)", () => {
@@ -945,10 +995,14 @@ describe("migrationsCheck — Rule 2: missing-down cancellation (down() definiti
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.sequelize.drop-table")).toBe(
-      true,
+    expect(
+      result.report_results.findings.some(
+        (r) => r.id === "migration.danger-term.sequelize.drop-table",
+      ),
+    ).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "migration.missing-down")).toBe(
+      false,
     );
-    expect(result.results.some((r) => r.id === "migration.missing-down")).toBe(false);
   });
 
   it("'exports.down = function () {' cancels missing-down (CommonJS individual export variant)", () => {
@@ -965,10 +1019,14 @@ describe("migrationsCheck — Rule 2: missing-down cancellation (down() definiti
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.sequelize.drop-table")).toBe(
-      true,
+    expect(
+      result.report_results.findings.some(
+        (r) => r.id === "migration.danger-term.sequelize.drop-table",
+      ),
+    ).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "migration.missing-down")).toBe(
+      false,
     );
-    expect(result.results.some((r) => r.id === "migration.missing-down")).toBe(false);
   });
 
   it("I: 'export const down = async (qi) => ...' cancels missing-down (ES module const arrow)", () => {
@@ -985,10 +1043,14 @@ describe("migrationsCheck — Rule 2: missing-down cancellation (down() definiti
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.sequelize.drop-table")).toBe(
-      true,
+    expect(
+      result.report_results.findings.some(
+        (r) => r.id === "migration.danger-term.sequelize.drop-table",
+      ),
+    ).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "migration.missing-down")).toBe(
+      false,
     );
-    expect(result.results.some((r) => r.id === "migration.missing-down")).toBe(false);
   });
 
   it("J: 'export async function down(qi) {' cancels missing-down (ES module named function export)", () => {
@@ -1005,10 +1067,14 @@ describe("migrationsCheck — Rule 2: missing-down cancellation (down() definiti
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.sequelize.drop-table")).toBe(
-      true,
+    expect(
+      result.report_results.findings.some(
+        (r) => r.id === "migration.danger-term.sequelize.drop-table",
+      ),
+    ).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "migration.missing-down")).toBe(
+      false,
     );
-    expect(result.results.some((r) => r.id === "migration.missing-down")).toBe(false);
   });
 
   it("'export function down(qi) {' cancels missing-down (sync ES module named function export)", () => {
@@ -1025,10 +1091,14 @@ describe("migrationsCheck — Rule 2: missing-down cancellation (down() definiti
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.sequelize.drop-table")).toBe(
-      true,
+    expect(
+      result.report_results.findings.some(
+        (r) => r.id === "migration.danger-term.sequelize.drop-table",
+      ),
+    ).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "migration.missing-down")).toBe(
+      false,
     );
-    expect(result.results.some((r) => r.id === "migration.missing-down")).toBe(false);
   });
 });
 
@@ -1051,10 +1121,14 @@ describe("migrationsCheck — Rule 2: missing-down comment-safe (anchored-patter
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.laravel.drop-table")).toBe(
+    expect(
+      result.report_results.findings.some(
+        (r) => r.id === "migration.danger-term.laravel.drop-table",
+      ),
+    ).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "migration.missing-down")).toBe(
       true,
     );
-    expect(result.results.some((r) => r.id === "migration.missing-down")).toBe(true);
   });
 
   it("'// down() {' comment does NOT cancel missing-down", () => {
@@ -1069,10 +1143,14 @@ describe("migrationsCheck — Rule 2: missing-down comment-safe (anchored-patter
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.sequelize.drop-table")).toBe(
+    expect(
+      result.report_results.findings.some(
+        (r) => r.id === "migration.danger-term.sequelize.drop-table",
+      ),
+    ).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "migration.missing-down")).toBe(
       true,
     );
-    expect(result.results.some((r) => r.id === "migration.missing-down")).toBe(true);
   });
 
   it("'    # def down' comment (Ruby-style) does NOT cancel missing-down (RAILS COVERAGE)", () => {
@@ -1091,10 +1169,12 @@ describe("migrationsCheck — Rule 2: missing-down comment-safe (anchored-patter
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.rails.drop-table")).toBe(
+    expect(
+      result.report_results.findings.some((r) => r.id === "migration.danger-term.rails.drop-table"),
+    ).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "migration.missing-down")).toBe(
       true,
     );
-    expect(result.results.some((r) => r.id === "migration.missing-down")).toBe(true);
   });
 });
 
@@ -1119,8 +1199,12 @@ describe("migrationsCheck — Rule 2: missing-down extension/exclusion/status ga
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.sql.drop-table")).toBe(true);
-    expect(result.results.some((r) => r.id === "migration.missing-down")).toBe(false);
+    expect(
+      result.report_results.findings.some((r) => r.id === "migration.danger-term.sql.drop-table"),
+    ).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "migration.missing-down")).toBe(
+      false,
+    );
   });
 
   it("F: Django .py with 'migrations.RunSQL(\"DROP TABLE users\")' → danger-term fires, NO missing-down", () => {
@@ -1135,10 +1219,14 @@ describe("migrationsCheck — Rule 2: missing-down extension/exclusion/status ga
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.django.runsql-drop")).toBe(
-      true,
+    expect(
+      result.report_results.findings.some(
+        (r) => r.id === "migration.danger-term.django.runsql-drop",
+      ),
+    ).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "migration.missing-down")).toBe(
+      false,
     );
-    expect(result.results.some((r) => r.id === "migration.missing-down")).toBe(false);
   });
 
   it("M: MODIFIED Laravel migration with DROP + no down() → danger-term fires, NO missing-down (status gate)", () => {
@@ -1154,10 +1242,14 @@ describe("migrationsCheck — Rule 2: missing-down extension/exclusion/status ga
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.laravel.drop-table")).toBe(
-      true,
+    expect(
+      result.report_results.findings.some(
+        (r) => r.id === "migration.danger-term.laravel.drop-table",
+      ),
+    ).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "migration.missing-down")).toBe(
+      false,
     );
-    expect(result.results.some((r) => r.id === "migration.missing-down")).toBe(false);
   });
 
   it("MODIFIED Rails migration with drop_table + no def down → danger-term fires, NO missing-down (RAILS COVERAGE — status gate)", () => {
@@ -1171,10 +1263,12 @@ describe("migrationsCheck — Rule 2: missing-down extension/exclusion/status ga
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.rails.drop-table")).toBe(
-      true,
+    expect(
+      result.report_results.findings.some((r) => r.id === "migration.danger-term.rails.drop-table"),
+    ).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "migration.missing-down")).toBe(
+      false,
     );
-    expect(result.results.some((r) => r.id === "migration.missing-down")).toBe(false);
   });
 });
 
@@ -1196,10 +1290,14 @@ describe("migrationsCheck — edge cases", () => {
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.laravel.drop-table")).toBe(
-      true,
+    expect(
+      result.report_results.findings.some(
+        (r) => r.id === "migration.danger-term.laravel.drop-table",
+      ),
+    ).toBe(true);
+    const finding = result.report_results.findings.find(
+      (r) => r.id === "migration.danger-term.laravel.drop-table",
     );
-    const finding = result.results.find((r) => r.id === "migration.danger-term.laravel.drop-table");
     expect(finding).toBeDefined();
     if (!finding) return;
     expect(finding.evidence[0]?.file).toBe("database/migrations/2026_01_01_drop.php");
@@ -1218,8 +1316,12 @@ describe("migrationsCheck — edge cases", () => {
         ]),
       ]),
     );
-    expect(result.results.some((r) => r.id === "migration.danger-term.sql.drop-table")).toBe(true);
-    expect(result.results.some((r) => r.id === "migration.danger-term.sql.cascade")).toBe(true);
+    expect(
+      result.report_results.findings.some((r) => r.id === "migration.danger-term.sql.drop-table"),
+    ).toBe(true);
+    expect(
+      result.report_results.findings.some((r) => r.id === "migration.danger-term.sql.cascade"),
+    ).toBe(true);
   });
 
   it("same danger term on MULTIPLE lines → multiple findings (one per line)", () => {
@@ -1234,7 +1336,7 @@ describe("migrationsCheck — edge cases", () => {
         ]),
       ]),
     );
-    const dropTableFindings = result.results.filter(
+    const dropTableFindings = result.report_results.findings.filter(
       (r) => r.id === "migration.danger-term.sql.drop-table",
     );
     expect(dropTableFindings).toHaveLength(2);
@@ -1254,7 +1356,7 @@ describe("migrationsCheck — edge cases", () => {
         ]),
       ]),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 });
 
@@ -1268,7 +1370,9 @@ describe("migrationsCheck — rename aliases (M 0.8.0 step 7)", () => {
       [migrationsCheck],
       railsCtx([renamedWithAddedLines(CURRENT, ORIGIN, DESTRUCTIVE)]),
     );
-    const finding = result.results.find((r) => r.id.startsWith("migration.danger-term."));
+    const finding = result.report_results.findings.find((r) =>
+      r.id.startsWith("migration.danger-term."),
+    );
     expect(finding).toBeDefined();
     // The GATE widened; identity did not.
     expect(finding?.affected_paths).toEqual([CURRENT]);
@@ -1279,6 +1383,6 @@ describe("migrationsCheck — rename aliases (M 0.8.0 step 7)", () => {
     // Proves the finding above came from the ALIAS, not because
     // lib/legacy/*.rb happens to match some database rule on its own.
     const result = runChecks([migrationsCheck], railsCtx([withAddedLines(CURRENT, DESTRUCTIVE)]));
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 });

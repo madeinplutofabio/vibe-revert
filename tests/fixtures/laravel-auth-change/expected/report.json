@@ -117,21 +117,25 @@
   },
   "rule_provenance": [
     {
+      "kind": "detector_rule",
       "rule_id": "path-classifier.laravel.auth-controllers",
       "detector_id": "path-classifier",
       "rule_version": 1
     },
     {
+      "kind": "detector_rule",
       "rule_id": "path-classifier.laravel.middleware",
       "detector_id": "path-classifier",
       "rule_version": 1
     },
     {
+      "kind": "detector_rule",
       "rule_id": "test-gap.laravel.auth-controllers",
       "detector_id": "test-gap",
       "rule_version": 1
     },
     {
+      "kind": "detector_rule",
       "rule_id": "test-gap.laravel.middleware",
       "detector_id": "test-gap",
       "rule_version": 1

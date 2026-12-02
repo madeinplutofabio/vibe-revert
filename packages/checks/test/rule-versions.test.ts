@@ -84,7 +84,7 @@ const EMITTING_CONTEXTS: readonly CheckContext[] = [
 function allEmittedIds(): readonly string[] {
   const ids = new Set<string>();
   for (const context of EMITTING_CONTEXTS) {
-    for (const finding of runChecks([...BUILTIN_CHECKS], context).results) {
+    for (const finding of runChecks([...BUILTIN_CHECKS], context).report_results.findings) {
       ids.add(finding.id);
     }
   }

@@ -62,7 +62,12 @@ function makeBlockerReport(): ReportFile {
     // tests, and no assertion depends on the attribution being exact.
     // M 0.9.0 step 13. This fixture cites exactly one rule.
     rule_provenance: [
-      { rule_id: "secrets.regex.aws-key", detector_id: "secrets.regex", rule_version: 1 },
+      {
+        kind: "detector_rule",
+        rule_id: "secrets.regex.aws-key",
+        detector_id: "secrets.regex",
+        rule_version: 1,
+      },
     ],
   };
 }

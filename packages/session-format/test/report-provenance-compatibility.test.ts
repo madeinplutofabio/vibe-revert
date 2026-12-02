@@ -102,6 +102,7 @@ describe("the any-version reader normalizes 1.0 upward", () => {
       ...legacy,
       schema_version: REPORT_FILE_SCHEMA_VERSION,
       rule_provenance: ruleIds.map((rule_id) => ({
+        kind: "detector_rule" as const,
         rule_id,
         detector_id: "x",
         rule_version: 1,
@@ -143,7 +144,12 @@ describe("rule_provenance coverage is exact in both directions", () => {
   const legacy = REPORT_1_0 as Record<string, unknown>;
   const ruleIds = [...new Set(RAW.report.results.map((r) => r.id))].sort();
   const entriesFor = (ids: readonly string[]) =>
-    ids.map((rule_id) => ({ rule_id, detector_id: "x", rule_version: 1 }));
+    ids.map((rule_id) => ({
+      kind: "detector_rule" as const,
+      rule_id,
+      detector_id: "x",
+      rule_version: 1,
+    }));
   const as1_1 = (provenance: unknown) => ({
     ...legacy,
     schema_version: REPORT_FILE_SCHEMA_VERSION,
@@ -174,7 +180,9 @@ describe("rule_provenance coverage is exact in both directions", () => {
   });
 
   it("rejects a non-positive or fractional rule_version", () => {
-    const bad = (v: number) => [{ rule_id: "a.b", detector_id: "a", rule_version: v }];
+    const bad = (v: number) => [
+      { kind: "detector_rule" as const, rule_id: "a.b", detector_id: "a", rule_version: v },
+    ];
     expect(RuleProvenanceSchema.safeParse(bad(0)).success).toBe(false);
     expect(RuleProvenanceSchema.safeParse(bad(-1)).success).toBe(false);
     expect(RuleProvenanceSchema.safeParse(bad(1.5)).success).toBe(false);
@@ -183,8 +191,110 @@ describe("rule_provenance coverage is exact in both directions", () => {
   it("rejects an unknown key on an entry", () => {
     expect(
       RuleProvenanceSchema.safeParse([
-        { rule_id: "a.b", detector_id: "a", rule_version: 1, extra: true },
+        { kind: "detector_rule", rule_id: "a.b", detector_id: "a", rule_version: 1, extra: true },
       ]).success,
     ).toBe(false);
+  });
+});
+
+// =============================================================================
+// The derived_summary arm (M 0.9.0 step 13 correction)
+// =============================================================================
+//
+// A clustered report cites synthetic rule ids that belong to no detector. The
+// flat shape could not describe them, and the producer crashed rather than
+// degrading: see `RuleProvenanceEntrySchema`. These assertions pin what the
+// union accepts, and every rejection below is a way for a derivation to make a
+// claim its own numbers do not support.
+
+describe("a derived summary's provenance entry", () => {
+  const source = (rule_id: string, finding_count: number) => ({
+    rule_id,
+    detector_id: rule_id.split(".")[0] ?? rule_id,
+    rule_version: 1,
+    finding_count,
+  });
+  const summary = (overrides: Record<string, unknown> = {}) => [
+    {
+      kind: "derived_summary",
+      rule_id: "cluster.low-tail",
+      derivation_version: 1,
+      member_count: 5,
+      sources: [source("dependencies.new-dependencies", 2), source("test-gap.missing", 3)],
+      ...overrides,
+    },
+  ];
+
+  it("accepts a well-formed one", () => {
+    expect(RuleProvenanceSchema.safeParse(summary()).success).toBe(true);
+  });
+
+  it("rejects a member_count that its sources do not sum to", () => {
+    // The completeness evidence is the SUM. A summary claiming more members
+    // than its sources account for is a derivation that lost a source, and a
+    // summary claiming fewer is one that double-counted.
+    expect(RuleProvenanceSchema.safeParse(summary({ member_count: 6 })).success).toBe(false);
+    expect(RuleProvenanceSchema.safeParse(summary({ member_count: 4 })).success).toBe(false);
+  });
+
+  it("rejects an empty source list", () => {
+    // A summary with no sources is a summary of nothing, which is exactly the
+    // shape a broken derivation would emit.
+    expect(RuleProvenanceSchema.safeParse(summary({ sources: [] })).success).toBe(false);
+  });
+
+  it("rejects unsorted or duplicated sources", () => {
+    expect(
+      RuleProvenanceSchema.safeParse(
+        summary({ sources: [source("test-gap.missing", 3), source("a.b", 2)] }),
+      ).success,
+    ).toBe(false);
+    expect(
+      RuleProvenanceSchema.safeParse(summary({ sources: [source("a.b", 2), source("a.b", 3)] }))
+        .success,
+    ).toBe(false);
+  });
+
+  it("rejects a zero or fractional finding_count on a source", () => {
+    expect(
+      RuleProvenanceSchema.safeParse(summary({ member_count: 2, sources: [source("a.b", 2)] }))
+        .success,
+    ).toBe(true);
+    expect(
+      RuleProvenanceSchema.safeParse(summary({ member_count: 0, sources: [source("a.b", 0)] }))
+        .success,
+    ).toBe(false);
+  });
+
+  it("rejects a MISSING discriminant, so there is no implicit arm", () => {
+    // Without the discriminator being required, an old flat entry would keep
+    // parsing and a reader could not tell a detector rule from a summary.
+    expect(
+      RuleProvenanceSchema.safeParse([{ rule_id: "a.b", detector_id: "a", rule_version: 1 }])
+        .success,
+    ).toBe(false);
+  });
+
+  it("refuses to mix the two arms' fields", () => {
+    // A detector rule carrying summary fields, and a summary carrying a
+    // rule_version, are both strict-object rejections. The arms describe
+    // different things and neither is a superset of the other.
+    expect(
+      RuleProvenanceSchema.safeParse([
+        { kind: "detector_rule", rule_id: "a.b", detector_id: "a", rule_version: 1, sources: [] },
+      ]).success,
+    ).toBe(false);
+    expect(RuleProvenanceSchema.safeParse(summary({ rule_version: 1 })).success).toBe(false);
+  });
+
+  it("sorts across arms by rule_id, not by arm", () => {
+    // One list, one ordering rule. A reader scanning for a rule id must not
+    // have to know which arm it landed in.
+    const mixed = [
+      { kind: "detector_rule" as const, rule_id: "a.b", detector_id: "a", rule_version: 1 },
+      ...summary(),
+    ];
+    expect(RuleProvenanceSchema.safeParse(mixed).success).toBe(true);
+    expect(RuleProvenanceSchema.safeParse([...mixed].reverse()).success).toBe(false);
   });
 });

@@ -559,8 +559,8 @@ describe("secretsCheck — per-pattern positive coverage", () => {
     const result = runChecks([secretsCheck], ctxFor([file]));
 
     // Exactly 1 finding — proves no accidental cross-pattern match.
-    expect(result.results).toHaveLength(1);
-    const finding = result.results[0];
+    expect(result.report_results.findings).toHaveLength(1);
+    const finding = result.report_results.findings[0];
     expect(finding).toBeDefined();
     if (!finding) return; // type narrowing
 
@@ -584,7 +584,7 @@ describe("secretsCheck — per-pattern positive coverage", () => {
     // Whole-finding redaction safety: the raw secret bytes must NOT
     // appear anywhere in the serialized finding (not in detail, not
     // in message, not in title, not in any future field).
-    expect(JSON.stringify(result.results)).not.toContain(rawSecret);
+    expect(JSON.stringify(result.report_results.findings)).not.toContain(rawSecret);
   });
 
   it("PEM private key (multi-line) → 1 critical finding", () => {
@@ -598,8 +598,8 @@ describe("secretsCheck — per-pattern positive coverage", () => {
     const file = pathOnly("src/key.pem", pemLines);
     const result = runChecks([secretsCheck], ctxFor([file]));
 
-    expect(result.results).toHaveLength(1);
-    const finding = result.results[0];
+    expect(result.report_results.findings).toHaveLength(1);
+    const finding = result.report_results.findings[0];
     expect(finding).toBeDefined();
     if (!finding) return;
 
@@ -632,13 +632,13 @@ describe("secretsCheck — entropy/placeholder suppression (channel A: DROPS ent
     // Flipped: the VALUE only. Same key, same path, same context.
     const file = pathOnly("src/config.ts", [{ line: 1, text: `STRIPE_SECRET=${DIVERSE_VALUE}` }]);
     const result = runChecks([secretsCheck], ctxFor([file]));
-    expect(result.results.length).toBeGreaterThan(0);
+    expect(result.report_results.findings.length).toBeGreaterThan(0);
   });
 
   it("STRIPE_SECRET=changeme (placeholder + fails length) → 0 findings", () => {
     const file = pathOnly("src/config.ts", [{ line: 1, text: "STRIPE_SECRET=changeme" }]);
     const result = runChecks([secretsCheck], ctxFor([file]));
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("STRIPE_SECRET=A7kLm9PqR2sTuV8wXy (18-char diverse, fails length cleanly while entropy stays > 4.0) → 0 findings", () => {
@@ -648,7 +648,7 @@ describe("secretsCheck — entropy/placeholder suppression (channel A: DROPS ent
     // Isolates the length gate as the sole failure mode.
     const file = pathOnly("src/config.ts", [{ line: 1, text: "STRIPE_SECRET=A7kLm9PqR2sTuV8wXy" }]);
     const result = runChecks([secretsCheck], ctxFor([file]));
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("STRIPE_SECRET=xxxxxxxxxxxxxxxxxxxx (20 chars repeated, fails entropy) → 0 findings", () => {
@@ -656,7 +656,7 @@ describe("secretsCheck — entropy/placeholder suppression (channel A: DROPS ent
       { line: 1, text: "STRIPE_SECRET=xxxxxxxxxxxxxxxxxxxx" },
     ]);
     const result = runChecks([secretsCheck], ctxFor([file]));
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 });
 
@@ -668,8 +668,8 @@ describe("secretsCheck — file suppression (channel B: DOWNGRADE to low)", () =
   it("secret in .env.example → finding at level 'low' (NOT critical)", () => {
     const file = pathOnly(".env.example", [{ line: 1, text: `STRIPE_SECRET=${DIVERSE_VALUE}` }]);
     const result = runChecks([secretsCheck], ctxFor([file]));
-    expect(result.results).toHaveLength(1);
-    expect(result.results[0]?.level).toBe("low");
+    expect(result.report_results.findings).toHaveLength(1);
+    expect(result.report_results.findings[0]?.level).toBe("low");
   });
 
   it("secret in apps/web/.env.example (nested) → finding at level 'low'", () => {
@@ -677,8 +677,8 @@ describe("secretsCheck — file suppression (channel B: DOWNGRADE to low)", () =
       { line: 1, text: `STRIPE_SECRET=${DIVERSE_VALUE}` },
     ]);
     const result = runChecks([secretsCheck], ctxFor([file]));
-    expect(result.results).toHaveLength(1);
-    expect(result.results[0]?.level).toBe("low");
+    expect(result.report_results.findings).toHaveLength(1);
+    expect(result.report_results.findings[0]?.level).toBe("low");
   });
 
   it("secret in config/foo.template → finding at level 'low'", () => {
@@ -686,8 +686,8 @@ describe("secretsCheck — file suppression (channel B: DOWNGRADE to low)", () =
       { line: 1, text: `STRIPE_SECRET=${DIVERSE_VALUE}` },
     ]);
     const result = runChecks([secretsCheck], ctxFor([file]));
-    expect(result.results).toHaveLength(1);
-    expect(result.results[0]?.level).toBe("low");
+    expect(result.report_results.findings).toHaveLength(1);
+    expect(result.report_results.findings[0]?.level).toBe("low");
   });
 
   it("POSITIVE CONTROL: same secret in src/config.ts (no suppression) → finding at level 'critical'", () => {
@@ -696,8 +696,8 @@ describe("secretsCheck — file suppression (channel B: DOWNGRADE to low)", () =
     // due to the file path.
     const file = pathOnly("src/config.ts", [{ line: 1, text: `STRIPE_SECRET=${DIVERSE_VALUE}` }]);
     const result = runChecks([secretsCheck], ctxFor([file]));
-    expect(result.results).toHaveLength(1);
-    expect(result.results[0]?.level).toBe("critical");
+    expect(result.report_results.findings).toHaveLength(1);
+    expect(result.report_results.findings[0]?.level).toBe("critical");
   });
 });
 
@@ -714,8 +714,8 @@ describe("secretsCheck — line suppression (channel B: DOWNGRADE to low)", () =
       },
     ]);
     const result = runChecks([secretsCheck], ctxFor([file]));
-    expect(result.results).toHaveLength(1);
-    expect(result.results[0]?.level).toBe("low");
+    expect(result.report_results.findings).toHaveLength(1);
+    expect(result.report_results.findings[0]?.level).toBe("low");
   });
 
   it("line with `// viberevert-allow` marker → finding at level 'low'", () => {
@@ -726,15 +726,15 @@ describe("secretsCheck — line suppression (channel B: DOWNGRADE to low)", () =
       },
     ]);
     const result = runChecks([secretsCheck], ctxFor([file]));
-    expect(result.results).toHaveLength(1);
-    expect(result.results[0]?.level).toBe("low");
+    expect(result.report_results.findings).toHaveLength(1);
+    expect(result.report_results.findings[0]?.level).toBe("low");
   });
 
   it("POSITIVE CONTROL: same secret, line without marker → finding at level 'critical'", () => {
     const file = pathOnly("src/config.ts", [{ line: 1, text: `const X = "${STRIPE_FIXTURE}";` }]);
     const result = runChecks([secretsCheck], ctxFor([file]));
-    expect(result.results).toHaveLength(1);
-    expect(result.results[0]?.level).toBe("critical");
+    expect(result.report_results.findings).toHaveLength(1);
+    expect(result.report_results.findings[0]?.level).toBe("critical");
   });
 });
 
@@ -769,8 +769,8 @@ describe("secretsCheck — PEM cross-line suppression", () => {
       { line: 13, text: "// viberevert-allow" },
     ]);
     const result = runChecks([secretsCheck], ctxFor([file]));
-    expect(result.results).toHaveLength(1);
-    expect(result.results[0]?.level).toBe("critical");
+    expect(result.report_results.findings).toHaveLength(1);
+    expect(result.report_results.findings[0]?.level).toBe("critical");
   });
 
   it("marker on line 10 (BEGIN line, INSIDE span) → finding at level 'low'", () => {
@@ -783,8 +783,8 @@ describe("secretsCheck — PEM cross-line suppression", () => {
       { line: 12, text: "-----END PRIVATE KEY-----" },
     ]);
     const result = runChecks([secretsCheck], ctxFor([file]));
-    expect(result.results).toHaveLength(1);
-    expect(result.results[0]?.level).toBe("low");
+    expect(result.report_results.findings).toHaveLength(1);
+    expect(result.report_results.findings[0]?.level).toBe("low");
   });
 
   it("marker on line 11 (middle, INSIDE span) → finding at level 'low'", () => {
@@ -794,8 +794,8 @@ describe("secretsCheck — PEM cross-line suppression", () => {
       { line: 12, text: "-----END PRIVATE KEY-----" },
     ]);
     const result = runChecks([secretsCheck], ctxFor([file]));
-    expect(result.results).toHaveLength(1);
-    expect(result.results[0]?.level).toBe("low");
+    expect(result.report_results.findings).toHaveLength(1);
+    expect(result.report_results.findings[0]?.level).toBe("low");
   });
 
   it("marker on line 12 (END line, INSIDE span) → finding at level 'low'", () => {
@@ -810,8 +810,8 @@ describe("secretsCheck — PEM cross-line suppression", () => {
       },
     ]);
     const result = runChecks([secretsCheck], ctxFor([file]));
-    expect(result.results).toHaveLength(1);
-    expect(result.results[0]?.level).toBe("low");
+    expect(result.report_results.findings).toHaveLength(1);
+    expect(result.report_results.findings[0]?.level).toBe("low");
   });
 });
 
@@ -834,8 +834,8 @@ describe("secretsCheck — D40 multi-occurrence uniqueness", () => {
     const file = pathOnly("src/code.ts", [{ line: 1, text: lineText }]);
     const result = runChecks([secretsCheck], ctxFor([file]));
 
-    expect(result.results).toHaveLength(2);
-    const details = result.results.map((r) => r.evidence[0]?.detail ?? "");
+    expect(result.report_results.findings).toHaveLength(2);
+    const details = result.report_results.findings.map((r) => r.evidence[0]?.detail ?? "");
     // One finding with occurrence 1, one with occurrence 2.
     expect(details.some((d) => d.includes("[occurrence 1, col "))).toBe(true);
     expect(details.some((d) => d.includes("[occurrence 2, col "))).toBe(true);
@@ -845,7 +845,7 @@ describe("secretsCheck — D40 multi-occurrence uniqueness", () => {
 
     // Whole-finding redaction safety: neither raw token in any field
     // of either finding.
-    const serialized = JSON.stringify(result.results);
+    const serialized = JSON.stringify(result.report_results.findings);
     expect(serialized).not.toContain(token1);
     expect(serialized).not.toContain(token2);
   });
@@ -865,7 +865,7 @@ describe("secretsCheck — whole-finding redaction (suppressed cases)", () => {
   it("file-suppressed finding (level 'low') does NOT contain raw secret in any field", () => {
     const file = pathOnly(".env.example", [{ line: 1, text: `STRIPE_SECRET=${DIVERSE_VALUE}` }]);
     const result = runChecks([secretsCheck], ctxFor([file]));
-    expect(JSON.stringify(result.results)).not.toContain(DIVERSE_VALUE);
+    expect(JSON.stringify(result.report_results.findings)).not.toContain(DIVERSE_VALUE);
   });
 
   it("line-suppressed finding (level 'low') does NOT contain raw secret in any field", () => {
@@ -876,7 +876,7 @@ describe("secretsCheck — whole-finding redaction (suppressed cases)", () => {
       },
     ]);
     const result = runChecks([secretsCheck], ctxFor([file]));
-    expect(JSON.stringify(result.results)).not.toContain(STRIPE_FIXTURE);
+    expect(JSON.stringify(result.report_results.findings)).not.toContain(STRIPE_FIXTURE);
   });
 });
 
@@ -894,13 +894,13 @@ describe("secretsCheck — edge cases", () => {
       isBinary: true,
     };
     const result = runChecks([secretsCheck], ctxFor([file]));
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("file with empty addedLines → 0 findings (early skip)", () => {
     const file = pathOnly("src/empty.ts", []);
     const result = runChecks([secretsCheck], ctxFor([file]));
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("Windows-style backslash path (apps\\\\web\\\\.env.example) → file suppression still downgrades", () => {
@@ -911,7 +911,7 @@ describe("secretsCheck — edge cases", () => {
       { line: 1, text: `STRIPE_SECRET=${DIVERSE_VALUE}` },
     ]);
     const result = runChecks([secretsCheck], ctxFor([file]));
-    expect(result.results).toHaveLength(1);
-    expect(result.results[0]?.level).toBe("low");
+    expect(result.report_results.findings).toHaveLength(1);
+    expect(result.report_results.findings[0]?.level).toBe("low");
   });
 });

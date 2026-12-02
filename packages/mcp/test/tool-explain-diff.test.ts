@@ -92,6 +92,7 @@ function makeReport(
     // M 0.9.0 step 13. Mirrors the generated `rule.${i}` ids above, since the
     // wrapper schema requires exactly one entry per unique cited rule id.
     rule_provenance: Array.from({ length: overrides.resultsCount ?? 0 }, (_, i) => ({
+      kind: "detector_rule" as const,
       rule_id: `rule.${i}`,
       detector_id: "rule",
       rule_version: 1,

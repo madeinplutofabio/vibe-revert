@@ -628,6 +628,85 @@ dependency. This affects no persisted artifact, because none exists.
 
 ---
 
+## 0.9.0: a clustered report's provenance names a derived summary
+
+If you read the 0.9 report wrapper before 2026-12-02, a `rule_provenance` entry
+has a `kind` now, and one of the two arms is new:
+
+```json
+"rule_provenance": [
+  { "kind": "detector_rule",
+    "rule_id": "secrets.regex",
+    "detector_id": "secrets.regex",
+    "rule_version": 1 },
+  { "kind": "derived_summary",
+    "rule_id": "cluster.low-tail",
+    "derivation_version": 1,
+    "member_count": 11,
+    "sources": [
+      { "rule_id": "dependencies.new-dependencies",
+        "detector_id": "dependencies",
+        "rule_version": 1,
+        "finding_count": 11 }
+    ] }
+]
+```
+
+**Nothing to do, and nothing to migrate.** No release ever wrote the flat shape:
+live `latest` and `beta` are both `0.8.0-beta.2`, which writes a `1.0` report
+with no provenance at all. `REPORT_FILE_SCHEMA_VERSION` stays at the unreleased
+`1.1`.
+
+**Developer-only break, recorded like the earlier 1.1 shape changes.** An
+unreleased `1.1` report built from `main` whose entries have no `kind` **no
+longer parses**. Re-run `viberevert check` to regenerate it; there is no public
+migration because there is no public artifact.
+
+### Why the flat shape could not stay
+
+A report over the noise budget cites rule ids that belong to no detector. The
+budget summarizes findings into `cluster.low-tail`, `cluster.<category>-tail`
+and `cluster.tail`, and the low cap is a schema REFINE, so above 20 low findings
+a summary is **mandatory**. Resolving its detector threw, which meant the report
+could not be written at all. Two alternatives were rejected: registering a fake
+`cluster` detector, which would put a non-detector in the detector registry, and
+emitting one row per source, which the one-row-per-rule-id coverage rule forbids.
+
+So a summary gets one row that names its sources as nested rows, each attributed
+to a real detector and rule version, with `finding_count` values that must sum
+exactly to `member_count`. That sum is the completeness evidence: the row proves
+it covered every member without persisting every summarized finding.
+
+### Fewer individual low findings stay visible, by design
+
+The old pipeline reclaimed a slot by letting the low cap absorb a category
+summary. That was a defect, because the absorbed summary's members were then
+counted twice, and it is fixed by RESERVING a slot for each summary that will
+exist. A report sitting exactly at the caps therefore keeps one or two fewer
+individual low findings than before, and the summary accounts for them.
+
+**What a summary does not preserve**, stated plainly: the detailed presentation
+of an absorbed finding, its own title, message and evidence. What it does
+preserve is the complete path set, the counts, and the rule provenance above.
+
+### Programmatic API change, for consumers of `@viberevert/checks`
+
+`runChecks` no longer returns a single `results` array. It returns two
+type-distinct streams plus the bindings between them:
+
+| Was | Now |
+|---|---|
+| `result.results` | `result.report_results.findings`, the clustered stream for persisted and human output |
+| (none) | `result.raw_results.findings`, the pre-clustering stream, which is the only stream authoritative evaluation reads |
+| (none) | `result.derivations`, one record per summary, bound to its sources |
+
+The streams are separate TYPES rather than two arrays of the same type, so
+handing the clustered stream to something that must read raw findings is a
+compile error rather than a policy outcome that depends on whether a report
+crossed a noise threshold. `clusterFindings` returns the same shape.
+
+---
+
 ## Format-version reference
 
 Each persisted artifact carries its own independent schema version, so one

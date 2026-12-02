@@ -162,7 +162,9 @@ async function newDependencyFindings(): Promise<readonly string[]> {
     detectedFrameworks: [],
     configChecks: ALL_ENABLED,
   });
-  return result.results.filter((r) => r.id === "dependencies.new-dependencies").map((r) => r.id);
+  return result.report_results.findings
+    .filter((r) => r.id === "dependencies.new-dependencies")
+    .map((r) => r.id);
 }
 
 describe("dependencies.new-dependencies: the a216cab regression", () => {
@@ -209,7 +211,9 @@ describe("dependencies.new-dependencies: the a216cab regression", () => {
       detectedFrameworks: [],
       configChecks: ALL_ENABLED,
     });
-    const finding = result.results.find((r) => r.id === "dependencies.new-dependencies");
+    const finding = result.report_results.findings.find(
+      (r) => r.id === "dependencies.new-dependencies",
+    );
     expect(finding).toBeDefined();
     if (finding === undefined) return;
     const details = finding.evidence.map((e) => e.detail);

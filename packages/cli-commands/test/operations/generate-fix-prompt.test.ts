@@ -173,6 +173,7 @@ function makeReportFileJson(opts: {
     // M 0.9.0 step 13. Derived from `results`, which these builders vary by a
     // flag, so a hardcoded array would be invalid for one branch.
     rule_provenance: [...new Set(results.map((r) => r.id))].sort().map((rule_id) => ({
+      kind: "detector_rule",
       rule_id,
       detector_id: rule_id.split(".")[0] ?? rule_id,
       rule_version: 1,

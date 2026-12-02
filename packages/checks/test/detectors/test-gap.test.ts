@@ -215,12 +215,12 @@ describe("testGapCheck — scope gate", () => {
       [testGapCheck],
       laravelCtx([withAddedLines("app/Http/Middleware/AuthMiddleware.php", [])]),
     );
-    expect(result.results.length).toBeGreaterThan(0);
+    expect(result.report_results.findings.length).toBeGreaterThan(0);
   });
 
   it("empty changedFiles → 0 findings", () => {
     const result = runChecks([testGapCheck], laravelCtx([]));
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("file matching no path rule → 0 findings", () => {
@@ -228,7 +228,7 @@ describe("testGapCheck — scope gate", () => {
       [testGapCheck],
       laravelCtx([withAddedLines("src/utils/helper.ts", [])]),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("file matching a path rule WITHOUT testSiblingPatterns (laravel.migrations) → 0 findings", () => {
@@ -242,7 +242,7 @@ describe("testGapCheck — scope gate", () => {
         withAddedLines("database/migrations/2026_01_01_create.php", [{ line: 1, text: "<?php" }]),
       ]),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("file matching a path rule WITHOUT testSiblingPatterns (generic.lockfiles) → 0 findings", () => {
@@ -250,7 +250,7 @@ describe("testGapCheck — scope gate", () => {
     // testSiblingPatterns. Locks the empty/undefined check on the
     // detector's rule-skip branch.
     const result = runChecks([testGapCheck], laravelCtx([withAddedLines("package-lock.json", [])]));
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("Laravel middleware path WITHOUT 'laravel' detected → 0 findings (classifyPath framework gate)", () => {
@@ -262,7 +262,7 @@ describe("testGapCheck — scope gate", () => {
       [testGapCheck],
       noFrameworkCtx([withAddedLines("app/Http/Middleware/AuthMiddleware.php", [])]),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 });
 
@@ -276,7 +276,9 @@ describe("testGapCheck — positive emission (risky file without sibling test fi
       [testGapCheck],
       laravelCtx([withAddedLines("app/Http/Middleware/AuthMiddleware.php", [])]),
     );
-    expect(result.results.some((r) => r.id === "test-gap.laravel.middleware")).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "test-gap.laravel.middleware")).toBe(
+      true,
+    );
   });
 
   it("two risky files matched by DIFFERENT rules, neither with siblings → two distinct findings (per-rule ids)", () => {
@@ -288,7 +290,7 @@ describe("testGapCheck — positive emission (risky file without sibling test fi
     //
     // Filter by category instead of asserting raw length: future
     // D40 cluster summaries (category: "summary") could land in
-    // result.results without breaking the per-rule-id contract
+    // result.report_results.findings without breaking the per-rule-id contract
     // this test exists to lock. Same idiom as migrations.test.ts's
     // multi-finding tests.
     const result = runChecks(
@@ -298,7 +300,7 @@ describe("testGapCheck — positive emission (risky file without sibling test fi
         withAddedLines("app/Http/Controllers/Auth/LoginController.php", []),
       ]),
     );
-    const testGapIds = result.results
+    const testGapIds = result.report_results.findings
       .filter((r) => r.category === "test-gap")
       .map((r) => r.id)
       .sort();
@@ -334,7 +336,7 @@ describe("testGapCheck — sibling suppression (ANY-status paired test change su
       [testGapCheck],
       laravelCtx([withAddedLines("app/Http/Middleware/AuthMiddleware.php", [])]),
     );
-    expect(result.results.length).toBeGreaterThan(0);
+    expect(result.report_results.findings.length).toBeGreaterThan(0);
   });
 
   it("risky middleware ADDED + sibling test ADDED in same diff → 0 findings", () => {
@@ -345,7 +347,7 @@ describe("testGapCheck — sibling suppression (ANY-status paired test change su
         withAddedLines("tests/Feature/AuthMiddlewareTest.php", []),
       ]),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("risky middleware MODIFIED + sibling test MODIFIED in same diff → 0 findings", () => {
@@ -356,7 +358,7 @@ describe("testGapCheck — sibling suppression (ANY-status paired test change su
         withStatus("tests/Feature/AuthMiddlewareTest.php", "modified"),
       ]),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("risky middleware DELETED + sibling test DELETED in same diff → 0 findings (PAIRED-DELETION LOCK)", () => {
@@ -372,7 +374,7 @@ describe("testGapCheck — sibling suppression (ANY-status paired test change su
         withStatus("tests/Feature/AuthMiddlewareTest.php", "deleted"),
       ]),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("risky middleware ADDED + sibling test RENAMED into testSiblingPatterns → 0 findings", () => {
@@ -388,7 +390,7 @@ describe("testGapCheck — sibling suppression (ANY-status paired test change su
         renamedFile("tests/Feature/RenamedAuthTest.php", "tests/Feature/OldAuthTest.php"),
       ]),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 });
 
@@ -416,7 +418,9 @@ describe("testGapCheck — self-skip invariant (j === i lock)", () => {
       [testGapCheck],
       nextjsCtx([withAddedLines("app/api/billing.test.ts", [])]),
     );
-    expect(result.results.some((r) => r.id === "test-gap.next.payment-api-files")).toBe(true);
+    expect(
+      result.report_results.findings.some((r) => r.id === "test-gap.next.payment-api-files"),
+    ).toBe(true);
   });
 });
 
@@ -430,7 +434,9 @@ describe("testGapCheck — finding shape (D40 + M B schema enforcement locks)", 
       [testGapCheck],
       laravelCtx([withAddedLines("app/Http/Middleware/AuthMiddleware.php", [])]),
     );
-    const finding = result.results.find((r) => r.id === "test-gap.laravel.middleware");
+    const finding = result.report_results.findings.find(
+      (r) => r.id === "test-gap.laravel.middleware",
+    );
     expect(finding).toBeDefined();
     if (!finding) return;
     expect(finding.category).toBe("test-gap");
@@ -443,7 +449,9 @@ describe("testGapCheck — finding shape (D40 + M B schema enforcement locks)", 
       [testGapCheck],
       laravelCtx([withAddedLines("app/Http/Middleware/AuthMiddleware.php", [])]),
     );
-    const finding = result.results.find((r) => r.id === "test-gap.laravel.middleware");
+    const finding = result.report_results.findings.find(
+      (r) => r.id === "test-gap.laravel.middleware",
+    );
     expect(finding?.recommendation).toBeDefined();
     expect(finding?.recommendation?.length ?? 0).toBeGreaterThan(0);
   });
@@ -458,7 +466,9 @@ describe("testGapCheck — finding shape (D40 + M B schema enforcement locks)", 
       [testGapCheck],
       laravelCtx([withAddedLines("app/Http/Middleware/AuthMiddleware.php", [])]),
     );
-    const finding = result.results.find((r) => r.id === "test-gap.laravel.middleware");
+    const finding = result.report_results.findings.find(
+      (r) => r.id === "test-gap.laravel.middleware",
+    );
     expect(finding?.recommendation).toContain("Add or update");
     expect(finding?.recommendation).toContain("paired test changes");
   });
@@ -468,7 +478,9 @@ describe("testGapCheck — finding shape (D40 + M B schema enforcement locks)", 
       [testGapCheck],
       laravelCtx([withAddedLines("app/Http/Middleware/AuthMiddleware.php", [])]),
     );
-    const finding = result.results.find((r) => r.id === "test-gap.laravel.middleware");
+    const finding = result.report_results.findings.find(
+      (r) => r.id === "test-gap.laravel.middleware",
+    );
     expect(finding?.evidence[0]?.file).toBe("app/Http/Middleware/AuthMiddleware.php");
     expect(finding?.evidence[0]?.detail).toBe("path-rule: laravel.middleware");
   });
@@ -487,7 +499,9 @@ describe("testGapCheck — path normalization (Windows backslashes)", () => {
       [testGapCheck],
       laravelCtx([withAddedLines("app\\Http\\Middleware\\AuthMiddleware.php", [])]),
     );
-    const finding = result.results.find((r) => r.id === "test-gap.laravel.middleware");
+    const finding = result.report_results.findings.find(
+      (r) => r.id === "test-gap.laravel.middleware",
+    );
     expect(finding).toBeDefined();
     if (!finding) return;
     expect(finding.evidence[0]?.file).toBe("app/Http/Middleware/AuthMiddleware.php");
@@ -506,7 +520,7 @@ describe("testGapCheck — path normalization (Windows backslashes)", () => {
         withAddedLines("tests\\Feature\\AuthMiddlewareTest.php", []),
       ]),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 });
 
@@ -526,7 +540,9 @@ describe("testGapCheck — edge cases", () => {
       [testGapCheck],
       laravelCtx([binaryFile("app/Http/Middleware/AuthMiddleware.php")]),
     );
-    expect(result.results.some((r) => r.id === "test-gap.laravel.middleware")).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "test-gap.laravel.middleware")).toBe(
+      true,
+    );
   });
 
   it("deleted risky file WITHOUT paired test deletion → fires (locked deletion semantics)", () => {
@@ -538,7 +554,9 @@ describe("testGapCheck — edge cases", () => {
       [testGapCheck],
       laravelCtx([withStatus("app/Http/Middleware/AuthMiddleware.php", "deleted")]),
     );
-    expect(result.results.some((r) => r.id === "test-gap.laravel.middleware")).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "test-gap.laravel.middleware")).toBe(
+      true,
+    );
   });
 
   it("Rails controller MODIFIED without sibling test → emits test-gap.rails.controllers (framework-coverage smoke)", () => {
@@ -550,7 +568,9 @@ describe("testGapCheck — edge cases", () => {
       [testGapCheck],
       railsCtx([withStatus("app/controllers/users_controller.rb", "modified")]),
     );
-    expect(result.results.some((r) => r.id === "test-gap.rails.controllers")).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "test-gap.rails.controllers")).toBe(
+      true,
+    );
   });
 
   it("pathOnly modified middleware (no addedLines) → fires (content not required)", () => {
@@ -562,6 +582,8 @@ describe("testGapCheck — edge cases", () => {
       [testGapCheck],
       laravelCtx([pathOnly("app/Http/Middleware/AuthMiddleware.php")]),
     );
-    expect(result.results.some((r) => r.id === "test-gap.laravel.middleware")).toBe(true);
+    expect(result.report_results.findings.some((r) => r.id === "test-gap.laravel.middleware")).toBe(
+      true,
+    );
   });
 });

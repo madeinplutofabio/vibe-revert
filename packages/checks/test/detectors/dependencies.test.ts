@@ -53,7 +53,7 @@
 //      memory-entry pattern (template-literal interpolation so source
 //      bytes don't trip GitHub Push Protection while runtime value
 //      still exercises the realistic case). The assertion is
-//      JSON.stringify(result.results).not.toContain(...) — the SAME
+//      JSON.stringify(result.report_results.findings).not.toContain(...) — the SAME
 //      whole-result pattern the secrets detector uses. Catches
 //      accidental leaks via message, title, or any future field, not
 //      just evidence.
@@ -236,8 +236,8 @@ describe("dependenciesCheck — rule 1: lockfile-without-manifest", () => {
     manifest,
   }) => {
     const result = runChecks([dependenciesCheck], ctxFor([pathOnly(lockfile)]));
-    expect(result.results).toHaveLength(1);
-    const finding = result.results[0];
+    expect(result.report_results.findings).toHaveLength(1);
+    const finding = result.report_results.findings[0];
     expect(finding).toBeDefined();
     if (!finding) return;
     expect(finding.id).toBe("dependencies.lockfile-without-manifest");
@@ -260,7 +260,7 @@ describe("dependenciesCheck — rule 1: lockfile-without-manifest", () => {
     manifest,
   }) => {
     const result = runChecks([dependenciesCheck], ctxFor([pathOnly(lockfile), pathOnly(manifest)]));
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("apps/web/yarn.lock + ROOT package.json → still emits (sibling-DIR pairing, NOT basename-anywhere)", () => {
@@ -270,8 +270,8 @@ describe("dependenciesCheck — rule 1: lockfile-without-manifest", () => {
       [dependenciesCheck],
       ctxFor([pathOnly("apps/web/yarn.lock"), pathOnly("package.json")]),
     );
-    expect(result.results).toHaveLength(1);
-    const finding = result.results[0];
+    expect(result.report_results.findings).toHaveLength(1);
+    const finding = result.report_results.findings[0];
     expect(finding).toBeDefined();
     if (!finding) return;
     expect(finding.id).toBe("dependencies.lockfile-without-manifest");
@@ -288,8 +288,8 @@ describe("dependenciesCheck — rule 1: lockfile-without-manifest", () => {
         pathOnly("services/api/package.json"),
       ]),
     );
-    expect(result.results).toHaveLength(1);
-    const finding = result.results[0];
+    expect(result.report_results.findings).toHaveLength(1);
+    const finding = result.report_results.findings[0];
     expect(finding).toBeDefined();
     if (!finding) return;
     expect(finding.evidence[0]?.file).toBe("apps/web/yarn.lock");
@@ -297,8 +297,8 @@ describe("dependenciesCheck — rule 1: lockfile-without-manifest", () => {
 
   it("Windows backslash input (apps\\\\web\\\\yarn.lock alone) → POSIX-normalized output, fires correctly", () => {
     const result = runChecks([dependenciesCheck], ctxFor([pathOnly("apps\\web\\yarn.lock")]));
-    expect(result.results).toHaveLength(1);
-    const finding = result.results[0];
+    expect(result.report_results.findings).toHaveLength(1);
+    const finding = result.report_results.findings[0];
     expect(finding).toBeDefined();
     if (!finding) return;
     expect(finding.evidence[0]?.file).toBe("apps/web/yarn.lock");
@@ -324,8 +324,8 @@ describe("dependenciesCheck — rule 2: install-script", () => {
       [dependenciesCheck],
       ctxFor([withAddedLines("package.json", [{ line: 5, text: `    "${key}": "echo build",` }])]),
     );
-    expect(result.results).toHaveLength(1);
-    const finding = result.results[0];
+    expect(result.report_results.findings).toHaveLength(1);
+    const finding = result.report_results.findings[0];
     expect(finding).toBeDefined();
     if (!finding) return;
     expect(finding.id).toBe("dependencies.install-script");
@@ -346,8 +346,8 @@ describe("dependenciesCheck — rule 2: install-script", () => {
       [dependenciesCheck],
       ctxFor([withAddedLines("composer.json", [{ line: 5, text: `    "${key}": "echo build",` }])]),
     );
-    expect(result.results).toHaveLength(1);
-    const finding = result.results[0];
+    expect(result.report_results.findings).toHaveLength(1);
+    const finding = result.report_results.findings[0];
     expect(finding).toBeDefined();
     if (!finding) return;
     expect(finding.id).toBe("dependencies.install-script");
@@ -368,11 +368,11 @@ describe("dependenciesCheck — rule 2: install-script", () => {
         ]),
       ]),
     );
-    expect(result.results).toHaveLength(2);
-    const postinstall = result.results.find((r) =>
+    expect(result.report_results.findings).toHaveLength(2);
+    const postinstall = result.report_results.findings.find((r) =>
       r.evidence[0]?.detail?.includes("install-script: postinstall"),
     );
-    const prepare = result.results.find((r) =>
+    const prepare = result.report_results.findings.find((r) =>
       r.evidence[0]?.detail?.includes("install-script: prepare"),
     );
     expect(postinstall).toBeDefined();
@@ -396,18 +396,20 @@ describe("dependenciesCheck — rule 2: install-script", () => {
         ]),
       ]),
     );
-    expect(result.results).toHaveLength(2);
-    const details = result.results.map((r) => r.evidence[0]?.detail ?? "");
+    expect(result.report_results.findings).toHaveLength(2);
+    const details = result.report_results.findings.map((r) => r.evidence[0]?.detail ?? "");
     expect(details.some((d) => d.includes("[occurrence 1]"))).toBe(true);
     expect(details.some((d) => d.includes("[occurrence 2]"))).toBe(true);
-    const lines = result.results.map((r) => r.evidence[0]?.line);
+    const lines = result.report_results.findings.map((r) => r.evidence[0]?.line);
     expect(lines).toContain(5);
     expect(lines).toContain(25);
   });
 
   it("empty addedLines on a known manifest → no install-script finding (early skip)", () => {
     const result = runChecks([dependenciesCheck], ctxFor([pathOnly("package.json")]));
-    expect(result.results.filter((r) => r.id === "dependencies.install-script")).toEqual([]);
+    expect(
+      result.report_results.findings.filter((r) => r.id === "dependencies.install-script"),
+    ).toEqual([]);
   });
 
   it("binary manifest file (isBinary=true) → no install-script finding (early skip)", () => {
@@ -423,7 +425,7 @@ describe("dependenciesCheck — rule 2: install-script", () => {
         },
       ]),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("non-manifest file with install-script-shape key → no install-script finding (wrong basename)", () => {
@@ -439,7 +441,7 @@ describe("dependenciesCheck — rule 2: install-script", () => {
         ]),
       ]),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 });
 
@@ -453,8 +455,8 @@ describe("dependenciesCheck — rule 3: new-dependencies", () => {
       [dependenciesCheck],
       ctxFor([withAddedLines("package.json", [{ line: 5, text: `    "lodash": "^4.0.0",` }])]),
     );
-    expect(result.results).toHaveLength(1);
-    const finding = result.results[0];
+    expect(result.report_results.findings).toHaveLength(1);
+    const finding = result.report_results.findings[0];
     expect(finding).toBeDefined();
     if (!finding) return;
     expect(finding.id).toBe("dependencies.new-dependencies");
@@ -476,8 +478,8 @@ describe("dependenciesCheck — rule 3: new-dependencies", () => {
       { line: 9, text: `    "vitest": "^1.0.0",` },
     ];
     const result = runChecks([dependenciesCheck], ctxFor([withAddedLines("package.json", lines)]));
-    expect(result.results).toHaveLength(1);
-    const finding = result.results[0];
+    expect(result.report_results.findings).toHaveLength(1);
+    const finding = result.report_results.findings[0];
     expect(finding).toBeDefined();
     if (!finding) return;
     expect(finding.evidence).toHaveLength(5);
@@ -491,8 +493,8 @@ describe("dependenciesCheck — rule 3: new-dependencies", () => {
       text: `    "dep-${i}": "^1.0.0",`,
     }));
     const result = runChecks([dependenciesCheck], ctxFor([withAddedLines("package.json", lines)]));
-    expect(result.results).toHaveLength(1);
-    const finding = result.results[0];
+    expect(result.report_results.findings).toHaveLength(1);
+    const finding = result.report_results.findings[0];
     expect(finding).toBeDefined();
     if (!finding) return;
     expect(finding.evidence).toHaveLength(5); // capped at MAX_NEW_DEPENDENCY_EVIDENCE
@@ -513,7 +515,9 @@ describe("dependenciesCheck — rule 3: new-dependencies", () => {
         withAddedLines("apps/web/package.json", [{ line: 5, text: `    "axios": "^1.0.0",` }]),
       ]),
     );
-    const newDepFindings = result.results.filter((r) => r.id === "dependencies.new-dependencies");
+    const newDepFindings = result.report_results.findings.filter(
+      (r) => r.id === "dependencies.new-dependencies",
+    );
     expect(newDepFindings).toHaveLength(2);
     const paths = newDepFindings.map((r) => r.evidence[0]?.file).sort();
     expect(paths).toEqual(["apps/web/package.json", "package.json"]);
@@ -529,8 +533,8 @@ describe("dependenciesCheck — rule 3: new-dependencies", () => {
         ]),
       ]),
     );
-    expect(result.results).toHaveLength(1);
-    const finding = result.results[0];
+    expect(result.report_results.findings).toHaveLength(1);
+    const finding = result.report_results.findings[0];
     expect(finding).toBeDefined();
     if (!finding) return;
     expect(finding.id).toBe("dependencies.new-dependencies");
@@ -550,7 +554,9 @@ describe("dependenciesCheck — rule 3: new-dependencies", () => {
         ]),
       ]),
     );
-    expect(result.results.filter((r) => r.id === "dependencies.new-dependencies")).toEqual([]);
+    expect(
+      result.report_results.findings.filter((r) => r.id === "dependencies.new-dependencies"),
+    ).toEqual([]);
   });
 
   it("REDACTION SAFETY: credential-shaped version string never appears in any field of the finding", () => {
@@ -575,13 +581,13 @@ describe("dependenciesCheck — rule 3: new-dependencies", () => {
         ]),
       ]),
     );
-    expect(result.results).toHaveLength(1);
-    const finding = result.results[0];
+    expect(result.report_results.findings).toHaveLength(1);
+    const finding = result.report_results.findings[0];
     expect(finding).toBeDefined();
     if (!finding) return;
     expect(finding.id).toBe("dependencies.new-dependencies");
     expect(finding.evidence[0]?.detail).toBe("new-dependency: acme-private");
-    const serialized = JSON.stringify(result.results);
+    const serialized = JSON.stringify(result.report_results.findings);
     expect(serialized).not.toContain(CREDENTIAL_VERSION);
     expect(serialized).not.toContain(CREDENTIAL_TOKEN);
     expect(serialized).not.toContain("git+https");
@@ -600,7 +606,9 @@ describe("dependenciesCheck — rule 3: new-dependencies", () => {
       [dependenciesCheck],
       ctxFor([withAddedLines("package.json", [{ line: 5, text: `  "customField": {` }])]),
     );
-    expect(result.results.filter((r) => r.id === "dependencies.new-dependencies")).toEqual([]);
+    expect(
+      result.report_results.findings.filter((r) => r.id === "dependencies.new-dependencies"),
+    ).toEqual([]);
   });
 
   it("known limitation: nested string-string entry inside a custom object IS detected as a candidate (no section tracking)", () => {
@@ -623,7 +631,9 @@ describe("dependenciesCheck — rule 3: new-dependencies", () => {
       [dependenciesCheck],
       ctxFor([withAddedLines("package.json", [{ line: 6, text: `    "nested": "value"` }])]),
     );
-    const newDepFindings = result.results.filter((r) => r.id === "dependencies.new-dependencies");
+    const newDepFindings = result.report_results.findings.filter(
+      (r) => r.id === "dependencies.new-dependencies",
+    );
     expect(newDepFindings).toHaveLength(1);
     const finding = newDepFindings[0];
     expect(finding).toBeDefined();
@@ -634,7 +644,9 @@ describe("dependenciesCheck — rule 3: new-dependencies", () => {
 
   it("empty addedLines on a known manifest → no new-dep finding (early skip)", () => {
     const result = runChecks([dependenciesCheck], ctxFor([pathOnly("package.json")]));
-    expect(result.results.filter((r) => r.id === "dependencies.new-dependencies")).toEqual([]);
+    expect(
+      result.report_results.findings.filter((r) => r.id === "dependencies.new-dependencies"),
+    ).toEqual([]);
   });
 
   it("binary manifest file (isBinary=true) → no new-dep finding (early skip)", () => {
@@ -650,7 +662,7 @@ describe("dependenciesCheck — rule 3: new-dependencies", () => {
         },
       ]),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("non-manifest file with JSON-string-entry-shape lines → no new-dep finding (wrong basename)", () => {
@@ -658,7 +670,7 @@ describe("dependenciesCheck — rule 3: new-dependencies", () => {
       [dependenciesCheck],
       ctxFor([withAddedLines("src/config.json", [{ line: 5, text: `    "lodash": "^4.0.0",` }])]),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 });
 
@@ -680,7 +692,7 @@ describe("dependenciesCheck — rule 3: new-dependencies", () => {
 // why the false positive shipped.
 describe("dependenciesCheck — rule 3: per-file key comparison", () => {
   const newDepsOf = (result: ReturnType<typeof runChecks>) =>
-    result.results.filter((r) => r.id === "dependencies.new-dependencies");
+    result.report_results.findings.filter((r) => r.id === "dependencies.new-dependencies");
 
   it("POSITIVE: a genuinely new key is still reported, even alongside an unrelated removal", () => {
     const result = runChecks(
@@ -818,8 +830,8 @@ describe("dependenciesCheck — cross-rule overlap protection", () => {
         withAddedLines("package.json", [{ line: 5, text: `    "postinstall": "node build.js",` }]),
       ]),
     );
-    expect(result.results).toHaveLength(1);
-    expect(result.results[0]?.id).toBe("dependencies.install-script");
+    expect(result.report_results.findings).toHaveLength(1);
+    expect(result.report_results.findings[0]?.id).toBe("dependencies.install-script");
   });
 
   it("mix: real new dep + install-script on different lines → 1 install-script finding + 1 new-dep finding", () => {
@@ -834,8 +846,12 @@ describe("dependenciesCheck — cross-rule overlap protection", () => {
         ]),
       ]),
     );
-    const installScript = result.results.filter((r) => r.id === "dependencies.install-script");
-    const newDeps = result.results.filter((r) => r.id === "dependencies.new-dependencies");
+    const installScript = result.report_results.findings.filter(
+      (r) => r.id === "dependencies.install-script",
+    );
+    const newDeps = result.report_results.findings.filter(
+      (r) => r.id === "dependencies.new-dependencies",
+    );
     expect(installScript).toHaveLength(1);
     expect(newDeps).toHaveLength(1);
     // The new-dep finding contains ONLY "lodash" (not "postinstall").
@@ -852,9 +868,13 @@ describe("dependenciesCheck — cross-rule overlap protection", () => {
       ]),
     );
     expect(
-      result.results.filter((r) => r.id === "dependencies.lockfile-without-manifest"),
+      result.report_results.findings.filter(
+        (r) => r.id === "dependencies.lockfile-without-manifest",
+      ),
     ).toHaveLength(1);
-    expect(result.results.filter((r) => r.id === "dependencies.new-dependencies")).toHaveLength(1);
+    expect(
+      result.report_results.findings.filter((r) => r.id === "dependencies.new-dependencies"),
+    ).toHaveLength(1);
   });
 });
 
@@ -867,7 +887,7 @@ describe("dependenciesCheck — TRANSITIVE_PATH_SEGMENTS exclusion", () => {
     TRANSITIVE_SEGMENTS,
   )("segment '%s': lockfile-alone case is SKIPPED (rule 1 transitive guard)", (segment) => {
     const result = runChecks([dependenciesCheck], ctxFor([pathOnly(`${segment}/foo/yarn.lock`)]));
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it.each(
@@ -882,7 +902,7 @@ describe("dependenciesCheck — TRANSITIVE_PATH_SEGMENTS exclusion", () => {
         ]),
       ]),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("ecosystem-specific: vendor/foo/composer.json with install-script + new-dep adds is SKIPPED", () => {
@@ -897,7 +917,7 @@ describe("dependenciesCheck — TRANSITIVE_PATH_SEGMENTS exclusion", () => {
         ]),
       ]),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("ecosystem-specific: .venv/lib/python3.11/site-packages/foo/poetry.lock alone is SKIPPED", () => {
@@ -907,7 +927,7 @@ describe("dependenciesCheck — TRANSITIVE_PATH_SEGMENTS exclusion", () => {
       [dependenciesCheck],
       ctxFor([pathOnly(".venv/lib/python3.11/site-packages/foo/poetry.lock")]),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("ecosystem-specific: venv/lib/python3.11/site-packages/foo/poetry.lock alone is SKIPPED", () => {
@@ -916,7 +936,7 @@ describe("dependenciesCheck — TRANSITIVE_PATH_SEGMENTS exclusion", () => {
       [dependenciesCheck],
       ctxFor([pathOnly("venv/lib/python3.11/site-packages/foo/poetry.lock")]),
     );
-    expect(result.results).toEqual([]);
+    expect(result.report_results.findings).toEqual([]);
   });
 
   it("substring-NOT-segment: apps/node_modules-test/yarn.lock alone → FIRES rule 1 (segment-based match, NOT substring)", () => {
@@ -928,8 +948,8 @@ describe("dependenciesCheck — TRANSITIVE_PATH_SEGMENTS exclusion", () => {
       [dependenciesCheck],
       ctxFor([pathOnly("apps/node_modules-test/yarn.lock")]),
     );
-    expect(result.results).toHaveLength(1);
-    const finding = result.results[0];
+    expect(result.report_results.findings).toHaveLength(1);
+    const finding = result.report_results.findings[0];
     expect(finding).toBeDefined();
     if (!finding) return;
     expect(finding.id).toBe("dependencies.lockfile-without-manifest");
@@ -943,8 +963,8 @@ describe("dependenciesCheck — TRANSITIVE_PATH_SEGMENTS exclusion", () => {
       [dependenciesCheck],
       ctxFor([pathOnly("apps/vendor-config/composer.lock")]),
     );
-    expect(result.results).toHaveLength(1);
-    const finding = result.results[0];
+    expect(result.report_results.findings).toHaveLength(1);
+    const finding = result.report_results.findings[0];
     expect(finding).toBeDefined();
     if (!finding) return;
     expect(finding.id).toBe("dependencies.lockfile-without-manifest");

@@ -105,6 +105,7 @@ function makeReport(
     // tests, and no assertion depends on the attribution being exact.
     // M 0.9.0 step 13. Derived from the supplied results.
     rule_provenance: [...new Set((opts.results ?? []).map((r) => r.id))].sort().map((rule_id) => ({
+      kind: "detector_rule" as const,
       rule_id,
       detector_id: rule_id.split(".")[0] ?? rule_id,
       rule_version: 1,

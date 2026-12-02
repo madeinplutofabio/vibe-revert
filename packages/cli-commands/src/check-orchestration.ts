@@ -53,7 +53,13 @@ import type {
   LineChunk,
   RunChecksResult,
 } from "@viberevert/checks";
-import { BUILTIN_CHECKS, detectorIdForRule, ruleVersion } from "@viberevert/checks";
+import {
+  BUILTIN_CHECKS,
+  detectorIdForRule,
+  isClusterRuleId,
+  ruleVersion,
+  type SummaryDerivation,
+} from "@viberevert/checks";
 import {
   CheckpointNotFoundError,
   loadCheckpoint,
@@ -266,15 +272,94 @@ export function contributionToRawDiff(contribution: SessionContributionFile): Ra
  * detector is not registered throws rather than being attributed to a guess.
  * That cannot happen with the registry invariant in place, and throwing is the
  * right answer if it ever does.
+ *
+ * M 0.9.0 step 13 correction. A clustered report cites SYNTHETIC rule ids that
+ * belong to no detector, so the flat shape was not merely incomplete, it
+ * CRASHED: `cluster.low-tail` is mandatory above 20 low findings, and
+ * `detectorIdForRule` threw on it. Two things were therefore wrong to do:
+ * registering a fake detector, which would have put a detector in the registry
+ * that detects nothing, and emitting one row per source, which would have
+ * broken the schema's one-row-per-rule-id coverage rule.
+ *
+ * So an entry is a DISCRIMINATED UNION. A detector rule keeps the old three
+ * fields. A derived summary carries its derivation version, its member count
+ * and its sources, each source attributed to a real detector and rule version.
+ * A reader can tell the two apart without pattern-matching id strings, which
+ * matters because the synthetic namespace is an implementation detail of
+ * clustering and the provenance is a published artifact shape.
  */
-function deriveRuleProvenance(results: readonly CheckResult[]): RuleProvenance {
+function deriveRuleProvenance(
+  results: readonly CheckResult[],
+  derivations: readonly SummaryDerivation[],
+): RuleProvenance {
   const detectorIds = BUILTIN_CHECKS.map((c) => c.id);
-  const ruleIds = [...new Set(results.map((r) => r.id))].sort();
-  return ruleIds.map((ruleId) => ({
-    rule_id: ruleId,
-    detector_id: detectorIdForRule(ruleId, detectorIds),
-    rule_version: ruleVersion(ruleId),
-  }));
+  const citedIds = [...new Set(results.map((r) => r.id))].sort();
+  const citedSet = new Set(citedIds);
+  const byId = new Map(derivations.map((d) => [d.summary_rule_id, d]));
+
+  // --- the five coverage rules, enforced before any row is built -----------
+  if (byId.size !== derivations.length) {
+    throw new Error("clustering returned two derivations for one summary rule id");
+  }
+  for (const d of derivations) {
+    // Every derivation names an existing cluster result.
+    if (!citedSet.has(d.summary_rule_id)) {
+      throw new Error(
+        `derivation names ${JSON.stringify(d.summary_rule_id)}, which no report finding cites`,
+      );
+    }
+    // Non-cluster results cannot have derivations.
+    if (!isClusterRuleId(d.summary_rule_id)) {
+      throw new Error(
+        `derivation names ${JSON.stringify(d.summary_rule_id)}, which is not in the reserved synthetic namespace`,
+      );
+    }
+  }
+  for (const id of citedIds) {
+    // Every cluster result has exactly one derivation.
+    if (isClusterRuleId(id) && !byId.has(id)) {
+      throw new Error(`report cites summary ${JSON.stringify(id)} with no derivation`);
+    }
+  }
+
+  return citedIds.map((ruleId) => {
+    const derivation = byId.get(ruleId);
+    if (derivation === undefined) {
+      // A detector's own rule. `detectorIdForRule` throws when a rule maps to
+      // no registered detector, and that is correct here: the synthetic
+      // namespace was already excluded above, so an unmappable id is a real
+      // registry gap rather than a cluster summary.
+      return {
+        kind: "detector_rule" as const,
+        rule_id: ruleId,
+        detector_id: detectorIdForRule(ruleId, detectorIds),
+        rule_version: ruleVersion(ruleId),
+      };
+    }
+    // A derived summary. Every NESTED source maps through the same
+    // `detectorIdForRule` a detector rule would, so a source that is itself
+    // synthetic or unmappable throws instead of being recorded.
+    const sources = derivation.sources.map((src) => {
+      if (isClusterRuleId(src.rule_id)) {
+        throw new Error(
+          `derivation for ${JSON.stringify(ruleId)} names a synthetic source ${JSON.stringify(src.rule_id)}: summaries are never nested`,
+        );
+      }
+      return {
+        rule_id: src.rule_id,
+        detector_id: detectorIdForRule(src.rule_id, detectorIds),
+        rule_version: ruleVersion(src.rule_id),
+        finding_count: src.finding_count,
+      };
+    });
+    return {
+      kind: "derived_summary" as const,
+      rule_id: ruleId,
+      derivation_version: derivation.derivation_version,
+      member_count: derivation.member_count,
+      sources,
+    };
+  });
 }
 
 /**
@@ -563,8 +648,9 @@ export function buildReportFile(params: BuildReportFileParams): ReportFile {
     };
   });
 
-  const riskLevel = computeRiskLevel(runResult.results);
-  const summary = computeSummary(runResult.results);
+  const reportFindings = runResult.report_results.findings;
+  const riskLevel = computeRiskLevel(reportFindings);
+  const summary = computeSummary(reportFindings);
 
   // SessionReport in schema-declaration order (D54).
   const report: SessionReport = {
@@ -578,7 +664,7 @@ export function buildReportFile(params: BuildReportFileParams): ReportFile {
     ...(sinceMeta.checkpointId !== undefined ? { checkpoint_id: sinceMeta.checkpointId } : {}),
     risk_level: riskLevel,
     changed_files: changedFiles,
-    results: [...runResult.results],
+    results: [...reportFindings],
     rollback_available: sinceMeta.rollbackAvailable,
     ...(summary !== undefined ? { summary } : {}),
   };
@@ -605,7 +691,7 @@ export function buildReportFile(params: BuildReportFileParams): ReportFile {
     // declared provenance cannot omit a rule the report itself cites. The
     // schema enforces that correspondence too; deriving it here means the
     // producer never has to be trusted to keep two lists in step.
-    rule_provenance: deriveRuleProvenance(report.results),
+    rule_provenance: deriveRuleProvenance(report.results, runResult.derivations),
   };
 
   // STRICT on purpose. This validates a report we just built, so accepting a

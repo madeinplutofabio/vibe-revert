@@ -49,6 +49,7 @@
   },
   "rule_provenance": [
     {
+      "kind": "detector_rule",
       "rule_id": "path-classifier.generic.gh-actions",
       "detector_id": "path-classifier",
       "rule_version": 1

@@ -287,6 +287,7 @@ function makeReportFile(overrides: MakeReportFileOverrides = {}): ReportFile {
     // since the wrapper schema requires exactly one entry per unique cited
     // rule id and `overrides.results` varies per test.
     rule_provenance: [...new Set(reportObject.results.map((r) => r.id))].sort().map((rule_id) => ({
+      kind: "detector_rule",
       rule_id,
       detector_id: rule_id.split(".")[0] ?? rule_id,
       rule_version: 1,

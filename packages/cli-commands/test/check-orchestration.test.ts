@@ -68,7 +68,9 @@ function makeCtx(overrides: Partial<CheckContext> = {}): CheckContext {
 
 function makeRunResult(overrides: Partial<RunChecksResult> = {}): RunChecksResult {
   return {
-    results: [],
+    report_results: { kind: "report", findings: [] },
+    raw_results: { kind: "raw", findings: [] },
+    derivations: [],
     riskTagsByPath: new Map(),
     riskLevelByPath: new Map(),
     ...overrides,

@@ -90,8 +90,19 @@ verification commands found.
 
 **Which rule produced each finding, and which version of it ran**, is recorded on
 the report wrapper as `rule_provenance`: one entry per unique rule id cited by
-`report.results`, sorted, each carrying `rule_id`, `detector_id` and
-`rule_version`.
+`report.results`, sorted, and discriminated by `kind`.
+
+| `kind` | Describes | Carries |
+|---|---|---|
+| `detector_rule` | a rule a registered detector owns | `rule_id`, `detector_id`, `rule_version` |
+| `derived_summary` | a summary the noise budget synthesized | `rule_id`, `derivation_version`, `member_count`, and `sources`: one nested row per contributing rule, each with its `detector_id`, `rule_version` and `finding_count` |
+
+A summary's rule id (`cluster.low-tail`, `cluster.<category>-tail`,
+`cluster.tail`) belongs to no detector, so it cannot be described as one. Its
+row names the rules it summarized instead, and the `finding_count` values must
+sum exactly to `member_count`. That sum is the completeness evidence: the row
+proves it covered every member without persisting every summarized finding.
+Summaries are never nested, so a source is never itself a summary.
 
 It lives on the WRAPPER rather than on each finding for a structural reason: the
 report body shares its version constant with the checkpoint manifest, so adding

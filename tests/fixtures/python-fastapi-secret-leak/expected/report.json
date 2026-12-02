@@ -50,6 +50,7 @@
   },
   "rule_provenance": [
     {
+      "kind": "detector_rule",
       "rule_id": "secrets.regex",
       "detector_id": "secrets.regex",
       "rule_version": 1
