@@ -1,0 +1,894 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Fabio Marcello Salvadori
+
+// The scope evaluator: how a session's contribution stands against the
+// authority it was started with.
+//
+// M 0.9.0 step 8.
+//
+// =============================================================================
+// What this produces, and what it deliberately does NOT
+// =============================================================================
+//
+// It produces an EVALUATION: per change group, how its paths classify, which
+// rules matched, and what evidence supports each answer. It produces no
+// decision, writes nothing, and names no guilty group.
+//
+// That boundary is not caution. Three things follow from it:
+//
+//   - A POLICY DECISION is step 9. `PolicyDecision` and `EnforcementEffect`
+//     already exist, and mapping an evaluation onto them is a separate
+//     operation with its own record.
+//   - A SELECTION is step 9's too. An earlier draft of this module returned
+//     `violating_change_group_ids`, ready to hand to `resolveChangeGroupSelection`.
+//     That presumed decisions that had not happened: a group whose path is
+//     outside the declared scope is a CANDIDATE, and whether removing it is the
+//     right answer is a policy question. Aggregate budget violations make the
+//     same point from the other side, since they deliberately do not identify a
+//     guilty group.
+//   - NOTHING IS WIRED. No command calls this yet, and `ReportFile` gains no
+//     field. `authority-source-invariant.test.ts` states in-comment that its
+//     ReportFile assertion is meant to fail at STEP 9; keeping step 8 unwired
+//     is what keeps that seal meaningful.
+//
+// =============================================================================
+// Why it sits here, beside the orchestrator, and not in `@viberevert/checks`
+// =============================================================================
+//
+// `CheckContext` is `{ changedFiles, task?, detectedFrameworks, configChecks }`
+// and a `Check` is `(ctx) => DetectorResult[]`. There is no change group in
+// that domain: `change_group_id` exists only on a contribution, and the engine
+// never sees one. There is no authority there either. So an evaluator confined
+// to the checks engine could not express its own unit of judgement, and this
+// package is the only one that sees the contribution, the authority, the
+// matcher and the findings together.
+//
+// =============================================================================
+// It is PURE
+// =============================================================================
+//
+// No I/O, no clock, no configuration read, no mutation of its inputs. The
+// authority it judges against is the one it is handed, which is the whole point
+// of the session-start record: an evaluator that could reach live configuration
+// would reintroduce exactly the drift the snapshot exists to prevent.
+
+import {
+  type DetectorResult,
+  policyEligibilityForRule,
+  type RawFindingSet,
+  registeredDetectorIds,
+} from "@viberevert/checks";
+import {
+  compileScopePatterns,
+  type InvalidScopePattern,
+  rulesInPrecedenceOrder,
+} from "@viberevert/core";
+import {
+  type AuthoritySnapshot,
+  type ContributionOperation,
+  compareLevel,
+  type PolicyDecision,
+  type ProjectPolicyRule,
+  type ReasonCode,
+  type RiskLevel,
+  type ScopeClassification,
+  type SessionContributionFile,
+  type SessionScopeContract,
+} from "@viberevert/session-format";
+
+import { buildGroupRelations } from "./selection-resolver.js";
+
+// =============================================================================
+// Input
+// =============================================================================
+
+export interface ScopeEvaluationInput {
+  /** The verified contribution. The ONLY place change groups exist. */
+  readonly contribution: SessionContributionFile;
+  /** The session-start authority, read from the session record. */
+  readonly authority: AuthoritySnapshot;
+  /**
+   * The RAW finding stream, pre-clustering and post-identity-normalization.
+   *
+   * Type-distinct on purpose: `ReportFindingSet` is not assignable here, so the
+   * clustered stream cannot reach policy evaluation even by accident. A policy
+   * outcome must not depend on whether a report crossed a noise threshold.
+   */
+  readonly findings: RawFindingSet<DetectorResult>;
+}
+
+// =============================================================================
+// Failures
+// =============================================================================
+
+/**
+ * Why an evaluation could not be produced.
+ *
+ * RETURNED, never thrown. The evaluator is total: a malformed programmatic
+ * input is a refusal with evidence, not a crash. Every one of these means the
+ * inputs disagree about something the evaluation would otherwise have to guess
+ * about, and guessing in either direction is how authority gets manufactured.
+ */
+export type ScopeEvaluationFailure =
+  | {
+      /**
+       * A finding cites a rule that maps to no registered detector.
+       *
+       * Checked FIRST, before eligibility classification, because the evaluator
+       * cannot know whether an unmappable rule is context-only. Treating it as
+       * eligible would admit unknown evidence; treating it as context-only
+       * would silently discard evidence that may be authoritative.
+       */
+      readonly code: "unknown_finding_rule";
+      readonly rule_id: string;
+    }
+  | {
+      /**
+       * Two findings share `(rule id, affected paths)`, which is one finding's
+       * persisted identity.
+       *
+       * The engine normalizes this away before the raw stream exists, so a
+       * duplicate here means the findings did not come from the engine. Kept
+       * because this module is reachable programmatically and a duplicate would
+       * make per-group risk evidence double-counted.
+       */
+      readonly code: "duplicate_finding_identity";
+      readonly rule_id: string;
+      readonly affected_paths: readonly string[];
+    }
+  | {
+      /**
+       * An eligible finding has no path, or names a path the contribution does
+       * not contain.
+       *
+       * Fires when ANY path fails to map, not only when all of them do: a
+       * partly unmappable path set means the findings and the contribution
+       * describe different universes, which is the integrity condition itself.
+       */
+      readonly code: "unattributed_eligible_finding";
+      readonly rule_id: string;
+      readonly unmapped_paths: readonly string[];
+    }
+  | {
+      /**
+       * A declared pattern cannot be compiled.
+       *
+       * The schemas enforce the same grammar, so this is unreachable through
+       * configuration. It is reachable through `core.startSession`, which
+       * accepts an authority snapshot programmatically.
+       */
+      readonly code: "invalid_scope_pattern";
+      readonly field: string;
+      readonly invalid: readonly InvalidScopePattern[];
+    };
+
+// =============================================================================
+// Result
+// =============================================================================
+
+/** A three-valued verdict. See `andVerdicts` for the logic. */
+export type PredicateVerdict = "matched" | "not_matched" | "not_evaluable";
+
+/** What one predicate field concluded, with the values that made it conclude. */
+export interface PredicateFieldVerdict {
+  readonly field: string;
+  readonly verdict: PredicateVerdict;
+  /** The declared values that matched, sorted. Empty unless `matched`. */
+  readonly matched_values: readonly string[];
+}
+
+/** One rule's verdict for one change group, with its per-field evidence. */
+export interface RuleVerdict {
+  readonly rule_id: string;
+  readonly priority: number;
+  readonly decision: PolicyDecision;
+  readonly verdict: PredicateVerdict;
+  readonly fields: readonly PredicateFieldVerdict[];
+}
+
+/** One alias of a change group, classified. */
+export interface PathEvaluation {
+  readonly path: string;
+  /**
+   * Absent when no scope was declared.
+   *
+   * Classification comes from the CONTRACT's pattern lists only. A policy's
+   * protected groups are predicate inputs, recorded below, and deliberately do
+   * not change a path's class: classification would otherwise depend on policy,
+   * and the published classification table says it depends on the contract.
+   */
+  readonly classification?: ScopeClassification;
+  readonly reason_codes: readonly ReasonCode[];
+  /** Policy protected groups whose patterns this path matches, sorted. */
+  readonly matched_protected_groups: readonly string[];
+  /** True when this path is deleted and the contract forbids deleting it. */
+  readonly deletion_denied: boolean;
+}
+
+/** The eligible-finding evidence available to a group's risk predicates. */
+export interface GroupRisk {
+  /** Maximum level over ELIGIBLE findings attributed to this group. */
+  readonly level?: RiskLevel;
+  /** Categories of eligible findings, sorted and deduplicated. */
+  readonly categories: readonly string[];
+  /** Eligible rule ids attributed to this group, sorted. */
+  readonly rule_ids: readonly string[];
+  /**
+   * Context-only rule ids attributed to this group, sorted.
+   *
+   * Recorded rather than dropped, because obligation 6 of the policy contract
+   * requires explanation to NAME context-only findings as excluded rather than
+   * leaving them silently absent.
+   */
+  readonly excluded_context_rule_ids: readonly string[];
+}
+
+export interface ChangeGroupEvaluation {
+  readonly change_group_id: string;
+  /** Every alias of the group, sorted. */
+  readonly paths: readonly PathEvaluation[];
+  /** Absent when no scope was declared. The most severe alias classification. */
+  readonly classification?: ScopeClassification;
+  /**
+   * A DIRECT per-group scope violation, which is not a decision.
+   *
+   * True when the group is `protected` or `outside_scope`, or when it deletes a
+   * path the contract forbids deleting. `unclassified` is NOT a candidate: no
+   * envelope was declared, so nothing was crossed.
+   */
+  readonly scope_violation_candidate: boolean;
+  /** The group's operations, sorted and deduplicated. */
+  readonly change_types: readonly ContributionOperation[];
+  readonly risk: GroupRisk;
+  /** Every rule, in precedence order, each with a verdict. */
+  readonly rules: readonly RuleVerdict[];
+  /**
+   * The first matched rule in precedence order, under first-match-wins.
+   *
+   * NOT called the winner, and the distinction is load-bearing. When
+   * `undetermined_by` is non-empty, a higher-precedence rule could not be
+   * evaluated, so this rule is not proven to govern. Step 9 must treat that as
+   * unresolved authority rather than permitting on this rule.
+   */
+  readonly first_matched_rule_id?: string;
+  /**
+   * Rules that could not be evaluated and could have governed, sorted.
+   *
+   * With a first match, these are the not-evaluable rules of HIGHER precedence.
+   * With no match, every not-evaluable rule qualifies, because any of them
+   * could have been the one that matched.
+   */
+  readonly undetermined_by: readonly string[];
+  readonly reason_codes: readonly ReasonCode[];
+}
+
+/** An authority-wide budget violation. It identifies no guilty group. */
+export interface AggregateViolation {
+  readonly constraint: "max_files" | "max_change_groups" | "max_deletions";
+  readonly limit: number;
+  readonly actual: number;
+  readonly reason_code: ReasonCode;
+  /**
+   * The groups whose entries counted toward the exceeded budget, in canonical
+   * order.
+   *
+   * Carried because step 9 would otherwise have to recompute what this module
+   * already knew. It is attribution WITHOUT blame: for `max_files` every group
+   * contributed, and naming them all is the honest statement rather than
+   * labelling whichever group canonical order happened to put last.
+   */
+  readonly contributing_change_group_ids: readonly string[];
+}
+
+export interface ScopeEvaluationResult {
+  /** Which halves of the authority were present, and therefore evaluated. */
+  readonly evaluated: { readonly scope: boolean; readonly policy: boolean };
+  /** One per change group, in the contribution's canonical group order. */
+  readonly groups: readonly ChangeGroupEvaluation[];
+  readonly aggregate_violations: readonly AggregateViolation[];
+  /** Every reason code the evaluation produced, sorted and deduplicated. */
+  readonly reason_codes: readonly ReasonCode[];
+  /**
+   * Context-only rule ids whose paths the contribution does not contain.
+   *
+   * Recorded rather than failed. A context-only finding is not authoritative,
+   * so it cannot corrupt a decision, but dropping it silently would make the
+   * excluded set incomplete.
+   */
+  readonly unattributed_context_rule_ids: readonly string[];
+}
+
+export type ScopeEvaluation =
+  | { readonly outcome: "evaluated"; readonly result: ScopeEvaluationResult }
+  | { readonly outcome: "failed"; readonly failure: ScopeEvaluationFailure };
+
+// =============================================================================
+// Three-valued logic
+// =============================================================================
+
+/**
+ * AND over predicate fields, as Kleene logic with `not_evaluable` as unknown.
+ *
+ * `not_matched` DOMINATES `not_evaluable`: a rule with one definitively failed
+ * field cannot match whatever the unknown field would have said, so reporting
+ * uncertainty there would overstate it. `not_evaluable` dominates `matched` for
+ * the mirror reason: a rule whose other fields all matched is not known to
+ * match while one field is unknown.
+ */
+function andVerdicts(verdicts: readonly PredicateVerdict[]): PredicateVerdict {
+  if (verdicts.some((v) => v === "not_matched")) return "not_matched";
+  if (verdicts.some((v) => v === "not_evaluable")) return "not_evaluable";
+  return "matched";
+}
+
+function sortedUnique(values: readonly string[]): readonly string[] {
+  return [...new Set(values)].sort();
+}
+
+function sortedUniqueCodes(codes: readonly ReasonCode[]): readonly ReasonCode[] {
+  return [...new Set(codes)].sort() as readonly ReasonCode[];
+}
+
+// =============================================================================
+// Compiled authority
+// =============================================================================
+
+interface CompiledMatchers {
+  readonly allowed: (path: string) => boolean;
+  readonly denied: (path: string) => boolean;
+  readonly protectedPaths: (path: string) => boolean;
+  readonly deletionDenied: (path: string) => boolean;
+  readonly hasPositiveEnvelope: boolean;
+}
+
+type CompileOutcome =
+  | { readonly ok: true; readonly matchers: CompiledMatchers }
+  | { readonly ok: false; readonly failure: ScopeEvaluationFailure };
+
+/** One compiled pattern list, or the typed failure that stopped it. */
+type FieldCompileOutcome =
+  | { readonly ok: true; readonly match: (path: string) => boolean }
+  | { readonly ok: false; readonly failure: ScopeEvaluationFailure };
+
+function compileField(field: string, patterns: readonly string[]): FieldCompileOutcome {
+  const compiled = compileScopePatterns(patterns);
+  if (!compiled.ok) {
+    return {
+      ok: false,
+      failure: { code: "invalid_scope_pattern", field, invalid: compiled.invalid },
+    };
+  }
+  return { ok: true, match: compiled.match };
+}
+
+function compileContract(contract: SessionScopeContract): CompileOutcome {
+  const allowed = compileField("paths.allowed", contract.paths.allowed);
+  if (!allowed.ok) return allowed;
+  const denied = compileField("paths.denied", contract.paths.denied);
+  if (!denied.ok) return denied;
+  const protectedPaths = compileField("paths.protected", contract.paths.protected);
+  if (!protectedPaths.ok) return protectedPaths;
+  const deletionDenied = compileField(
+    "limits.deletion_denied",
+    contract.limits?.deletion_denied ?? [],
+  );
+  if (!deletionDenied.ok) return deletionDenied;
+  return {
+    ok: true,
+    matchers: {
+      allowed: allowed.match,
+      denied: denied.match,
+      protectedPaths: protectedPaths.match,
+      deletionDenied: deletionDenied.match,
+      hasPositiveEnvelope: contract.paths.allowed.length > 0,
+    },
+  };
+}
+
+// =============================================================================
+// Classification
+// =============================================================================
+
+/**
+ * Severity order for aggregating alias classifications into a group's.
+ *
+ * `protected` beats everything, which the published classification table
+ * already states. `unclassified` ranks ABOVE `within_scope` because an alias
+ * that was never declared must not let the group read as fully declared: the
+ * group is the atomic unit recovery acts on, so its class has to be the most
+ * severe thing in it.
+ */
+const CLASSIFICATION_SEVERITY: Readonly<Record<ScopeClassification, number>> = {
+  within_scope: 0,
+  unclassified: 1,
+  outside_scope: 2,
+  protected: 3,
+};
+
+function classifyPath(path: string, matchers: CompiledMatchers): ScopeClassification {
+  if (matchers.protectedPaths(path)) return "protected";
+  if (matchers.denied(path)) return "outside_scope";
+  if (matchers.allowed(path)) return "within_scope";
+  return matchers.hasPositiveEnvelope ? "outside_scope" : "unclassified";
+}
+
+function codeForClassification(
+  classification: ScopeClassification,
+  path: string,
+  matchers: CompiledMatchers,
+): ReasonCode {
+  switch (classification) {
+    case "protected":
+      return "scope.path_protected";
+    case "within_scope":
+      return "scope.path_within_declared_scope";
+    case "unclassified":
+      return "scope.path_unclassified";
+    default:
+      // Denied and "outside the declared envelope" are both `outside_scope`,
+      // and the published contract keeps them distinct through the CODE rather
+      // than through a fifth class.
+      return matchers.denied(path) ? "scope.path_denied" : "scope.path_outside_declared_scope";
+  }
+}
+
+// =============================================================================
+// Finding attribution
+// =============================================================================
+
+interface AttributedFindings {
+  /** Group id to the eligible findings attributed to it. */
+  readonly eligibleByGroup: ReadonlyMap<string, readonly DetectorResult[]>;
+  /** Group id to the context-only rule ids attributed to it. */
+  readonly contextByGroup: ReadonlyMap<string, readonly string[]>;
+  readonly unattributedContextRuleIds: readonly string[];
+}
+
+type AttributionOutcome =
+  | { readonly ok: true; readonly attributed: AttributedFindings }
+  | { readonly ok: false; readonly failure: ScopeEvaluationFailure };
+
+/**
+ * Attributes findings to change groups, in the order the integrity checks have
+ * to run.
+ *
+ *   1. RULE MAPPING, before anything else, because eligibility is unknowable
+ *      for a rule that maps to no detector.
+ *   2. IDENTITY UNIQUENESS over the whole stream, because duplicated evidence
+ *      would double-count a group's risk.
+ *   3. ATTRIBUTION, which may fail only for an ELIGIBLE finding.
+ *
+ * A finding is attributed by its `affected_paths`, which are current
+ * changed-file identities, so the lookup is the contribution's current-path
+ * index rather than the alias set. The alias set is for PATTERN matching, where
+ * a previous name must still be judged; a finding's machine identity names
+ * where the file is now.
+ */
+function attributeFindings(
+  findings: readonly DetectorResult[],
+  groupByCurrentPath: ReadonlyMap<string, string>,
+): AttributionOutcome {
+  const detectorIds = registeredDetectorIds();
+
+  for (const finding of findings) {
+    if (policyEligibilityForRule(finding.id, detectorIds) === undefined) {
+      return { ok: false, failure: { code: "unknown_finding_rule", rule_id: finding.id } };
+    }
+  }
+
+  const seen = new Set<string>();
+  for (const finding of findings) {
+    const key = JSON.stringify([finding.id, finding.affected_paths]);
+    if (seen.has(key)) {
+      return {
+        ok: false,
+        failure: {
+          code: "duplicate_finding_identity",
+          rule_id: finding.id,
+          affected_paths: [...finding.affected_paths],
+        },
+      };
+    }
+    seen.add(key);
+  }
+
+  const eligibleByGroup = new Map<string, DetectorResult[]>();
+  const contextByGroup = new Map<string, string[]>();
+  const unattributedContext: string[] = [];
+
+  for (const finding of findings) {
+    const eligible =
+      policyEligibilityForRule(finding.id, detectorIds) === "authoritative_policy_eligible";
+    const unmapped = finding.affected_paths.filter((path) => !groupByCurrentPath.has(path));
+    if (!eligible) {
+      if (finding.affected_paths.length === 0 || unmapped.length > 0) {
+        unattributedContext.push(finding.id);
+      }
+      for (const path of finding.affected_paths) {
+        const groupId = groupByCurrentPath.get(path);
+        if (groupId === undefined) continue;
+        const list = contextByGroup.get(groupId);
+        if (list === undefined) contextByGroup.set(groupId, [finding.id]);
+        else list.push(finding.id);
+      }
+      continue;
+    }
+    if (finding.affected_paths.length === 0 || unmapped.length > 0) {
+      return {
+        ok: false,
+        failure: {
+          code: "unattributed_eligible_finding",
+          rule_id: finding.id,
+          unmapped_paths: unmapped,
+        },
+      };
+    }
+    for (const path of finding.affected_paths) {
+      const groupId = groupByCurrentPath.get(path);
+      if (groupId === undefined) continue;
+      const list = eligibleByGroup.get(groupId);
+      if (list === undefined) eligibleByGroup.set(groupId, [finding]);
+      else list.push(finding);
+    }
+  }
+
+  return {
+    ok: true,
+    attributed: {
+      eligibleByGroup,
+      contextByGroup,
+      unattributedContextRuleIds: sortedUnique(unattributedContext),
+    },
+  };
+}
+
+// =============================================================================
+// Predicate evaluation
+// =============================================================================
+
+interface GroupFacts {
+  readonly aliases: readonly string[];
+  readonly classification: ScopeClassification | undefined;
+  readonly changeTypes: readonly ContributionOperation[];
+  readonly risk: GroupRisk;
+  readonly protectedGroupMatches: readonly string[];
+}
+
+function matchedValues(
+  values: readonly string[],
+  predicate: (value: string) => boolean,
+): readonly string[] {
+  return values.filter(predicate).sort();
+}
+
+function evaluateRule(
+  rule: ProjectPolicyRule,
+  facts: GroupFacts,
+  patternMatchers: ReadonlyMap<string, (path: string) => boolean>,
+): RuleVerdict {
+  const fields: PredicateFieldVerdict[] = [];
+  const predicate = rule.predicate;
+
+  if (predicate.match_all === true) {
+    fields.push({ field: "match_all", verdict: "matched", matched_values: [] });
+  }
+
+  if (predicate.paths !== undefined) {
+    const hits = matchedValues(predicate.paths, (pattern) => {
+      const match = patternMatchers.get(`${rule.provenance.rule_id}:${pattern}`);
+      return match !== undefined && facts.aliases.some((alias) => match(alias));
+    });
+    fields.push({
+      field: "paths",
+      verdict: hits.length > 0 ? "matched" : "not_matched",
+      matched_values: hits,
+    });
+  }
+
+  if (predicate.scope_classification !== undefined) {
+    // The ONLY scope-dependent field. With no bound scope it is not evaluable
+    // and is never read as satisfied, which is the middle evaluation mode.
+    if (facts.classification === undefined) {
+      fields.push({ field: "scope_classification", verdict: "not_evaluable", matched_values: [] });
+    } else {
+      const current = facts.classification;
+      const hits = matchedValues(predicate.scope_classification, (value) => value === current);
+      fields.push({
+        field: "scope_classification",
+        verdict: hits.length > 0 ? "matched" : "not_matched",
+        matched_values: hits,
+      });
+    }
+  }
+
+  if (predicate.change_types !== undefined) {
+    const present = new Set<string>(facts.changeTypes);
+    const hits = matchedValues(predicate.change_types, (value) => present.has(value));
+    fields.push({
+      field: "change_types",
+      verdict: hits.length > 0 ? "matched" : "not_matched",
+      matched_values: hits,
+    });
+  }
+
+  if (predicate.risk_categories !== undefined) {
+    const present = new Set(facts.risk.categories);
+    const hits = matchedValues(predicate.risk_categories, (value) => present.has(value));
+    fields.push({
+      field: "risk_categories",
+      verdict: hits.length > 0 ? "matched" : "not_matched",
+      matched_values: hits,
+    });
+  }
+
+  if (predicate.risk_at_or_above !== undefined) {
+    // An empty eligible set is NOT_MATCHED rather than not_evaluable: the
+    // stream exists and contains nothing at or above the threshold, which is a
+    // definite answer. The threshold reuses `compareLevel`, the one severity
+    // ordering, so the evaluator cannot disagree with the gate or a selector.
+    const level = facts.risk.level;
+    const met = level !== undefined && compareLevel(level, predicate.risk_at_or_above) >= 0;
+    fields.push({
+      field: "risk_at_or_above",
+      verdict: met ? "matched" : "not_matched",
+      matched_values: met ? [predicate.risk_at_or_above] : [],
+    });
+  }
+
+  if (predicate.protected_groups !== undefined) {
+    const matchedGroups = new Set(facts.protectedGroupMatches);
+    const hits = matchedValues(predicate.protected_groups, (value) => matchedGroups.has(value));
+    fields.push({
+      field: "protected_groups",
+      verdict: hits.length > 0 ? "matched" : "not_matched",
+      matched_values: hits,
+    });
+  }
+
+  return {
+    rule_id: rule.provenance.rule_id,
+    priority: rule.provenance.priority,
+    decision: rule.decision,
+    verdict: andVerdicts(fields.map((f) => f.verdict)),
+    fields,
+  };
+}
+
+// =============================================================================
+// The evaluator
+// =============================================================================
+
+/**
+ * Evaluates a contribution against the authority its session was started with.
+ *
+ * Total: every refusal is a returned `ScopeEvaluationFailure`. Deterministic:
+ * groups in the contribution's canonical order, aliases sorted, rules in
+ * precedence order, every code list sorted and deduplicated.
+ */
+export function evaluateScope(input: ScopeEvaluationInput): ScopeEvaluation {
+  const { contribution, authority, findings } = input;
+  const contract = authority.scope?.contract;
+  const policy = authority.policy;
+
+  const relations = buildGroupRelations(contribution);
+
+  // ---- compile the declared patterns once ---------------------------------
+  let matchers: CompiledMatchers | undefined;
+  if (contract !== undefined) {
+    const compiled = compileContract(contract);
+    if (!compiled.ok) return { outcome: "failed", failure: compiled.failure };
+    matchers = compiled.matchers;
+  }
+
+  const protectedGroupMatchers = new Map<string, (path: string) => boolean>();
+  for (const group of policy?.protected_path_groups ?? []) {
+    const compiled = compileScopePatterns(group.patterns);
+    if (!compiled.ok) {
+      return {
+        outcome: "failed",
+        failure: {
+          code: "invalid_scope_pattern",
+          field: `protected_path_groups.${group.group_id}`,
+          invalid: compiled.invalid,
+        },
+      };
+    }
+    protectedGroupMatchers.set(group.group_id, compiled.match);
+  }
+
+  const rules = policy === undefined ? [] : rulesInPrecedenceOrder(policy);
+  const patternMatchers = new Map<string, (path: string) => boolean>();
+  for (const rule of rules) {
+    for (const pattern of rule.predicate.paths ?? []) {
+      const key = `${rule.provenance.rule_id}:${pattern}`;
+      if (patternMatchers.has(key)) continue;
+      const compiled = compileScopePatterns([pattern]);
+      if (!compiled.ok) {
+        return {
+          outcome: "failed",
+          failure: {
+            code: "invalid_scope_pattern",
+            field: `rules.${rule.provenance.rule_id}.when.paths`,
+            invalid: compiled.invalid,
+          },
+        };
+      }
+      patternMatchers.set(key, compiled.match);
+    }
+  }
+
+  // ---- attribute findings, integrity checks first -------------------------
+  const attribution = attributeFindings(findings.findings, relations.groupByCurrentPath);
+  if (!attribution.ok) return { outcome: "failed", failure: attribution.failure };
+  const { eligibleByGroup, contextByGroup, unattributedContextRuleIds } = attribution.attributed;
+
+  // ---- per-group evaluation ----------------------------------------------
+  const entriesByGroup = new Map<string, (typeof contribution.entries)[number][]>();
+  for (const entry of contribution.entries) {
+    const list = entriesByGroup.get(entry.change_group_id);
+    if (list === undefined) entriesByGroup.set(entry.change_group_id, [entry]);
+    else list.push(entry);
+  }
+
+  const allCodes: ReasonCode[] = [];
+  const groups: ChangeGroupEvaluation[] = relations.universe.map((groupId) => {
+    const aliases = [...(relations.aliasesByGroup.get(groupId) ?? [])].sort();
+    const entries = entriesByGroup.get(groupId) ?? [];
+    const deletedPaths = new Set(
+      entries.filter((e) => e.operation === "deleted").map((e) => e.path),
+    );
+
+    const groupCodes: ReasonCode[] = [];
+    const protectedGroupMatches: string[] = [];
+    const paths: PathEvaluation[] = aliases.map((path) => {
+      const pathCodes: ReasonCode[] = [];
+      let classification: ScopeClassification | undefined;
+      if (matchers !== undefined) {
+        classification = classifyPath(path, matchers);
+        pathCodes.push(codeForClassification(classification, path, matchers));
+      }
+      const deletionDenied =
+        matchers !== undefined && deletedPaths.has(path) && matchers.deletionDenied(path);
+      if (deletionDenied) {
+        pathCodes.push("scope.deletion_denied_path");
+      }
+      const groupHits: string[] = [];
+      for (const [groupName, match] of protectedGroupMatchers) {
+        if (match(path)) {
+          groupHits.push(groupName);
+          protectedGroupMatches.push(groupName);
+        }
+      }
+      groupCodes.push(...pathCodes);
+      return {
+        path,
+        ...(classification !== undefined ? { classification } : {}),
+        reason_codes: sortedUniqueCodes(pathCodes),
+        matched_protected_groups: [...groupHits].sort(),
+        deletion_denied: deletionDenied,
+      };
+    });
+
+    const classification =
+      matchers === undefined
+        ? undefined
+        : paths.reduce<ScopeClassification>((worst, p) => {
+            const current = p.classification ?? "within_scope";
+            return CLASSIFICATION_SEVERITY[current] > CLASSIFICATION_SEVERITY[worst]
+              ? current
+              : worst;
+          }, "within_scope");
+
+    const eligible = eligibleByGroup.get(groupId) ?? [];
+    const level = eligible.reduce<RiskLevel | undefined>(
+      (max, f) => (max === undefined || compareLevel(f.level, max) > 0 ? f.level : max),
+      undefined,
+    );
+    const risk: GroupRisk = {
+      ...(level !== undefined ? { level } : {}),
+      categories: sortedUnique(eligible.map((f) => f.category)),
+      rule_ids: sortedUnique(eligible.map((f) => f.id)),
+      excluded_context_rule_ids: sortedUnique(contextByGroup.get(groupId) ?? []),
+    };
+
+    const facts: GroupFacts = {
+      aliases,
+      classification,
+      changeTypes: sortedUnique(
+        entries.map((e) => e.operation),
+      ) as readonly ContributionOperation[],
+      risk,
+      protectedGroupMatches: sortedUnique(protectedGroupMatches),
+    };
+
+    const verdicts = rules.map((rule) => evaluateRule(rule, facts, patternMatchers));
+    const firstMatchedIndex = verdicts.findIndex((v) => v.verdict === "matched");
+    const notEvaluable = verdicts.filter((v) => v.verdict === "not_evaluable");
+    const undeterminedBy =
+      firstMatchedIndex === -1
+        ? notEvaluable.map((v) => v.rule_id)
+        : verdicts
+            .slice(0, firstMatchedIndex)
+            .filter((v) => v.verdict === "not_evaluable")
+            .map((v) => v.rule_id);
+
+    if (firstMatchedIndex !== -1) groupCodes.push("policy.rule_matched");
+    if (notEvaluable.length > 0) groupCodes.push("policy.not_evaluable_without_scope");
+
+    const violationCandidate =
+      classification === "protected" ||
+      classification === "outside_scope" ||
+      paths.some((p) => p.deletion_denied);
+
+    allCodes.push(...groupCodes);
+    const firstMatched = verdicts[firstMatchedIndex];
+    return {
+      change_group_id: groupId,
+      paths,
+      ...(classification !== undefined ? { classification } : {}),
+      scope_violation_candidate: violationCandidate,
+      change_types: facts.changeTypes,
+      risk,
+      rules: verdicts,
+      ...(firstMatched !== undefined ? { first_matched_rule_id: firstMatched.rule_id } : {}),
+      undetermined_by: [...undeterminedBy].sort(),
+      reason_codes: sortedUniqueCodes(groupCodes),
+    };
+  });
+
+  // ---- authority-wide budgets --------------------------------------------
+  const aggregates: AggregateViolation[] = [];
+  const limits = contract?.limits;
+  if (limits !== undefined) {
+    if (limits.max_files !== undefined && contribution.entries.length > limits.max_files) {
+      aggregates.push({
+        constraint: "max_files",
+        limit: limits.max_files,
+        actual: contribution.entries.length,
+        reason_code: "scope.budget_files_exceeded",
+        // Every group contributed an entry to the count, so every group is
+        // named. Labelling a subset would be a guess about blame.
+        contributing_change_group_ids: relations.universe,
+      });
+    }
+    if (
+      limits.max_change_groups !== undefined &&
+      relations.universe.length > limits.max_change_groups
+    ) {
+      aggregates.push({
+        constraint: "max_change_groups",
+        limit: limits.max_change_groups,
+        actual: relations.universe.length,
+        reason_code: "scope.budget_change_groups_exceeded",
+        contributing_change_group_ids: relations.universe,
+      });
+    }
+    if (limits.max_deletions !== undefined) {
+      const deletions = contribution.entries.filter((e) => e.operation === "deleted");
+      if (deletions.length > limits.max_deletions) {
+        const deletingGroups = new Set(deletions.map((e) => e.change_group_id));
+        aggregates.push({
+          constraint: "max_deletions",
+          limit: limits.max_deletions,
+          actual: deletions.length,
+          reason_code: "scope.deletion_limit_exceeded",
+          // Only the groups that actually deleted something, which is narrower
+          // than "every group" and still not an accusation.
+          contributing_change_group_ids: relations.universe.filter((id) => deletingGroups.has(id)),
+        });
+      }
+    }
+  }
+  allCodes.push(...aggregates.map((a) => a.reason_code));
+
+  return {
+    outcome: "evaluated",
+    result: {
+      evaluated: { scope: contract !== undefined, policy: policy !== undefined },
+      groups,
+      aggregate_violations: aggregates,
+      reason_codes: sortedUniqueCodes(allCodes),
+      unattributed_context_rule_ids: unattributedContextRuleIds,
+    },
+  };
+}

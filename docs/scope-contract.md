@@ -135,6 +135,22 @@ a whole**, which matches the group-atomic exclusion rule rollback already
 enforces. A rename is evaluated through its full alias set, so a file moved out
 of an allowed area cannot escape classification by its new name alone.
 
+The group takes the **most severe** class among its paths, in this order:
+
+| Most severe | | | Least severe |
+|---|---|---|---|
+| `protected` | `outside_scope` | `unclassified` | `within_scope` |
+
+`unclassified` ranks above `within_scope` because a path that was never
+declared must not let the group read as fully declared. Every path keeps its own
+class and its own reason codes, so the group's class is a summary and never a
+replacement for the per-path evidence.
+
+**A deletion the contract forbids is a violation even inside the envelope.** A
+path matching `limits.deletion_denied` that is actually deleted produces
+`scope.deletion_denied_path` while remaining `within_scope`, because the path
+was allowed and the operation was not.
+
 ## Patterns
 
 ### Canonical form

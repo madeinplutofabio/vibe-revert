@@ -70,6 +70,9 @@ importers:
         specifier: 3.2.1
         version: 3.2.1
     devDependencies:
+      '@viberevert/checks':
+        specifier: workspace:*
+        version: link:../checks
       typescript:
         specifier: 5.9.3
         version: 5.9.3

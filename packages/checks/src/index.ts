@@ -48,6 +48,16 @@
 export type { PathRule } from "./classifiers/path-rules.js";
 export { runChecks } from "./engine.js";
 
+// M 0.9.0 step 8: which findings may influence an authoritative policy
+// decision. Public because the evaluator lives in `@viberevert/cli-commands`
+// and the intent-reading invariant lives in `@viberevert/cli`.
+export type { FindingPolicyEligibility } from "./policy-eligibility.js";
+export {
+  DETECTOR_POLICY_ELIGIBILITY,
+  INTENT_READING_DETECTOR_IDS,
+  policyEligibilityForRule,
+  registeredDetectorIds,
+} from "./policy-eligibility.js";
 export { BUILTIN_CHECKS, CHECKS_TOGGLE_MAP, deriveEnabledCategories } from "./registry.js";
 // M 0.9.0 step 13: rule versions and detector attribution.
 export {
@@ -55,6 +65,7 @@ export {
   detectorIdForRule,
   RULE_VERSION_OVERRIDE_IDS,
   ruleVersion,
+  tryDetectorIdForRule,
 } from "./rule-versions.js";
 // M 0.9.0 step 13 correction: the two finding streams and the derivation
 // records that explain every synthetic summary. A consumer building report

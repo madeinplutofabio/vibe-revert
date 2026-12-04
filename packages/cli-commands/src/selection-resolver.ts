@@ -141,7 +141,7 @@ export type SelectionResolution =
 export const selectionRequiresReport = (selectors: SelectionSelectors): boolean =>
   selectors.finding.length > 0 || selectors.risk !== undefined;
 
-interface GroupRelations {
+export interface GroupRelations {
   /** Group id -> every path it owns, current and previous. */
   readonly aliasesByGroup: ReadonlyMap<string, ReadonlySet<string>>;
   /** Current path -> its group id. Previous paths are absent by design. */
@@ -162,8 +162,13 @@ interface GroupRelations {
  * resolution. A second inline copy is how two selection authorities would
  * silently disagree about group membership or order, and this project has
  * already paid twice for two authorities over one fact.
+ *
+ * EXPORTED in M 0.9.0 step 8 for the same reason it was extracted. The scope
+ * evaluator judges change groups and must use the same alias sets and the same
+ * canonical order that selective recovery acts on, which is locked decision 10:
+ * the evaluator consumes the shipped change model rather than reinventing it.
  */
-function buildGroupRelations(contribution: SessionContributionFile): GroupRelations {
+export function buildGroupRelations(contribution: SessionContributionFile): GroupRelations {
   const aliasesByGroup = new Map<string, Set<string>>();
   const groupByCurrentPath = new Map<string, string>();
   const universe: string[] = [];

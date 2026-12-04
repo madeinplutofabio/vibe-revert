@@ -126,10 +126,10 @@ export const ALL_RULE_IDS: readonly string[] = [
  * splitting on the first dot would answer `secrets`, which is not a registered
  * detector.
  */
-export function detectorIdForRule(
+export function tryDetectorIdForRule(
   ruleId: string,
   registeredDetectorIds: readonly string[],
-): string {
+): string | undefined {
   const exact = registeredDetectorIds.find((id) => id === ruleId);
   if (exact !== undefined) return exact;
   // Longest matching prefix, so a detector id containing a dot wins over a
@@ -137,7 +137,24 @@ export function detectorIdForRule(
   const prefixed = registeredDetectorIds
     .filter((id) => ruleId.startsWith(`${id}.`))
     .sort((a, b) => b.length - a.length);
-  const found = prefixed[0];
+  return prefixed[0];
+}
+
+/**
+ * The throwing form, for a caller that has already established the rule is one
+ * a registered detector emits.
+ *
+ * Defined in terms of `tryDetectorIdForRule` so there is ONE mapping rule. The
+ * report-provenance builder wants the throw, because an unmappable rule there
+ * is a registry gap. The step 8 evaluator wants the OTHER form: it is a total
+ * function returning a typed failure, and a throw would turn a malformed
+ * programmatic input into a crash rather than a refusal.
+ */
+export function detectorIdForRule(
+  ruleId: string,
+  registeredDetectorIds: readonly string[],
+): string {
+  const found = tryDetectorIdForRule(ruleId, registeredDetectorIds);
   if (found === undefined) {
     throw new Error(`rule id ${JSON.stringify(ruleId)} maps to no registered detector`);
   }

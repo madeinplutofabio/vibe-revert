@@ -242,6 +242,12 @@ and is never read as satisfied.** The middle mode is a real evaluator run agains
 a reduced predicate set, not a bypass, so a rule that cannot be evaluated has to
 say so rather than silently pass.
 
+`scope_classification` is the only scope-dependent field, so it is the only one
+that can be unevaluable. Fields combine as three-valued AND: a rule with one
+definitively failed field is `not_matched` even when another field is unknown,
+because the failed field settles it, and a rule whose other fields all matched
+is `not_evaluable` while one field is unknown rather than matched.
+
 ## Guarantees about parsing
 
 - Unknown keys are **rejected**, not ignored.
@@ -274,24 +280,37 @@ decision influenced by intent, and refusing one category name would not close
 it, because `risk_at_or_above` reaches the same findings without naming a
 category.
 
-**The structural fix, owed before 0.9.0 ships:**
+**The structural fix, DELIVERED by the evaluator:**
 
 1. Every finding rule is classified `authoritative_policy_eligible` or
-   `context_only`, with exact coverage over the rule registry.
-2. Task-text-drift rules are `context_only`.
+   `context_only`. The table is keyed by DETECTOR, because eligibility is a
+   property of what a detector observes and every rule it emits reads the same
+   inputs, and coverage is asserted over the whole rule registry in both
+   directions. A new path rule inherits its detector's classification; a new
+   DETECTOR fails the build until someone rules on it.
+2. Task-text-drift rules are `context_only`. The ruling is semantic: the
+   detector is attributable and well formed, and it is excluded anyway, because
+   its findings are a function of the intent text.
 3. **Every detector that reads the intent text may emit only `context_only`
-   rules**, enforced by an architectural invariant over an exact allowlist of
-   intent-reading detectors, so a future one cannot become eligible by
-   omission.
-4. Every policy predicate that consumes findings receives only eligible
-   findings: category, risk threshold, aggregate risk, and any future finding
-   predicate.
+   rules.** The set of intent-reading detectors is DISCOVERED from the
+   TypeScript AST and compared against an exact allowlist, so a future
+   intent-reading detector fails the build instead of becoming eligible by
+   omission. A comment naming the field does not count as a read, which a text
+   search could not distinguish.
+4. Every finding-consuming predicate receives only eligible findings.
+   `risk_categories` and `risk_at_or_above` read a per-group risk summary built
+   from eligible findings alone.
 5. A report containing only task-text-drift findings cannot change any
-   decision, including under a generic `risk_at_or_above` rule.
-6. Policy explanation **names context-only findings as excluded**, not silently
-   absent.
+   decision, including under a generic `risk_at_or_above` rule. Asserted
+   directly: a group whose only finding is a critical drift finding has no risk
+   level and no categories, so even `risk_at_or_above: low` reports
+   `not_matched`.
+6. Context-only findings are **named as excluded** rather than silently absent:
+   each group's evaluation records the context-only rule ids attributed to it.
+   Rendering that to a person is step 12's work; the data it needs exists now.
 
-Nothing evaluates project policy today, so there is no live exposure.
+Nothing evaluates project policy on any command path yet, so there is no live
+exposure either way.
 
 ## Report task provenance, owed before 0.9.0 ships
 
@@ -470,10 +489,31 @@ The eight representative policies are committed as fixtures and documentation
 examples under `packages/core/test/fixtures/policies/`, parsed as whole
 `.viberevert.yml` files rather than as fragments.
 
-### What is NOT yet in force
+### The evaluator exists, and nothing is wired to it
 
-Nothing evaluates a resolved policy. A policy declared today is validated,
-resolved and explainable, and it alters no command's outcome. Policy explanation
-answers "what policy is in force, and in what order"; it cannot name the winning
-rule for a given change, because that needs a subject, and that arrives with the
-evaluator.
+A policy declared today is validated, resolved and explainable, and it **alters
+no command's outcome**. What changed is that the subject now exists: given a
+session's contribution, the authority it was started with, and the
+pre-clustering findings, the evaluator reports per change group how its paths
+classify, which rules matched, and the evidence behind each answer.
+
+Three boundaries are deliberate:
+
+- **It decides nothing.** `ALLOW`, `WARN`, `REQUIRE_APPROVAL` and `DENY` are a
+  separate step, with their own record and their own `enforcement_effect`.
+- **It names no guilty group.** A group whose path left the declared scope is a
+  violation **candidate**. Whether removing it is the right answer is a policy
+  question, and authority-wide budget violations make the same point from the
+  other side: they name the groups that contributed to the count and accuse
+  none of them.
+- **A provisional match is not called the winner.** Under first match wins, a
+  matched rule reached past a higher-precedence rule that could not be
+  evaluated is recorded together with what was left undetermined. A consumer
+  must treat that as unresolved authority rather than permitting on the lower
+  rule.
+
+Every refusal is a returned value rather than a throw: an unmappable finding
+rule, a duplicated finding identity, an eligible finding whose paths the
+contribution does not contain, and a pattern that cannot be compiled. The last
+two are unreachable through configuration and reachable programmatically, which
+is why they are refusals rather than assumptions.
