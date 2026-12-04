@@ -511,7 +511,15 @@ export const secretsCheck: Check = {
             level,
             confidence,
             title: "Possible secret committed",
-            message: `Possible ${pattern.label} at ${normalizedFilePath}:${hit.lineNumber}`,
+            // IDENTITY-STABLE. Every pattern emits under the one rule id
+            // `secrets.regex`, so two matches in one file share a persisted
+            // identity and are ONE finding. A message naming this pattern and
+            // this line would therefore be one occurrence's text on a finding
+            // covering several, and `finding-coalescing.ts` refuses to choose
+            // between two such texts. The label, the line and the column are
+            // already in the evidence `detail` below, which every renderer
+            // prints under the message.
+            message: `Possible secret in ${normalizedFilePath}`,
             evidence: [
               {
                 file: normalizedFilePath,
@@ -521,9 +529,16 @@ export const secretsCheck: Check = {
             ],
             // The canonical changed-file identity, obtained by normalizing the
             // input path — the same value used for evidence and the message.
-            // One finding per occurrence, so several findings in one file each
-            // name it; their occurrence-specific rule/evidence identity keeps
-            // them distinct.
+            //
+            // CORRECTED (M 0.9.0): this comment used to claim that
+            // "occurrence-specific rule/evidence identity keeps them
+            // distinct". It does not. The PERSISTED identity is
+            // `(rule id, affected_paths)`, evidence is not part of it, and
+            // `SessionReportSchema` refines those ids unique, so two secrets in
+            // one file produced a report that could not be written. The
+            // detector still emits one result per occurrence; the engine's
+            // identity-normalization stage merges them into one finding whose
+            // evidence carries every occurrence.
             affected_paths: [normalizedFilePath],
             recommendation: RECOMMENDATION,
           });

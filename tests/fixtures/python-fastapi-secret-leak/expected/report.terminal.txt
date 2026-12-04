@@ -17,7 +17,7 @@ Findings (1)
 --------------------------------------------------------------------------------
 
 [CRITICAL] secrets: Possible secret committed
-  Message: Possible ENV-style secret assignment at app/config.py:3
+  Message: Possible secret in app/config.py
   File: app/config.py:3
   Detail: ENV-style secret assignment [occurrence 1, col 1]
   Recommendation: Rotate the credential immediately if real. Remove from git history (git filter-repo / BFG). If this is a test fixture, move it to a `.example`/`.template` file or add `# pragma: viberevert-allow` / `// viberevert-allow` to the line.

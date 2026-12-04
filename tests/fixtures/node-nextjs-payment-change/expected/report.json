@@ -88,7 +88,7 @@
         "level": "medium",
         "confidence": "medium",
         "category": "dependencies",
-        "message": "Install/lifecycle script 'postinstall' added to package.json:6",
+        "message": "Install or lifecycle script added to package.json",
         "evidence": [
           {
             "detail": "install-script: postinstall [occurrence 1]",

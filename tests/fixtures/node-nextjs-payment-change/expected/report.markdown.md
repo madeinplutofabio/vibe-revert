@@ -17,7 +17,7 @@
 
 **[MEDIUM]** Install script added (dependencies, medium)
 
-Install/lifecycle script 'postinstall' added to package.json:6
+Install or lifecycle script added to package.json
 
 ```
 File: package.json:6

@@ -148,6 +148,7 @@ import {
   changedFilePathCandidates,
   classifyPath,
 } from "./classifiers/match.js";
+import { coalesceFindingIdentities } from "./finding-coalescing.js";
 import { deriveEnabledCategories } from "./registry.js";
 import { clusterFindings, compareLevel, sortFindings } from "./severity.js";
 import type {
@@ -303,6 +304,31 @@ export function runChecks(
     }
   }
 
+  // ---- Step 2g: identity normalization, BEFORE anything consumes findings --
+  //
+  // At most one finding per persisted identity, which is `(rule id, affected
+  // paths)` and nothing else. Three shipped detectors could emit several
+  // findings sharing one, and `SessionReportSchema` refines those ids unique,
+  // so the report could not be written at all. See `finding-coalescing.ts` for
+  // the measured cases and for why the rule is enforced in one engine stage
+  // rather than in each detector.
+  //
+  // Placed here on purpose, after validation and before every consumer:
+  //
+  //   - after `DetectorResultSchema.parse`, so the merge operates on findings
+  //     already known to be well-formed and `affected_paths` is already sorted
+  //     and deduplicated, which is what makes the identity key canonical;
+  //   - before the risk aggregation below, so there is ONE stream of findings
+  //     after validation rather than two that could diverge;
+  //   - before the raw/report split, so "raw" means pre-clustering and
+  //     POST-identity-normalization. The authoritative stream the evaluator
+  //     reads is well-formed with respect to identity, not merely unclustered.
+  //
+  // Risk aggregation is unaffected by construction: a merge keeps the MAXIMUM
+  // level over the findings it absorbed, and those findings carry the same
+  // `affected_paths`, so every path's maximum is the same value either way.
+  const normalizedFindings = coalesceFindingIdentities(preClusterFindings);
+
   // ---- Step 3: riskTagsByPath (classifier rules, M C: path-classifier only) ----
   // Tag aggregation per changed file: union of tags from rules that
   // matched, filtered by enabled-category. Files with zero
@@ -349,7 +375,7 @@ export function runChecks(
   //
   // Advisory findings carry an empty affected_paths and contribute nothing,
   // which is correct — they have no path subject to raise.
-  for (const f of preClusterFindings) {
+  for (const f of normalizedFindings) {
     for (const path of f.affected_paths) {
       const current = riskLevelByPath.get(path) ?? "low";
       if (compareLevel(f.level, current) > 0) {
@@ -359,7 +385,7 @@ export function runChecks(
   }
 
   // ---- Steps 5-7: cluster, re-validate, sort -----------------------------
-  const outcome = clusterFindings(preClusterFindings);
+  const outcome = clusterFindings(normalizedFindings);
 
   // Re-validate the whole clustered set so severity-pipeline construction
   // bugs surface as throws rather than producing schema-invalid output.

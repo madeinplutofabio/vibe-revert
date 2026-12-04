@@ -332,7 +332,14 @@ describe("dependenciesCheck — rule 2: install-script", () => {
     expect(finding.category).toBe("dependencies");
     expect(finding.level).toBe("medium");
     expect(finding.confidence).toBe("medium");
-    expect(finding.message).toContain(key);
+    // The key is NOT in the message any more, and that is the identity-stable
+    // contract: every hook emits under the one rule id
+    // `dependencies.install-script`, so two keys in one manifest are ONE
+    // finding and a message naming a single key would be one occurrence's text
+    // on a finding covering both. The key stays in the evidence detail below,
+    // which every renderer prints.
+    expect(finding.message).toContain("package.json");
+    expect(finding.message).not.toContain(key);
     expect(finding.evidence[0]?.line).toBe(5);
     expect(finding.evidence[0]?.detail).toContain(`install-script: ${key}`);
     expect(finding.evidence[0]?.detail).toContain("[occurrence 1]");
@@ -353,12 +360,20 @@ describe("dependenciesCheck — rule 2: install-script", () => {
     expect(finding.id).toBe("dependencies.install-script");
     expect(finding.level).toBe("medium");
     expect(finding.confidence).toBe("medium");
-    expect(finding.message).toContain(key);
+    expect(finding.message).toContain("composer.json");
+    expect(finding.evidence[0]?.detail).toContain(`install-script: ${key}`);
   });
 
-  it("multiple different hooks on different lines → multiple findings, occurrence index 1 each", () => {
-    // Different keys = different occurrence counters. Each key starts
-    // its own occurrence sequence at 1.
+  it("multiple different hooks on one manifest → ONE finding carrying both keys", () => {
+    // CORRECTED (M 0.9.0). This asserted TWO findings, and the two shared the
+    // persisted identity `(dependencies.install-script, ["package.json"])`,
+    // which `SessionReportSchema` refines UNIQUE. So the shape this test
+    // described as intended produced a report that could not be written: the
+    // schema rejected it and `viberevert check` threw. Measured, not inferred.
+    //
+    // The detector still emits one result per key, each with its own
+    // occurrence counter starting at 1. The engine's identity-normalization
+    // stage merges them into one finding whose evidence carries both keys.
     const result = runChecks(
       [dependenciesCheck],
       ctxFor([
@@ -368,25 +383,26 @@ describe("dependenciesCheck — rule 2: install-script", () => {
         ]),
       ]),
     );
-    expect(result.report_results.findings).toHaveLength(2);
-    const postinstall = result.report_results.findings.find((r) =>
-      r.evidence[0]?.detail?.includes("install-script: postinstall"),
-    );
-    const prepare = result.report_results.findings.find((r) =>
-      r.evidence[0]?.detail?.includes("install-script: prepare"),
-    );
-    expect(postinstall).toBeDefined();
-    expect(prepare).toBeDefined();
-    expect(postinstall?.evidence[0]?.detail).toContain("[occurrence 1]");
-    expect(prepare?.evidence[0]?.detail).toContain("[occurrence 1]");
+    expect(result.report_results.findings).toHaveLength(1);
+    const finding = result.report_results.findings[0];
+    expect(finding).toBeDefined();
+    if (!finding) return;
+    const details = finding.evidence.map((e) => e.detail);
+    expect(details.some((d) => d.includes("install-script: postinstall"))).toBe(true);
+    expect(details.some((d) => d.includes("install-script: prepare"))).toBe(true);
+    // Each key keeps its own occurrence sequence, so both read occurrence 1.
+    expect(details.filter((d) => d.includes("[occurrence 1]"))).toHaveLength(2);
+    expect(finding.evidence.map((e) => e.line).sort((a, b) => Number(a) - Number(b))).toEqual([
+      5, 10,
+    ]);
   });
 
-  it("SAME hook key on different lines → 2 findings with occurrence indices 1 and 2 (D40 dedup keys distinct)", () => {
-    // Rare in practice but defensively tested — the per-(file, key)
-    // occurrence counter guarantees distinct dedup tuples even when
-    // the same lifecycle key is added on multiple lines (e.g., from
-    // a multi-package refactor that re-keys postinstall in several
-    // locations within the same diff hunk).
+  it("SAME hook key on two lines → ONE finding with occurrence indices 1 and 2", () => {
+    // The per-(file, key) occurrence counter still distinguishes the two
+    // results at the DETECTOR boundary, which is what keeps their D40 dedup
+    // tuples distinct. It never distinguished their persisted identity, so
+    // this case was the clearest instance of the defect: two findings, one
+    // identity, an unwritable report.
     const result = runChecks(
       [dependenciesCheck],
       ctxFor([
@@ -396,11 +412,16 @@ describe("dependenciesCheck — rule 2: install-script", () => {
         ]),
       ]),
     );
-    expect(result.report_results.findings).toHaveLength(2);
-    const details = result.report_results.findings.map((r) => r.evidence[0]?.detail ?? "");
+    expect(result.report_results.findings).toHaveLength(1);
+    const finding = result.report_results.findings[0];
+    expect(finding).toBeDefined();
+    if (!finding) return;
+    const details = finding.evidence.map((e) => e.detail);
     expect(details.some((d) => d.includes("[occurrence 1]"))).toBe(true);
     expect(details.some((d) => d.includes("[occurrence 2]"))).toBe(true);
-    const lines = result.report_results.findings.map((r) => r.evidence[0]?.line);
+    // Both lines survive, which is the point of merging evidence rather than
+    // keeping whichever result happened to arrive first.
+    const lines = finding.evidence.map((e) => e.line);
     expect(lines).toContain(5);
     expect(lines).toContain(25);
   });

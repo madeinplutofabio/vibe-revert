@@ -68,10 +68,16 @@
 //      scan layers that might join without a separator, and is NOT
 //      independently exercised by this section's tests.)
 //
-//   7. D40 MULTI-OCCURRENCE (section 13): two GitHub PATs on the
-//      same line → 2 distinct findings, occurrence indices 1 and 2,
-//      distinct col values. Distinct (id, file, line, detail) dedup
-//      tuples per the D40 detector-uniqueness rule.
+//   7. MULTI-OCCURRENCE (section 13): two GitHub PATs on the same
+//      line → ONE finding whose evidence carries occurrence indices 1
+//      and 2 with distinct col values. The detector still emits one
+//      result per occurrence, and their distinct
+//      (id, file, line, detail) tuples are what keep them from
+//      collapsing under D40 dedup; the engine's identity-normalization
+//      stage then merges them, because the PERSISTED identity is
+//      (rule id, affected_paths) and two findings cannot share one.
+//      Corrected in M 0.9.0: section 13 previously asserted two
+//      findings, a shape whose report the schema refuses.
 //
 //   8. WHOLE-FINDING REDACTION SAFETY (section 14): JSON.stringify
 //      the entire results array and assert it does not contain the
@@ -820,12 +826,19 @@ describe("secretsCheck — PEM cross-line suppression", () => {
 // =============================================================================
 
 describe("secretsCheck — D40 multi-occurrence uniqueness", () => {
-  it("two GitHub PATs on the same line → 2 distinct findings with occurrence indices 1 and 2 and distinct cols", () => {
+  it("two GitHub PATs on the same line → ONE finding with occurrence indices 1 and 2 and distinct cols", () => {
+    // CORRECTED (M 0.9.0). This asserted TWO findings. Both carried the rule
+    // id `secrets.regex` and the same `affected_paths`, which is the whole of
+    // the persisted identity, and `SessionReportSchema` refines those ids
+    // UNIQUE. So two secrets in one file produced a report that could not be
+    // written: `viberevert check` threw on an entirely ordinary input, and
+    // that was measured through the real producer before this changed.
+    //
     // Two ghp_ tokens with distinct content. Tests:
-    //   - Per-(file, pattern) occurrence counter increments correctly.
-    //   - Each finding's evidence.detail contains a distinct
-    //     "[occurrence N, col C]" string → distinct D40 dedup tuples
-    //     → both survive dedup.
+    //   - Per-(file, pattern) occurrence counter increments correctly, which
+    //     is what keeps the two detector results from collapsing under D40
+    //     dedup before the identity merge can carry both.
+    //   - The merged evidence carries BOTH occurrences with distinct cols.
     //   - Whole-finding redaction safety: neither raw token bytes
     //     appears in any field.
     const token1 = "ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789aB";
@@ -834,14 +847,20 @@ describe("secretsCheck — D40 multi-occurrence uniqueness", () => {
     const file = pathOnly("src/code.ts", [{ line: 1, text: lineText }]);
     const result = runChecks([secretsCheck], ctxFor([file]));
 
-    expect(result.report_results.findings).toHaveLength(2);
-    const details = result.report_results.findings.map((r) => r.evidence[0]?.detail ?? "");
-    // One finding with occurrence 1, one with occurrence 2.
+    expect(result.report_results.findings).toHaveLength(1);
+    const finding = result.report_results.findings[0];
+    expect(finding).toBeDefined();
+    if (!finding) return;
+    const details = finding.evidence.map((e) => e.detail);
+    // One evidence entry per occurrence, both preserved.
     expect(details.some((d) => d.includes("[occurrence 1, col "))).toBe(true);
     expect(details.some((d) => d.includes("[occurrence 2, col "))).toBe(true);
     // Distinct col values (the two tokens start at different positions).
     const colMatches = details.map((d) => /col (\d+)\]/.exec(d)?.[1]);
     expect(colMatches[0]).not.toBe(colMatches[1]);
+    // The message names neither pattern nor line, because one identity cannot
+    // carry two occurrences' text.
+    expect(finding.message).toBe("Possible secret in src/code.ts");
 
     // Whole-finding redaction safety: neither raw token in any field
     // of either finding.

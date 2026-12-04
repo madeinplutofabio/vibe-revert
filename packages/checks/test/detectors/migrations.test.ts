@@ -1324,9 +1324,16 @@ describe("migrationsCheck — edge cases", () => {
     ).toBe(true);
   });
 
-  it("same danger term on MULTIPLE lines → multiple findings (one per line)", () => {
-    // sql.drop-table on lines 5 and 8 emits 2 separate findings
-    // (different evidence[0].line keeps D40 dedup tuples distinct).
+  it("same danger term on MULTIPLE lines → ONE finding carrying both lines", () => {
+    // CORRECTED (M 0.9.0). This asserted TWO findings, with the stated reason
+    // that "different evidence[0].line keeps D40 dedup tuples distinct". It
+    // does, and the D40 dedup key is not the persisted identity. That is
+    // `(rule id, affected_paths)`, which `SessionReportSchema` refines UNIQUE,
+    // so a migration dropping two tables produced a report the schema rejected
+    // and `viberevert check` threw. Measured before this was changed.
+    //
+    // Different danger TERMS still produce different findings, because the
+    // term is part of the rule id. Only the same term repeated merges.
     const result = runChecks(
       [migrationsCheck],
       laravelCtx([
@@ -1339,9 +1346,17 @@ describe("migrationsCheck — edge cases", () => {
     const dropTableFindings = result.report_results.findings.filter(
       (r) => r.id === "migration.danger-term.sql.drop-table",
     );
-    expect(dropTableFindings).toHaveLength(2);
-    const lines = dropTableFindings.map((r) => r.evidence[0]?.line).sort();
+    expect(dropTableFindings).toHaveLength(1);
+    const finding = dropTableFindings[0];
+    expect(finding).toBeDefined();
+    if (!finding) return;
+    // Both lines survive in evidence: the merge keeps the occurrences, it does
+    // not pick one and discard the other.
+    const lines = finding.evidence.map((e) => e.line).sort((a, b) => Number(a) - Number(b));
     expect(lines).toEqual([5, 8]);
+    // And the message names no line, because one identity cannot carry two.
+    expect(finding.message).not.toContain(":5");
+    expect(finding.message).not.toContain(":8");
   });
 
   it("non-DB file with DROP TABLE in code → 0 findings (scope gate filters first; doesn't even scan)", () => {

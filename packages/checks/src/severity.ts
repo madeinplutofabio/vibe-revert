@@ -65,12 +65,41 @@
 // parameter type is the honest boundary rather than a compatibility overload.
 
 import { compareLevel } from "@viberevert/session-format";
-import type { DetectorResult, Evidence, RiskLevel } from "./types.js";
+import type { Confidence, DetectorResult, Evidence, RiskLevel } from "./types.js";
 
 // Re-export compareLevel so checks-internal code (engine.ts, classifier
 // modules) can pull it from here instead of crossing the package boundary
 // repeatedly. Single import surface per the M C plan's D25 + D29 spirit.
 export { compareLevel };
+
+const CONFIDENCE_RANK: Readonly<Record<Confidence, number>> = {
+  low: 0,
+  medium: 1,
+  high: 2,
+};
+
+/**
+ * The ONE confidence ordering, in the same form as `compareLevel`.
+ *
+ * M 0.9.0, with identity coalescing. Merging two findings that share a
+ * persisted identity has to merge their confidence, and an inline comparison
+ * at that one call site is how a second, disagreeing ordering starts.
+ *
+ * It lives here rather than beside `compareLevel` in `@viberevert/session-format`
+ * deliberately. That module's header records that `risk-level.ts` was extracted
+ * FROM `schemas.ts` to break a real module cycle, and `ConfidenceSchema` is
+ * still in `schemas.ts`, so putting this there would add an edge back across
+ * the boundary that extraction exists to keep clear. `@viberevert/checks` is
+ * the only consumer today; a second one moves this next to `compareLevel`,
+ * which is cheap precisely because there is one definition to move.
+ */
+export function compareConfidence(a: Confidence, b: Confidence): -1 | 0 | 1 {
+  const ra = CONFIDENCE_RANK[a];
+  const rb = CONFIDENCE_RANK[b];
+  if (ra < rb) return -1;
+  if (ra > rb) return 1;
+  return 0;
+}
 
 /** D40 per-category cap: hard limit INCLUDING the summary entry. */
 export const CLUSTER_CAP_PER_CATEGORY = 30 as const;

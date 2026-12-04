@@ -96,6 +96,18 @@ paths such as "a test should be created here", so an advisory-only finding has
 an empty `affected_paths` and is not selectable. `--finding` on one refuses
 rather than resolving to nothing.
 
+**A report carries at most one finding per rule and path set.** Identity is the
+rule id plus the affected paths and nothing else, so several occurrences of one
+rule in one file are **one finding** whose evidence lists each occurrence, up to
+ten entries plus a `+N more occurrences summarized` line. A finding's message
+therefore names the file rather than any single occurrence: the line, the column
+and which pattern or key matched are evidence, printed under the message by
+every renderer.
+
+That is a correctness rule, not a presentation choice. Two findings sharing an
+identity would make `--finding <id>` ambiguous, so the report format refuses
+them.
+
 **Risk is aggregated per path before clustering**, over each finding's own
 complete `affected_paths` at that finding's own level. Doing it after clustering
 would let a cluster holding one critical file and one medium file promote the

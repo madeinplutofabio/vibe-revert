@@ -71,7 +71,7 @@ Title:
   Install script added
 
 Message:
-  Install/lifecycle script 'postinstall' added to package.json:6
+  Install or lifecycle script added to package.json
 
 File: package.json:6
 

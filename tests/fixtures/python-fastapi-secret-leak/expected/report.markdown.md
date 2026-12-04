@@ -17,7 +17,7 @@
 
 **[CRITICAL]** Possible secret committed (secrets, medium)
 
-Possible ENV-style secret assignment at app/config.py:3
+Possible secret in app/config.py
 
 ```
 File: app/config.py:3

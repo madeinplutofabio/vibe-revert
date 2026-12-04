@@ -34,7 +34,7 @@
         "level": "high",
         "confidence": "medium",
         "category": "database",
-        "message": "Rails drop_table detected at db/migrate/20260101000000_drop_old_table.rb:3",
+        "message": "Rails drop_table detected in db/migrate/20260101000000_drop_old_table.rb",
         "evidence": [
           {
             "detail": "danger-term: rails.drop-table",

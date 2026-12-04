@@ -535,7 +535,11 @@ export const dependenciesCheck: Check = {
             level: "medium",
             confidence: "medium",
             title: "Install script added",
-            message: `Install/lifecycle script '${key}' added to ${normalized}:${addedLine.line}`,
+            // IDENTITY-STABLE: every hook key emits under the one rule id
+            // `dependencies.install-script`, so two keys in one manifest share
+            // a persisted identity and are ONE finding. The key, the line and
+            // the occurrence index stay in the evidence `detail` below.
+            message: `Install or lifecycle script added to ${normalized}`,
             evidence: [
               {
                 file: normalized,
@@ -543,9 +547,16 @@ export const dependenciesCheck: Check = {
                 detail: `install-script: ${key} [occurrence ${n}]`,
               },
             ],
-            // The canonical changed-file identity. One finding per
-            // (key, occurrence), so several findings in one manifest each
-            // name it.
+            // The canonical changed-file identity.
+            //
+            // CORRECTED (M 0.9.0): this comment used to present "one finding
+            // per (key, occurrence), so several findings in one manifest each
+            // name it" as the intended shape. Those findings share the
+            // persisted identity `(rule id, affected_paths)`, which
+            // `SessionReportSchema` refines unique, so a manifest adding
+            // `postinstall` and `prepare` produced a report that could not be
+            // written. The per-key emission stays; the engine's
+            // identity-normalization stage merges the results.
             affected_paths: [normalized],
             recommendation: INSTALL_SCRIPT_RECOMMENDATION,
           });

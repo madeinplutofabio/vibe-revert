@@ -628,6 +628,47 @@ dependency. This affects no persisted artifact, because none exists.
 
 ---
 
+## 0.9.0: one finding per rule and path, and three messages changed
+
+A report now carries **at most one finding per rule id and affected-path set**.
+Several occurrences of one rule in one file are one finding whose evidence lists
+each occurrence, capped at ten entries plus a `+N more occurrences summarized`
+line.
+
+**This fixes a crash, and the crash was live.** Finding identity is
+`(report_id, rule_id, affected_paths)`, and the report format has refined those
+ids unique since `0.8.0-beta.0`. Three detectors could emit several findings
+sharing one identity, so the report failed its own validation and
+`viberevert check` exited with a stack trace:
+
+| Input | Was |
+|---|---|
+| two different secrets in one file | 2 x `secrets.regex` |
+| `postinstall` and `prepare` in one manifest | 2 x `dependencies.install-script` |
+| two `drop_table` lines in one migration | 2 x `migration.danger-term.*` |
+
+**Nothing to do, and no finding id moves.** A file with one occurrence is
+unchanged, and no report containing the duplicate shape was ever written, so no
+`--finding` value you have recorded can be affected: the reports that would have
+carried those ids never validated.
+
+**Three messages are less specific, and the detail moved rather than going
+away.** The occurrence-specific part of a message had to go, because one
+identity cannot carry two texts:
+
+| Rule | Was | Now |
+|---|---|---|
+| `secrets.regex` | `Possible <pattern> at <file>:<line>` | `Possible secret in <file>` |
+| `dependencies.install-script` | `Install/lifecycle script '<key>' added to <file>:<line>` | `Install or lifecycle script added to <file>` |
+| `migration.danger-term.*` | `<description> detected at <file>:<line>` | `<description> detected in <file>` |
+
+The pattern label, the script key, the line and the column are all in the
+finding's evidence, which every renderer prints directly beneath the message.
+Rule ids, categories, levels and confidences are unchanged, and so is the report
+schema version.
+
+---
+
 ## 0.9.0: a clustered report's provenance names a derived summary
 
 If you read the 0.9 report wrapper before 2026-12-02, a `rule_provenance` entry

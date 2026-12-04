@@ -304,7 +304,11 @@ export const migrationsCheck: Check = {
           level: "high",
           confidence: "medium", // line-grep with documented FP risk per D35
           title: `Destructive migration: ${term.description}`,
-          message: `${term.description} detected at ${normalized}:${line}`,
+          // IDENTITY-STABLE: the rule id carries the term, so the description
+          // is constant for this identity, but the LINE is not. The same term
+          // on two lines of one file is ONE finding, and its evidence carries
+          // both lines.
+          message: `${term.description} detected in ${normalized}`,
           evidence: [
             {
               file: normalized,
@@ -314,9 +318,15 @@ export const migrationsCheck: Check = {
           ],
           // The canonical changed-file identity, obtained by normalizing the
           // input path — the same value used for evidence and the message.
-          // One migration file per finding; several danger terms in the same
-          // file emit several findings that each name it, and their
-          // rule/evidence identity keeps those findings distinct.
+          //
+          // CORRECTED (M 0.9.0): this comment used to claim that
+          // "rule/evidence identity keeps those findings distinct". Evidence is
+          // not part of the persisted identity, which is
+          // `(rule id, affected_paths)`. Several DIFFERENT danger terms do stay
+          // distinct, because the term is in the rule id. The SAME term on two
+          // lines did not, so a migration dropping two tables produced a report
+          // that could not be written. The engine's identity-normalization
+          // stage merges those results into one finding.
           affected_paths: [normalized],
           recommendation: DANGER_TERM_RECOMMENDATION,
         });

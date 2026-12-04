@@ -17,7 +17,7 @@ Findings (4)
 --------------------------------------------------------------------------------
 
 [HIGH] database: Destructive migration: Rails drop_table
-  Message: Rails drop_table detected at db/migrate/20260101000000_drop_old_table.rb:3
+  Message: Rails drop_table detected in db/migrate/20260101000000_drop_old_table.rb
   File: db/migrate/20260101000000_drop_old_table.rb:3
   Detail: danger-term: rails.drop-table
   Recommendation: Run the migration locally before deploying. Confirm a rollback path exists. Consider splitting destructive operations into a forward-only deploy + a separate cleanup migration.

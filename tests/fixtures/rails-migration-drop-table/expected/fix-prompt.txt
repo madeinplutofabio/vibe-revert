@@ -25,7 +25,7 @@ Title:
   Destructive migration: Rails drop_table
 
 Message:
-  Rails drop_table detected at db/migrate/20260101000000_drop_old_table.rb:3
+  Rails drop_table detected in db/migrate/20260101000000_drop_old_table.rb
 
 File: db/migrate/20260101000000_drop_old_table.rb:3
 

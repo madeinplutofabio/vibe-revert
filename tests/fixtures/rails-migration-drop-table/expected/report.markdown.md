@@ -17,7 +17,7 @@
 
 **[HIGH]** Destructive migration: Rails drop\_table (database, medium)
 
-Rails drop\_table detected at db/migrate/20260101000000\_drop\_old\_table.rb:3
+Rails drop\_table detected in db/migrate/20260101000000\_drop\_old\_table.rb
 
 ```
 File: db/migrate/20260101000000_drop_old_table.rb:3
