@@ -1,0 +1,390 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Fabio Marcello Salvadori
+
+// The bounded integrity event: what the session's authority had to say about
+// the changes it actually made.
+//
+// M 0.9.0 step 9.
+//
+// =============================================================================
+// PROVISIONAL FOR THE 0.9 BETA SERIES
+// =============================================================================
+//
+// See `scope-contract.ts`. A vocabulary revision bumps every affected persisted
+// artifact family, each with its own any-version reader and migration note.
+//
+// =============================================================================
+// ONE record, not a decision plus an event
+// =============================================================================
+//
+// The plan asks for a bounded integrity event carrying the subject, a reference
+// to its evidence, the decision, the reason codes, the affected change groups,
+// the capability timing and the enforcement effect. That IS a decision record
+// plus timing, so it is one schema. Two would be two serializations of one
+// fact, which this repository has already paid for twice.
+//
+// This is NOT 0.10's normalized enforcement event. 0.10 owns the pre-execution
+// event and the adapter pipeline; 0.9 owns a stable shape for what it already
+// decides, so that 0.10 extends rather than replaces.
+//
+// =============================================================================
+// Why an outcome is a UNION and not an optional decision
+// =============================================================================
+//
+// Four states are not decisions, and an optional `decision` field would make
+// them indistinguishable from each other:
+//
+//   decided                 a rule matched and nothing outranked it unevaluated
+//   unresolved_authority    a HIGHER-precedence rule could not be evaluated, so
+//                           the matched rule is not proven to govern
+//   no_matching_rule        a policy exists and said nothing about this group
+//   no_policy_configured    a scope is bound and no policy exists
+//   not_decidable_by_rule   a budget violation: every predicate describes a
+//                           CHANGE, and a budget is not a change
+//
+// `no_matching_rule` and `no_policy_configured` stay distinct because the next
+// action differs: write a rule, or widen one.
+//
+// `unresolved_authority` is the arm that exists so a consumer CANNOT read the
+// lower rule as governing. The evaluator names the first matched rule and what
+// was left undetermined; this record refuses to call that a decision.
+//
+// =============================================================================
+// Events are keyed by OUTCOME, not by change group
+// =============================================================================
+//
+// One event per distinct outcome, carrying every group that reached it. A
+// 4000-file session where everything matched one ALLOW rule produces ONE event
+// rather than four thousand. The grouping key covers every outcome-specific
+// field, `undetermined_by` included, because two groups whose undetermined sets
+// differ have genuinely different outcomes and collapsing them would describe
+// one group's situation as the other's.
+//
+// =============================================================================
+// Evidence is persisted here because the report cannot supply it
+// =============================================================================
+//
+// The evaluator reads the RAW finding stream; the report persists the CLUSTERED
+// one. A finding absorbed into a cluster summary therefore has NO counterpart
+// in `report.results`, so an event that merely cited `report_id` would leave a
+// reader unable to see which findings produced the evaluation. That is the
+// `0.8.0-beta.2` shape: a documented obligation the artifact cannot support.
+//
+// So each event carries its own minimal canonical evidence, and a finding is
+// referenced by `(rule_id, affected_paths)`. That pair is a genuine identity
+// rather than a convention: the engine's identity-coalescing stage guarantees
+// at most one finding per pair.
+//
+// Evidence is UNCAPPED, the same ruling `affected_paths` already carries
+// against capped `evidence`: a cap here would reintroduce exactly the
+// incompleteness this closes.
+//
+// =============================================================================
+// Findings are NORMALIZED once per event
+// =============================================================================
+//
+// An earlier shape put the finding references inside each group's evidence.
+// That is QUADRATIC: a finding touching N groups carries N paths and would be
+// copied into all N groups, persisting N squared path entries, and
+// task-text-drift is a realistic trigger because one of its findings spans
+// every risky file it matched.
+//
+// So each reference is stored ONCE per event with its eligibility and the group
+// ids it attributed to, and group evidence keeps only path and code evidence.
+// A consumer answering "which findings does this group have" inverts
+// `attributed_change_group_ids`, which is a trivial pass over a list that is
+// linear in the findings rather than quadratic in groups.
+//
+// That normalization also removes the need for a disjointness rule between two
+// finding arrays: there is one array and one eligibility per reference.
+
+import { z } from "zod";
+import { nonBlankString, sha256ObjectRef, sortedUniquePathArray } from "./atoms.js";
+import { PolicyDecisionSchema, ResolvedRuleProvenanceSchema } from "./policy-decision.js";
+import { sortedUniqueReasonCodes } from "./reason-codes.js";
+
+const isoTimestamp = z.iso.datetime({ offset: true, precision: 0 });
+
+function sortedUnique(values: readonly string[]): boolean {
+  return values.every((value, index) => index === 0 || (values[index - 1] ?? "") < value);
+}
+
+const nonEmptySortedUniquePathArray = sortedUniquePathArray.refine(
+  (paths) => paths.length > 0,
+  // Step 8 refuses a finding whose paths do not map to the contribution, so a
+  // reference with no path is a state the evaluator cannot produce. The
+  // persisted schema must not re-admit it.
+  { message: "must not be empty: a finding reference with no path is unattributable" },
+);
+
+const nonEmptySortedUniqueStrings = z
+  .array(nonBlankString)
+  .refine(sortedUnique, { message: "must be sorted ascending and contain no duplicates" })
+  .refine((values) => values.length > 0, { message: "must not be empty" });
+
+// =============================================================================
+// Capability timing and enforcement effect: LITERALS, not the enums
+// =============================================================================
+
+/**
+ * When the surface that produced this event could have acted.
+ *
+ * `post_write` is the only value 0.9 can truthfully emit, because no 0.9
+ * surface gates a write before it happens. A literal rather than an enum, so
+ * the persisted schema cannot accept a timing no producer can deliver. 0.10
+ * owns pre-write capability and widens this with the surface that delivers it,
+ * which is backward compatible precisely because no user input populates it.
+ */
+export const EVENT_CAPABILITY_TIMING = "post_write" as const;
+
+/**
+ * What actually happened as a result.
+ *
+ * Also a literal, and for the same reason. `EnforcementEffectSchema` in
+ * `policy-decision.ts` carries a second member, `refused_at_next_boundary`,
+ * which has NO 0.9 producer: no policy decision drives an exit code, and
+ * attributing the existing risk gate's exit 2 to a policy decision would be a
+ * false claim about what caused it. That enum stays internal and
+ * forward-looking; this persisted schema admits one value.
+ *
+ * Both fields sit on EVERY event, including the outcomes that are not
+ * decisions, because they are facts about the OBSERVATION rather than about the
+ * decision: a budget violation was also detected after the write, and nothing
+ * was prevented.
+ */
+export const EVENT_ENFORCEMENT_EFFECT = "detected_after_write" as const;
+
+// =============================================================================
+// Evidence
+// =============================================================================
+
+export const FindingEligibilitySchema = z.enum(["authoritative_policy_eligible", "context_only"]);
+export type FindingEligibility = z.infer<typeof FindingEligibilitySchema>;
+
+/**
+ * One raw finding, referenced by its canonical pre-identity key.
+ *
+ * `affected_paths` is the finding's COMPLETE path set, not a per-group
+ * projection, because the pair is an identity: truncating it would name a
+ * different finding. A finding spanning two groups therefore appears once, with
+ * both group ids in `attributed_change_group_ids`.
+ *
+ * `eligibility` is what makes obligation 6 of the policy contract satisfiable
+ * from the artifact alone: a context-only finding is NAMED as excluded rather
+ * than silently absent.
+ */
+export const EventFindingSchema = z.strictObject({
+  rule_id: nonBlankString,
+  affected_paths: nonEmptySortedUniquePathArray,
+  eligibility: FindingEligibilitySchema,
+  /** Non-empty: an unattributed finding is a typed evaluator failure, not a row. */
+  attributed_change_group_ids: nonEmptySortedUniqueStrings,
+});
+export type EventFinding = z.infer<typeof EventFindingSchema>;
+
+/**
+ * One alias of a change group, with what the scope said about it.
+ *
+ * The group's CLASSIFICATION is deliberately not stored. It is a total function
+ * of these codes (`scope.path_protected` to protected, `scope.path_denied` and
+ * `scope.path_outside_declared_scope` to outside_scope, and so on), so storing
+ * it would be a second serialization of one fact. With no bound scope there are
+ * no codes, which is the honest representation of "nothing classified it".
+ */
+export const PathEvidenceSchema = z.strictObject({
+  path: nonBlankString,
+  reason_codes: sortedUniqueReasonCodes,
+});
+export type PathEvidence = z.infer<typeof PathEvidenceSchema>;
+
+export const GroupEvidenceSchema = z.strictObject({
+  change_group_id: nonBlankString,
+  /** Every alias of the group. Non-empty: a group exists because an entry names it. */
+  paths: z
+    .array(PathEvidenceSchema)
+    .refine((paths) => paths.length > 0, { message: "a change group has at least one path" })
+    .refine((paths) => sortedUnique(paths.map((p) => p.path)), {
+      message: "paths must be sorted by path ascending with no duplicates",
+    }),
+});
+export type GroupEvidence = z.infer<typeof GroupEvidenceSchema>;
+
+// =============================================================================
+// Subject and outcome
+// =============================================================================
+
+export const EventSubjectSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("change_groups"),
+    groups: z
+      .array(GroupEvidenceSchema)
+      .refine((groups) => groups.length > 0, { message: "must name at least one change group" })
+      .refine((groups) => sortedUnique(groups.map((g) => g.change_group_id)), {
+        message: "groups must be sorted by change_group_id ascending with no duplicates",
+      }),
+  }),
+  z.strictObject({
+    kind: z.literal("authority_budget"),
+    constraint: z.enum(["max_files", "max_change_groups", "max_deletions"]),
+    limit: z.int().nonnegative(),
+    actual: z.int().nonnegative(),
+    /**
+     * The groups whose entries counted toward the exceeded budget.
+     *
+     * Attribution WITHOUT blame: for `max_files` every group contributed, and
+     * naming them all is the honest statement rather than labelling whichever
+     * group canonical order happened to put last. These ids are NOT part of the
+     * change-group partition below, because this event decides nothing about
+     * them.
+     */
+    contributing_change_group_ids: nonEmptySortedUniqueStrings,
+  }),
+]);
+export type EventSubject = z.infer<typeof EventSubjectSchema>;
+
+export const EventOutcomeSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("decided"),
+    decision: PolicyDecisionSchema,
+    /**
+     * The rule that decided, cited in full.
+     *
+     * `ResolvedRuleProvenance` directly rather than `DecisionSourceSchema`:
+     * that union carries a `user` arm which has no producer at this level, and
+     * admitting it would be exactly the vocabulary-without-a-producer shape
+     * this release keeps deleting. It also keeps that union expansion-only, so
+     * the unsound policy-rule-for-scope-requests question stays where the
+     * policy contract already assigns it.
+     */
+    rule: ResolvedRuleProvenanceSchema,
+  }),
+  z.strictObject({
+    kind: z.literal("unresolved_authority"),
+    /** Rules that could not be evaluated and could have governed. */
+    undetermined_by: nonEmptySortedUniqueStrings,
+  }),
+  z.strictObject({ kind: z.literal("no_matching_rule") }),
+  z.strictObject({ kind: z.literal("no_policy_configured") }),
+  z.strictObject({ kind: z.literal("not_decidable_by_rule") }),
+]);
+export type EventOutcome = z.infer<typeof EventOutcomeSchema>;
+
+export type EventSubjectKind = EventSubject["kind"];
+export type EventOutcomeKind = EventOutcome["kind"];
+
+/**
+ * Which outcomes each subject may carry, as an exhaustive table.
+ *
+ * Exported so a test asserts the full cross product rather than the cells
+ * someone remembered, the same shape as `EXPANSION_DECISION_CELLS`. A producer
+ * that avoids an impossible combination is not the same as a schema that
+ * refuses one, and the schema is what a programmatic writer meets.
+ */
+export interface SubjectOutcomeCell {
+  readonly subject_kind: EventSubjectKind;
+  readonly outcome_kind: EventOutcomeKind;
+  readonly permitted: boolean;
+}
+
+export const SUBJECT_OUTCOME_CELLS: readonly SubjectOutcomeCell[] = [
+  { subject_kind: "change_groups", outcome_kind: "decided", permitted: true },
+  { subject_kind: "change_groups", outcome_kind: "unresolved_authority", permitted: true },
+  { subject_kind: "change_groups", outcome_kind: "no_matching_rule", permitted: true },
+  { subject_kind: "change_groups", outcome_kind: "no_policy_configured", permitted: true },
+  { subject_kind: "change_groups", outcome_kind: "not_decidable_by_rule", permitted: false },
+  { subject_kind: "authority_budget", outcome_kind: "decided", permitted: false },
+  { subject_kind: "authority_budget", outcome_kind: "unresolved_authority", permitted: false },
+  { subject_kind: "authority_budget", outcome_kind: "no_matching_rule", permitted: false },
+  { subject_kind: "authority_budget", outcome_kind: "no_policy_configured", permitted: false },
+  { subject_kind: "authority_budget", outcome_kind: "not_decidable_by_rule", permitted: true },
+];
+
+/** Whether this subject may carry this outcome. */
+export function subjectPermitsOutcome(
+  subjectKind: EventSubjectKind,
+  outcomeKind: EventOutcomeKind,
+): boolean {
+  return (
+    SUBJECT_OUTCOME_CELLS.find(
+      (cell) => cell.subject_kind === subjectKind && cell.outcome_kind === outcomeKind,
+    )?.permitted === true
+  );
+}
+
+// =============================================================================
+// The event
+// =============================================================================
+
+const INTEGRITY_EVENT_SHAPE = {
+  /** Equal to the enclosing report's id. Refined on the wrapper. */
+  report_id: nonBlankString,
+  /** Equal to the enclosing report's binding. Refined on the wrapper. */
+  source_contribution_sha256: z.hash("sha256"),
+  /** The authority this event was judged against. One value per report. */
+  initial_authority_digest: sha256ObjectRef,
+  /**
+   * Equal to the enclosing report's `written_at`, refined on the wrapper.
+   *
+   * Named for what it is: `unresolved_authority`, `no_matching_rule`,
+   * `no_policy_configured` and `not_decidable_by_rule` are not decisions, so
+   * `decided_at` would be false on four arms out of five. One resolved
+   * timestamp per run, the same discipline that makes `authorized_at` exactly
+   * equal `started_at` rather than approximately.
+   */
+  evaluated_at: isoTimestamp,
+  capability_timing: z.literal(EVENT_CAPABILITY_TIMING),
+  enforcement_effect: z.literal(EVENT_ENFORCEMENT_EFFECT),
+  /**
+   * MAY be empty. See `sortedUniqueReasonCodes` for the measured case that
+   * reaches empty, and for why this is not refined per outcome.
+   */
+  reason_codes: sortedUniqueReasonCodes,
+  subject: EventSubjectSchema,
+  outcome: EventOutcomeSchema,
+  /** Each raw finding once, with its eligibility and the groups it reached. */
+  findings: z
+    .array(EventFindingSchema)
+    .refine(
+      (findings) =>
+        sortedUnique(findings.map((f) => JSON.stringify([f.rule_id, f.affected_paths]))),
+      {
+        message:
+          "findings must be sorted by (rule_id, affected_paths) ascending with no duplicate identity",
+      },
+    ),
+} as const;
+
+export const IntegrityEventSchema = z
+  .strictObject(INTEGRITY_EVENT_SHAPE)
+  .refine((e) => subjectPermitsOutcome(e.subject.kind, e.outcome.kind), {
+    message: "this subject may not carry this outcome: see SUBJECT_OUTCOME_CELLS",
+    path: ["outcome"],
+  })
+  .refine(
+    (e) => {
+      if (e.subject.kind !== "change_groups") return e.findings.length === 0;
+      const known = new Set(e.subject.groups.map((g) => g.change_group_id));
+      return e.findings.every((f) => f.attributed_change_group_ids.every((id) => known.has(id)));
+    },
+    {
+      message:
+        "every attributed change group must be one this event carries, and a budget event carries no findings",
+      path: ["findings"],
+    },
+  );
+export type IntegrityEvent = z.infer<typeof IntegrityEventSchema>;
+
+/** Top-level event keys, derived for the coverage invariant. */
+export const INTEGRITY_EVENT_KEYS: readonly string[] = Object.keys(INTEGRITY_EVENT_SHAPE).sort();
+
+/**
+ * Every event a report carries.
+ *
+ * `[]` means authority WAS evaluated and had no subjects, which an empty
+ * contribution reaches. ABSENCE means no bound authority or no evaluation.
+ * Both states are load-bearing and neither may stand for a failure: an
+ * evaluator or producer refusal aborts the report instead, because encoding it
+ * here would overwrite a meaning that already exists.
+ */
+export const IntegrityEventsSchema = z.array(IntegrityEventSchema);
+export type IntegrityEvents = z.infer<typeof IntegrityEventsSchema>;

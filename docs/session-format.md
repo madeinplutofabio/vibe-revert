@@ -125,6 +125,46 @@ The wrapper moved to schema version `1.1` for this field. A current reader
 accepts a `1.0` report and normalizes it with `rule_provenance: null`; a `1.0`
 reader rejects a `1.1` report rather than misreading it.
 
+**What the session's authority had to say** about the changes it made is
+recorded on the report wrapper as `integrity_events`, present only on a
+session-bound report whose session was started with a declared scope or policy.
+
+Each event carries its subject, its outcome, its evidence and the pair that
+keeps its wording honest:
+
+| Field | Meaning |
+|---|---|
+| `capability_timing` | `post_write`, the only value a 0.9 surface can deliver: nothing here gates a write before it happens |
+| `enforcement_effect` | `detected_after_write`, for the same reason. **A `DENY` never means prevented** |
+| `subject` | either the change groups the outcome applies to, each with its paths and their reason codes, or an authority-wide budget violation with the groups that contributed to the count |
+| `outcome` | `decided` with the rule that decided, or `unresolved_authority`, `no_matching_rule`, `no_policy_configured`, or `not_decidable_by_rule` |
+| `findings` | each raw finding once, with its paths, whether it was eligible for policy, and the groups it reached |
+
+Three states are distinct and all three are load-bearing:
+
+| Value | Meaning |
+|---|---|
+| a non-empty array | the authority was evaluated and had subjects |
+| `[]` | the authority was evaluated and there were no subjects |
+| absent | no authority was bound, or no evaluation ran |
+
+A failure is **none of those**. If the evaluation or the decision refuses, no
+report is written at all, because both remaining spellings already mean
+something a reader depends on.
+
+**The findings are recorded on the event rather than read from the report**, and
+that is not duplication. The report persists the **clustered** findings, while
+the evaluation reads the **raw** ones, so a finding absorbed into a cluster
+summary has no counterpart in `report.results`. Without its own evidence an
+event could not say which findings produced it, and a context-only finding
+would be silently absent rather than explicitly excluded.
+
+Every event repeats the report's id, contribution digest and timestamp, and the
+wrapper refines all three equal to the enclosing report, plus one authority
+digest across all events and each change group in at most one event. The copies
+exist so an event can be consumed on its own; the refinements are what make a
+copy that cannot disagree.
+
 **Why the selection was made** is recorded on both artifacts, as
 `selection.source` on the attempt marker and `selection_source` on the receipt.
 It is a discriminated value, not a bare selector object:

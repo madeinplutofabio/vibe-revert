@@ -261,6 +261,35 @@ export { SCHEMA_VERSION } from "./version.js";
 // M 0.9.0 step 0A foundation (step 0B vocabulary is held)
 // =============================================================================
 
+// M 0.9.0 step 9: the bounded integrity event, persisted on the report wrapper.
+export type {
+  EventFinding,
+  EventOutcome,
+  EventOutcomeKind,
+  EventSubject,
+  EventSubjectKind,
+  FindingEligibility,
+  GroupEvidence,
+  IntegrityEvent,
+  IntegrityEvents,
+  PathEvidence,
+  SubjectOutcomeCell,
+} from "./authority-decision.js";
+export {
+  EVENT_CAPABILITY_TIMING,
+  EVENT_ENFORCEMENT_EFFECT,
+  EventFindingSchema,
+  EventOutcomeSchema,
+  EventSubjectSchema,
+  FindingEligibilitySchema,
+  GroupEvidenceSchema,
+  INTEGRITY_EVENT_KEYS,
+  IntegrityEventSchema,
+  IntegrityEventsSchema,
+  PathEvidenceSchema,
+  SUBJECT_OUTCOME_CELLS,
+  subjectPermitsOutcome,
+} from "./authority-decision.js";
 // Inferred TypeScript types.
 export type { DigestDomain } from "./domain-digest.js";
 // Runtime values and zod schemas.
@@ -426,6 +455,7 @@ export {
   REASON_CODES,
   ReasonCodeSchema,
   reasonCodesForApproval,
+  sortedUniqueReasonCodes,
 } from "./reason-codes.js";
 // The scope contract, its atoms, and the proposal/acceptance split.
 export type {

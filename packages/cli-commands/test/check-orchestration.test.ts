@@ -447,7 +447,9 @@ describe("computeSummary -- D53", () => {
 // buildReportFile
 // =============================================================================
 
-const FIXED_NOW_ENV = { [VIBEREVERT_TEST_FIXED_NOW]: "2026-01-01T00:00:00Z" };
+/** The run's single resolved timestamp, as the fixed clock would answer. */
+const FIXED_NOW = "2026-01-01T00:00:00Z";
+const FIXED_NOW_ENV = { [VIBEREVERT_TEST_FIXED_NOW]: FIXED_NOW };
 
 /**
  * The default for every case in this file that is not about the binding.
@@ -472,6 +474,7 @@ describe("buildReportFile: the evaluation source governs the report binding", ()
       sinceMeta: makeSessionBoundSinceMeta(),
       evaluationSource: { kind: "verified_contribution", sha256: CONTRIBUTION_DIGEST },
       env: FIXED_NOW_ENV,
+      writtenAt: FIXED_NOW,
     });
     expect(file.source_contribution_sha256).toBe(CONTRIBUTION_DIGEST);
   });
@@ -484,6 +487,7 @@ describe("buildReportFile: the evaluation source governs the report binding", ()
       sinceMeta: makeSessionBoundSinceMeta(),
       evaluationSource: LIVE_DIFF,
       env: FIXED_NOW_ENV,
+      writtenAt: FIXED_NOW,
     });
     // Absent, not present-and-undefined: `exactOptionalPropertyTypes` makes an
     // explicit undefined a type error, and a serialized `"key": undefined`
@@ -502,6 +506,7 @@ describe("buildReportFile: the evaluation source governs the report binding", ()
       sinceMeta: makeAdHocSinceMeta(),
       evaluationSource: LIVE_DIFF,
       env: FIXED_NOW_ENV,
+      writtenAt: FIXED_NOW,
     });
     expect(file.kind).toBe("ad_hoc");
     expect("source_contribution_sha256" in file).toBe(false);
@@ -517,6 +522,7 @@ describe("buildReportFile", () => {
       evaluationSource: LIVE_DIFF,
       sinceMeta: makeSessionBoundSinceMeta(),
       env: FIXED_NOW_ENV,
+      writtenAt: FIXED_NOW,
     });
     expect(file.kind).toBe("session_bound");
     expect(file.report_id).toBe(VALID_SESSION_ID);
@@ -532,6 +538,7 @@ describe("buildReportFile", () => {
       evaluationSource: LIVE_DIFF,
       sinceMeta: makeAdHocSinceMeta(),
       env: FIXED_NOW_ENV,
+      writtenAt: FIXED_NOW,
     });
     expect(file.kind).toBe("ad_hoc");
     expect(file.report_id).toBe(VALID_REPORT_ID);
@@ -546,6 +553,7 @@ describe("buildReportFile", () => {
       evaluationSource: LIVE_DIFF,
       sinceMeta: makeAdHocSinceMeta({ stagedOnly: true }),
       env: FIXED_NOW_ENV,
+      writtenAt: FIXED_NOW,
     });
     expect(file.staged_only).toBe(true);
   });
@@ -558,6 +566,7 @@ describe("buildReportFile", () => {
       evaluationSource: LIVE_DIFF,
       sinceMeta: makeAdHocSinceMeta(),
       env: FIXED_NOW_ENV,
+      writtenAt: FIXED_NOW,
     });
     expect("staged_only" in file).toBe(false);
   });
@@ -571,6 +580,7 @@ describe("buildReportFile", () => {
         evaluationSource: LIVE_DIFF,
         sinceMeta: makeSessionBoundSinceMeta({ stagedOnly: true }),
         env: FIXED_NOW_ENV,
+        writtenAt: FIXED_NOW,
       }),
     ).toThrow();
   });
@@ -586,11 +596,18 @@ describe("buildReportFile", () => {
         ...FIXED_NOW_ENV,
         [VIBEREVERT_TEST_FIXED_SHA]: ANOTHER_VALID_SHA,
       },
+      writtenAt: FIXED_NOW,
     });
     expect(file.since_resolved_sha).toBe(ANOTHER_VALID_SHA);
   });
 
-  it("VIBEREVERT_TEST_FIXED_NOW env override applied to written_at + ended_at", () => {
+  it("the SUPPLIED writtenAt lands in both written_at and ended_at", () => {
+    // CORRECTED in M 0.9.0 step 9. This used to assert that
+    // `VIBEREVERT_TEST_FIXED_NOW` reached `written_at`, because the builder
+    // resolved the clock itself. It no longer does: an integrity event's
+    // `evaluated_at` is refined EQUAL to `written_at`, so the run resolves ONE
+    // timestamp upstream and hands the same value to both producers. The env
+    // override still governs the clock, in `check`, one level up.
     const file = buildReportFile({
       ctx: makeCtx(),
       raw: { entries: [] },
@@ -598,9 +615,26 @@ describe("buildReportFile", () => {
       evaluationSource: LIVE_DIFF,
       sinceMeta: makeAdHocSinceMeta(),
       env: { [VIBEREVERT_TEST_FIXED_NOW]: "2026-06-15T12:00:00Z" },
+      writtenAt: "2026-06-15T12:00:00Z",
     });
     expect(file.written_at).toBe("2026-06-15T12:00:00Z");
     expect(file.report.ended_at).toBe("2026-06-15T12:00:00Z");
+  });
+
+  it("IGNORES the clock env override, because the caller owns the timestamp", () => {
+    // The discriminating case: if the builder still resolved its own clock,
+    // these two values would disagree and this would fail.
+    const file = buildReportFile({
+      ctx: makeCtx(),
+      raw: { entries: [] },
+      runResult: makeRunResult(),
+      evaluationSource: LIVE_DIFF,
+      sinceMeta: makeAdHocSinceMeta(),
+      env: { [VIBEREVERT_TEST_FIXED_NOW]: "2026-06-15T12:00:00Z" },
+      writtenAt: "2030-03-03T03:03:03Z",
+    });
+    expect(file.written_at).toBe("2030-03-03T03:03:03Z");
+    expect(file.report.ended_at).toBe("2030-03-03T03:03:03Z");
   });
 
   it("task drift guard: sinceMeta.task and ctx.task AGREE -> no throw, value used", () => {
@@ -611,6 +645,7 @@ describe("buildReportFile", () => {
       evaluationSource: LIVE_DIFF,
       sinceMeta: makeAdHocSinceMeta({ task: "do the thing" }),
       env: FIXED_NOW_ENV,
+      writtenAt: FIXED_NOW,
     });
     expect(file.report.task).toBe("do the thing");
   });
@@ -624,6 +659,7 @@ describe("buildReportFile", () => {
         evaluationSource: LIVE_DIFF,
         sinceMeta: makeAdHocSinceMeta({ task: "task B" }),
         env: FIXED_NOW_ENV,
+        writtenAt: FIXED_NOW,
       }),
     ).toThrow(/disagree/);
   });
@@ -636,6 +672,7 @@ describe("buildReportFile", () => {
       evaluationSource: LIVE_DIFF,
       sinceMeta: makeAdHocSinceMeta({ task: "from sinceMeta" }),
       env: FIXED_NOW_ENV,
+      writtenAt: FIXED_NOW,
     });
     expect(file.report.task).toBe("from sinceMeta");
   });
@@ -648,6 +685,7 @@ describe("buildReportFile", () => {
       evaluationSource: LIVE_DIFF,
       sinceMeta: makeAdHocSinceMeta(),
       env: FIXED_NOW_ENV,
+      writtenAt: FIXED_NOW,
     });
     expect(file.report.task).toBe("from ctx");
   });
@@ -660,6 +698,7 @@ describe("buildReportFile", () => {
       evaluationSource: LIVE_DIFF,
       sinceMeta: makeAdHocSinceMeta(),
       env: FIXED_NOW_ENV,
+      writtenAt: FIXED_NOW,
     });
     expect("task" in file.report).toBe(false);
   });
@@ -676,6 +715,7 @@ describe("buildReportFile", () => {
       evaluationSource: LIVE_DIFF,
       sinceMeta: makeAdHocSinceMeta(),
       env: FIXED_NOW_ENV,
+      writtenAt: FIXED_NOW,
     });
     expect(file.report.changed_files[0]?.risk_tags).toEqual(["apple", "mango", "zebra"]);
   });
@@ -692,6 +732,7 @@ describe("buildReportFile", () => {
       evaluationSource: LIVE_DIFF,
       sinceMeta: makeAdHocSinceMeta(),
       env: FIXED_NOW_ENV,
+      writtenAt: FIXED_NOW,
     });
     expect(file.report.changed_files.find((f) => f.path === "src/known.ts")?.risk_level).toBe(
       "high",

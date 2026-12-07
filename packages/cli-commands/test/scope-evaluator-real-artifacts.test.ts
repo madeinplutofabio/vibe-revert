@@ -36,17 +36,25 @@ import { dirname, join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { promisify } from "node:util";
 
-import { BUILTIN_CHECKS, runChecks } from "@viberevert/checks";
-import { SessionContributionFileSchema, SessionStateSchema } from "@viberevert/session-format";
+import { BUILTIN_CHECKS, isClusterRuleId, runChecks } from "@viberevert/checks";
+import {
+  ReportFileSchema,
+  SessionContributionFileSchema,
+  SessionStateSchema,
+} from "@viberevert/session-format";
 import { Cli } from "clipanion";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { contributionToRawDiff, parseRawDiffToInputs } from "../src/check-orchestration.js";
+import { CheckCommand } from "../src/commands/check.js";
 import { EndCommand } from "../src/commands/end.js";
 import { StartCommand } from "../src/commands/start.js";
 import { evaluateScope } from "../src/scope-evaluator.js";
 
 const execFileAsync = promisify(execFile);
+
+// Secret-shaped literals are CONSTRUCTED by interpolation, never written whole.
+const STRIPE_FIXTURE = `sk${"_live_"}TESTFIXTUREONLY`;
 
 const CONFIG = `version: 1
 
@@ -122,17 +130,17 @@ function sink(chunks: string[]): Writable {
 }
 
 async function run(
-  command: typeof StartCommand | typeof EndCommand,
-  name: string,
+  command: typeof StartCommand | typeof EndCommand | typeof CheckCommand,
+  ...argv: readonly string[]
 ): Promise<number> {
   const cli = new Cli({ binaryName: "viberevert" });
   cli.register(command);
   const stdin = new PassThrough() as PassThrough & { isTTY?: boolean };
   stdin.isTTY = false;
   const err: string[] = [];
-  const exitCode = await cli.run([name], { stdin, stdout: sink([]), stderr: sink(err) });
+  const exitCode = await cli.run([...argv], { stdin, stdout: sink([]), stderr: sink(err) });
   if (exitCode !== 0) {
-    throw new Error(`${name} exited ${exitCode}: ${err.join("")}`);
+    throw new Error(`${argv.join(" ")} exited ${exitCode}: ${err.join("")}`);
   }
   return exitCode;
 }
@@ -179,12 +187,20 @@ async function evaluateRealSession() {
   expect(authority).toBeDefined();
   if (authority === undefined) throw new Error("no authority snapshot was written");
 
+  // The VERIFIED digest the session record carries, threaded into the
+  // evaluation so a later producer must match it rather than assume it.
+  const contributionSha256 = state.contribution_sha256;
+  expect(contributionSha256).toBeDefined();
+  if (contributionSha256 === undefined) throw new Error("no contribution digest was written");
+
   return {
     contribution,
+    contributionSha256,
     authority,
     findings: runResult.raw_results.findings,
     evaluation: evaluateScope({
       contribution,
+      contributionSha256,
       authority,
       findings: runResult.raw_results,
     }),
@@ -272,6 +288,7 @@ describe("the evaluator against what start and end actually wrote", () => {
     if (authority === undefined) throw new Error("no authority snapshot was written");
     const out = evaluateScope({
       contribution,
+      contributionSha256: state.contribution_sha256 ?? "",
       authority,
       findings: { kind: "raw", findings: [] },
     });
@@ -282,3 +299,113 @@ describe("the evaluator against what start and end actually wrote", () => {
     expect(authority.scope?.contract.paths.allowed).toEqual(["src/**"]);
   });
 });
+
+// =============================================================================
+// M 0.9.0 step 9: the EVENTS, read back from what `check` actually wrote
+// =============================================================================
+//
+// The producer's own suite builds typed evaluations. This is the only place
+// that proves the whole chain: real `start` binds an authority, real `end`
+// derives the change groups, real `check` evaluates and persists, and the
+// artifact on disk parses as a `ReportFile` with its six event bindings
+// enforced.
+
+/** The persisted events for the single session in this repo. */
+async function persistedReport() {
+  const { readdir } = await import("node:fs/promises");
+  const sessions = (await readdir(join(tmpRoot, ".viberevert", "sessions"))).filter((e) =>
+    e.startsWith("sess_"),
+  );
+  const sessionId = sessions[0] ?? "";
+  const path = join(tmpRoot, ".viberevert", "sessions", sessionId, "report.json");
+  return {
+    sessionId,
+    file: ReportFileSchema.parse(JSON.parse(await readFile(path, "utf8"))),
+  };
+}
+
+describe("check persists the events, and the artifact enforces its bindings", () => {
+  it("records one event per outcome, with the real rules that decided", async () => {
+    await run(StartCommand, "start");
+    await writeFile(join(tmpRoot, "src", "a.ts"), "export const a = 2;\n");
+    await writeFile(join(tmpRoot, "docs", "guide.md"), "# guide\n\nmore\n");
+    await writeFile(join(tmpRoot, ".github", "workflows", "ci.yml"), "name: ci\non: push\n");
+    await run(EndCommand, "end");
+    await run(CheckCommand, "check", "--since", await currentSessionId());
+
+    const { file } = await persistedReport();
+    const events = file.integrity_events ?? [];
+    expect(events.length).toBeGreaterThan(0);
+
+    // Three groups, three different outcomes, so three events.
+    const decisions = events
+      .map((e) => (e.outcome.kind === "decided" ? e.outcome.rule.rule_id : e.outcome.kind))
+      .sort();
+    expect(decisions).toEqual(["project.baseline", "project.outside", "project.protect-ci"]);
+
+    // The partition: every group exactly once across the change-group events.
+    const groupIds = events
+      .flatMap((e) => (e.subject.kind === "change_groups" ? e.subject.groups : []))
+      .map((g) => g.change_group_id);
+    expect(new Set(groupIds).size).toBe(groupIds.length);
+    expect(groupIds).toHaveLength(3);
+
+    // And the bindings the wrapper refines, which parsing above already
+    // enforced, asserted explicitly so a reader sees what they are.
+    for (const event of events) {
+      expect(event.report_id).toBe(file.report_id);
+      expect(event.source_contribution_sha256).toBe(file.source_contribution_sha256);
+      expect(event.evaluated_at).toBe(file.written_at);
+      expect(event.capability_timing).toBe("post_write");
+      expect(event.enforcement_effect).toBe("detected_after_write");
+    }
+  });
+
+  it("carries finding evidence the CLUSTERED report no longer shows", async () => {
+    // The evidence gap, closed and proven end to end. 21 `*.example` files each
+    // carry one secret, which the detector DOWNGRADES rather than drops, so the
+    // report crosses the low cap and clustering absorbs some of them into
+    // `cluster.low-tail`. The events still name every finding individually,
+    // because they were built from the RAW stream.
+    await run(StartCommand, "start");
+    await mkdir(join(tmpRoot, "examples"), { recursive: true });
+    for (let i = 0; i < 21; i += 1) {
+      await writeFile(
+        join(tmpRoot, "examples", `c${String(i).padStart(2, "0")}.example`),
+        `const k = "${STRIPE_FIXTURE}";\n`,
+      );
+    }
+    await run(EndCommand, "end");
+    await run(CheckCommand, "check", "--since", await currentSessionId());
+
+    const { file } = await persistedReport();
+    const events = file.integrity_events ?? [];
+    const eventFindings = events.flatMap((e) => e.findings);
+    const secretFindings = eventFindings.filter((f) => f.rule_id === "secrets.regex");
+    const reportSecretFindings = file.report.results.filter((r) => r.id === "secrets.regex");
+
+    // Clustering really did happen, or this proves nothing.
+    expect(file.report.results.some((r) => isClusterRuleId(r.id))).toBe(true);
+    // And the events carry MORE individual findings than the report shows.
+    expect(secretFindings.length).toBe(21);
+    expect(secretFindings.length).toBeGreaterThan(reportSecretFindings.length);
+    // Each one still names its own path and its own groups.
+    for (const finding of secretFindings) {
+      expect(finding.affected_paths).toHaveLength(1);
+      expect(finding.attributed_change_group_ids).toHaveLength(1);
+      expect(finding.eligibility).toBe("authoritative_policy_eligible");
+    }
+  });
+});
+
+/** The one session directory in this repo. */
+async function currentSessionId(): Promise<string> {
+  const { readdir } = await import("node:fs/promises");
+  const sessions = (await readdir(join(tmpRoot, ".viberevert", "sessions"))).filter((e) =>
+    e.startsWith("sess_"),
+  );
+  if (sessions.length !== 1 || sessions[0] === undefined) {
+    throw new Error(`expected one session, saw ${JSON.stringify(sessions)}`);
+  }
+  return sessions[0];
+}

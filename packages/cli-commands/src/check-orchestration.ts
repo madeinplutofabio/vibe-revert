@@ -67,6 +67,7 @@ import {
   type RawDiffEntry,
   type RawDiffHunk,
 } from "@viberevert/git";
+import type { IntegrityEvent } from "@viberevert/session-format";
 import {
   type ChangedFile,
   type CheckResult,
@@ -84,7 +85,7 @@ import {
 } from "@viberevert/session-format";
 import picomatch from "picomatch";
 
-import { resolveNowForCliTimestamp, resolveSinceResolvedShaForReport } from "./runtime-env.js";
+import { resolveSinceResolvedShaForReport } from "./runtime-env.js";
 
 // =============================================================================
 // Picomatch options (LOCKED -- identical across git/checks/cli)
@@ -585,6 +586,26 @@ export interface BuildReportFileParams {
    * live diff. Required; see `ReportEvaluationSource`.
    */
   readonly evaluationSource: ReportEvaluationSource;
+  /**
+   * The run's SINGLE resolved timestamp, used as `written_at` and `ended_at`.
+   *
+   * Required rather than resolved internally (M 0.9.0 step 9). An integrity
+   * event carries `evaluated_at` and the wrapper refines it equal to
+   * `written_at`, so two clock reads at second precision could straddle a
+   * boundary and produce an artifact that fails its own schema in production
+   * while passing under a fixed test clock. One read, passed to both producers.
+   */
+  readonly writtenAt: string;
+  /**
+   * The integrity events to publish, already built and already schema-shaped
+   * (M 0.9.0 step 9).
+   *
+   * ABSENT means no bound authority or no evaluation. `[]` means authority was
+   * evaluated and had no subjects. Neither may stand for a FAILURE: a refusal
+   * from the evaluator or the producer aborts the report instead, because
+   * encoding it here would overwrite a meaning a reader depends on.
+   */
+  readonly integrityEvents?: readonly IntegrityEvent[];
   /** Optional env override for runtime-env resolvers (C.1). */
   readonly env?: NodeJS.ProcessEnv;
 }
@@ -619,9 +640,8 @@ export interface BuildReportFileParams {
  * downgraded to `false`.
  */
 export function buildReportFile(params: BuildReportFileParams): ReportFile {
-  const { ctx, raw, runResult, sinceMeta, evaluationSource, env } = params;
+  const { ctx, raw, runResult, sinceMeta, evaluationSource, env, writtenAt } = params;
 
-  const writtenAt = resolveNowForCliTimestamp(env);
   const endedAt = writtenAt;
   const sinceResolvedSha = resolveSinceResolvedShaForReport(sinceMeta.sinceResolvedSha, env);
 
@@ -692,6 +712,12 @@ export function buildReportFile(params: BuildReportFileParams): ReportFile {
     // schema enforces that correspondence too; deriving it here means the
     // producer never has to be trusted to keep two lists in step.
     rule_provenance: deriveRuleProvenance(report.results, runResult.derivations),
+    // M 0.9.0 step 9. Passed in rather than derived here: the producer is the
+    // single authority over what an event says, and this function must stay
+    // free of the authority snapshot entirely.
+    ...(params.integrityEvents !== undefined
+      ? { integrity_events: [...params.integrityEvents] }
+      : {}),
   };
 
   // STRICT on purpose. This validates a report we just built, so accepting a

@@ -151,6 +151,7 @@ import {
   type RawDiff,
 } from "@viberevert/git";
 import { type RenderInput, renderJson, renderTerminal } from "@viberevert/reporters";
+import type { IntegrityEvent } from "@viberevert/session-format";
 import {
   normalizeStringArray,
   type ReportFile,
@@ -158,8 +159,9 @@ import {
   type SessionContributionFile,
 } from "@viberevert/session-format";
 import { Command, Option } from "clipanion";
-
 import { renameDirAtomic, writeFileAtomic } from "../atomic.js";
+
+import { produceIntegrityEvents } from "../authority-decision-producer.js";
 import {
   applyDiffPathExcludes,
   buildReportFile,
@@ -175,7 +177,12 @@ import {
   StagedIncompatibleWithSnapshotBaseError,
 } from "../check-since-resolution.js";
 import { reportConfigDeprecations } from "../config-deprecation-report.js";
-import { RuntimeEnvInvalidError, resolveProductVersionForReport } from "../runtime-env.js";
+import {
+  RuntimeEnvInvalidError,
+  resolveNowForCliTimestamp,
+  resolveProductVersionForReport,
+} from "../runtime-env.js";
+import { evaluateScope } from "../scope-evaluator.js";
 
 // =============================================================================
 // Constants
@@ -478,6 +485,21 @@ async function persistReportFile(
 // =============================================================================
 
 /**
+ * An authority evaluation or decision refused, so no report may be published.
+ *
+ * M 0.9.0 step 9. Its own class rather than a generic failure, because the
+ * message names a typed failure code and the handler must surface it verbatim
+ * rather than as a crash. It is NOT policy enforcement: a policy outcome never
+ * changes an exit code in 0.9, and this is an integrity failure in the inputs.
+ */
+export class AuthorityEvaluationFailedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AuthorityEvaluationFailedError";
+  }
+}
+
+/**
  * Maps every typed error class check.ts expects into a clean stderr
  * message + exit code. Unknown errors re-throw and let Clipanion
  * surface them (which will print a stack trace and exit non-zero).
@@ -553,6 +575,18 @@ function handleKnownError(stderr: { write(s: string): unknown }, err: unknown): 
   }
   if (err instanceof GitNotAvailableError) {
     stderr.write(`git is not available: ${err.message}\n`);
+    return 1;
+  }
+  if (err instanceof AuthorityEvaluationFailedError) {
+    // M 0.9.0 step 9. An integrity failure in our OWN inputs, surfaced as a
+    // clean refusal rather than a stack trace, and NO report is written.
+    //
+    // It must not be encoded in the artifact: `integrity_events: []` already
+    // means "evaluated, and there were no subjects", and ABSENCE already means
+    // "no bound authority", so writing either would overwrite a meaning a
+    // reader depends on. Exit 1 and not 2, because 2 is the risk gate's and
+    // this is not a policy outcome.
+    stderr.write(`${err.message}\n`);
     return 1;
   }
   // Unknown error -- re-throw so Clipanion surfaces it as a crash.
@@ -792,6 +826,64 @@ Exit codes:
         ...(task !== undefined ? { task } : {}),
       };
 
+      // Step 10a2 (M 0.9.0 step 9): the run's SINGLE resolved timestamp.
+      //
+      // Hoisted out of `buildReportFile` because two producers now stamp it: an
+      // integrity event's `evaluated_at` is refined EQUAL to the report's
+      // `written_at`, and two clock reads at second precision can straddle a
+      // boundary.
+      const writtenAt = resolveNowForCliTimestamp(this.context.env);
+
+      // Step 10a3 (M 0.9.0 step 9): evaluate the session's changes against the
+      // authority it was STARTED with, then record what that authority said.
+      //
+      // Runs only where all three inputs exist: a bound authority snapshot, a
+      // verified contribution (the only place change groups exist), and the raw
+      // finding stream. Nothing here reads live configuration, which is roadmap
+      // gate 2 and is asserted structurally in
+      // `authority-source-invariant.test.ts`.
+      //
+      // A refusal from either stage ABORTS the report, because the two states
+      // this field has are already taken: `[]` means evaluated with no
+      // subjects, and absence means no bound authority.
+      const sessionBase =
+        base.mode === "checkpoint" && base.kind === "session_bound" ? base : undefined;
+      const authoritySnapshot = sessionBase?.sessionContext.authoritySnapshot;
+      let integrityEvents: readonly IntegrityEvent[] | undefined;
+      if (
+        sessionBase !== undefined &&
+        authoritySnapshot !== undefined &&
+        verifiedContribution !== undefined
+      ) {
+        const evaluation = evaluateScope({
+          contribution: verifiedContribution.contribution,
+          contributionSha256: verifiedContribution.sha256,
+          authority: authoritySnapshot,
+          findings: runResult.raw_results,
+        });
+        if (evaluation.outcome === "failed") {
+          throw new AuthorityEvaluationFailedError(
+            `Authority evaluation refused: ${evaluation.failure.code}. No report was written.`,
+          );
+        }
+        const produced = produceIntegrityEvents({
+          evaluation: evaluation.result,
+          authority: authoritySnapshot,
+          binding: {
+            sessionId: sessionBase.sessionId,
+            reportId: base.reportId,
+            contributionSha256: verifiedContribution.sha256,
+          },
+          evaluatedAt: writtenAt,
+        });
+        if (produced.outcome === "failed") {
+          throw new AuthorityEvaluationFailedError(
+            `Authority decision refused: ${produced.failure.code}. No report was written.`,
+          );
+        }
+        integrityEvents = produced.events;
+      }
+
       // Step 10b: derive rollback_available per D72. Session-bound
       // reports probe the session's INNER checkpoint dir; ad-hoc
       // reports always get false (M D rollback is session-only per
@@ -814,6 +906,8 @@ Exit codes:
         runResult,
         sinceMeta: { ...sinceMetaProvisional, rollbackAvailable },
         evaluationSource,
+        writtenAt,
+        ...(integrityEvents !== undefined ? { integrityEvents } : {}),
       });
 
       // Step 11: atomic persistence (D17b/D26 dispatch on base.kind).

@@ -97,6 +97,25 @@ export const nonEmptySortedUniqueReasonCodes = z
   .refine((codes) => codes.length > 0, { message: "must not be empty" });
 
 /**
+ * A sorted, deduped code list that MAY be empty.
+ *
+ * Emptiness is meaningful in exactly one position, a session-level integrity
+ * event whose outcome is `no_matching_rule` on a session with no bound scope.
+ * There, the evaluator emits no path codes, no rule matched, and no rule was
+ * unevaluable, so the honest code set is empty and the outcome discriminant
+ * carries the whole statement. Measured against the evaluator rather than
+ * reasoned about: with no scope the per-alias code source is skipped entirely.
+ *
+ * Deliberately NOT a per-outcome refinement. Restricting emptiness to that one
+ * outcome would encode a derived property of the evaluator's current code
+ * emission into a PERSISTED schema, which is a coupling that breaks the moment
+ * the evaluator gains a code.
+ */
+export const sortedUniqueReasonCodes = z.array(ReasonCodeSchema).refine(isSortedUniqueStringArray, {
+  message: "must be sorted ascending and contain no duplicates",
+});
+
+/**
  * `policy.not_evaluable_without_scope`, named as a constant because it carries
  * a rule rather than just a label: a scope-dependent predicate evaluated with
  * no bound scope reports THIS, and is NEVER read as satisfied. That is the

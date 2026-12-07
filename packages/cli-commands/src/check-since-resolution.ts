@@ -139,7 +139,7 @@ import {
   loadCheckpoint,
   resolveCommitRef,
 } from "@viberevert/git";
-import type { EvaluationSnapshot } from "@viberevert/session-format";
+import type { AuthoritySnapshot, EvaluationSnapshot } from "@viberevert/session-format";
 
 import { resolveSinceResolvedShaForReport } from "./runtime-env.js";
 
@@ -225,6 +225,17 @@ export interface ResolveCheckBaseOptions {
  */
 export type ResolvedSessionEvaluationContext = {
   readonly evaluationSnapshot?: EvaluationSnapshot;
+  /**
+   * The session-start authority, when one was bound (M 0.9.0 step 9).
+   *
+   * Carried here for the same reason `evaluationSnapshot` is: check execution
+   * is entitled to know what the session was authorized to change, and this
+   * module has already interpreted the persistence object. Its ABSENCE is the
+   * zero-authority state, which is permanently supported rather than
+   * transitional, and no authoritative decision may be manufactured from live
+   * configuration in its place.
+   */
+  readonly authoritySnapshot?: AuthoritySnapshot;
   readonly lifecycle:
     | { readonly state: "active" }
     | {
@@ -496,6 +507,11 @@ async function resolveFromSessionId(
       // different thing from absence, and absence is the legacy signal.
       ...(session.evaluation_snapshot !== undefined
         ? { evaluationSnapshot: session.evaluation_snapshot }
+        : {}),
+      // Same conditional-spread discipline, and the same reason: absence is
+      // the zero-authority signal, not a missing value.
+      ...(session.authority_snapshot !== undefined
+        ? { authoritySnapshot: session.authority_snapshot }
         : {}),
       lifecycle:
         session.ended_at === undefined

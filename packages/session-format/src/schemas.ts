@@ -27,6 +27,7 @@ import {
   sortedUniquePathArray,
   sortedUniqueStringArray,
 } from "./atoms.js";
+import { IntegrityEventsSchema } from "./authority-decision.js";
 import { AuthoritySnapshotSchema } from "./authority-snapshot.js";
 import { EvaluationSnapshotSchema } from "./evaluation-snapshot.js";
 import { deriveFindingId, FindingIdSchema } from "./finding-identity.js";
@@ -1044,6 +1045,11 @@ export const ReportFileSchema = z
     // producer alone: a report whose provenance omits a rule its own findings
     // cite is the defect this field exists to prevent.
     rule_provenance: RuleProvenanceSchema,
+    // M 0.9.0 step 9. ABSENT means no bound authority or no evaluation; `[]`
+    // means authority was evaluated and had no subjects. Both are load-bearing,
+    // and neither may stand for a failure: an evaluator or producer refusal
+    // aborts the report rather than being encoded here.
+    integrity_events: IntegrityEventsSchema.optional(),
   })
   .refine(
     (f) => {
@@ -1105,7 +1111,77 @@ export const ReportFileSchema = z
   .refine((f) => f.source_contribution_sha256 === undefined || f.kind === "session_bound", {
     message: "source_contribution_sha256 requires kind='session_bound'",
     path: ["source_contribution_sha256"],
-  });
+  })
+  // ---- M 0.9.0 step 9: the integrity-event bindings --------------------------
+  //
+  // Six separate refines rather than one, so a failure names the fact it broke.
+  // Each is a different claim, and four of them exist because an event is
+  // designed to be EXTRACTED and consumed on its own by a later adapter: it
+  // carries copies of the report's identity and binding, and these are what make
+  // a copy that cannot disagree.
+  .refine((f) => f.integrity_events === undefined || f.source_contribution_sha256 !== undefined, {
+    // Presence of the FIELD, not merely a non-empty array. `[]` is reachable on
+    // a contribution-backed run with no change groups, and it still needs the
+    // binding: a decision about change groups is meaningless without the
+    // contribution those groups came from.
+    message: "integrity_events requires source_contribution_sha256",
+    path: ["integrity_events"],
+  })
+  .refine((f) => (f.integrity_events ?? []).every((e) => e.report_id === f.report_id), {
+    message: "every integrity event's report_id must equal the enclosing report's",
+    path: ["integrity_events"],
+  })
+  .refine(
+    (f) =>
+      (f.integrity_events ?? []).every(
+        (e) => e.source_contribution_sha256 === f.source_contribution_sha256,
+      ),
+    {
+      message:
+        "every integrity event's source_contribution_sha256 must equal the enclosing report's",
+      path: ["integrity_events"],
+    },
+  )
+  .refine((f) => (f.integrity_events ?? []).every((e) => e.evaluated_at === f.written_at), {
+    // One resolved timestamp per run. Two clock reads at second precision can
+    // straddle a boundary, and this is what catches that rather than leaving it
+    // to be noticed as a confusing timeline.
+    message: "every integrity event's evaluated_at must equal the report's written_at",
+    path: ["integrity_events"],
+  })
+  .refine(
+    (f) => {
+      const digests = new Set((f.integrity_events ?? []).map((e) => e.initial_authority_digest));
+      return digests.size <= 1;
+    },
+    {
+      // One report describes one session's evaluation against one bound
+      // authority. Two digests would mean two authorities in one artifact.
+      message: "every integrity event must cite the same initial_authority_digest",
+      path: ["integrity_events"],
+    },
+  )
+  .refine(
+    (f) => {
+      const seen = new Set<string>();
+      for (const event of f.integrity_events ?? []) {
+        if (event.subject.kind !== "change_groups") continue;
+        for (const group of event.subject.groups) {
+          if (seen.has(group.change_group_id)) return false;
+          seen.add(group.change_group_id);
+        }
+      }
+      return true;
+    },
+    {
+      // The partition, enforced by the SCHEMA and not only by the producer. A
+      // group with two outcomes in one report is two contradictory statements
+      // about one change. Budget events are additional and outside this rule,
+      // because they decide nothing about the groups they name.
+      message: "a change group id may appear in at most one change_groups integrity event",
+      path: ["integrity_events"],
+    },
+  );
 export type ReportFile = z.infer<typeof ReportFileSchema>;
 
 // =============================================================================

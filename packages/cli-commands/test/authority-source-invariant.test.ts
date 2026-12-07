@@ -62,6 +62,7 @@ import { Cli } from "clipanion";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { CheckCommand } from "../src/commands/check.js";
+import { EndCommand } from "../src/commands/end.js";
 import { StartCommand } from "../src/commands/start.js";
 
 const execFileAsync = promisify(execFile);
@@ -124,7 +125,7 @@ function sink(chunks: string[]): Writable {
 }
 
 async function run(
-  command: typeof StartCommand | typeof CheckCommand,
+  command: typeof StartCommand | typeof CheckCommand | typeof EndCommand,
   argv: readonly string[],
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const out: string[] = [];
@@ -274,6 +275,116 @@ describe("without a bound authority, none is manufactured from live config", () 
 });
 
 // =============================================================================
+// Half three: a PERSISTED decision derives only from the snapshot and the
+// evaluation (M 0.9.0 step 9)
+// =============================================================================
+//
+// The two halves above prove the session path does not READ live
+// configuration. Step 9 persists decisions, so the rule gets its stronger
+// form: the artifact a run writes must be byte-identical whatever the live
+// file now says.
+//
+// Each case runs `check` TWICE against the SAME ended session, changing only
+// the config between runs. Same contribution, same authority, same findings,
+// so the config is the only variable, and a fixed clock pins the one timestamp
+// the events carry.
+//
+// `--since <session id>` is REQUIRED here, and finding that out was worth the
+// trip: with no `--since` and no ACTIVE session, `check` defaults to a
+// `git-ref HEAD~1` diff, which is an AD HOC check that evaluates no session at
+// all. So an ended session is only evaluable by naming it, which is also where
+// step 12's output and the gate 13 journey will have to go through.
+
+/** The events a fresh `check` persisted, as exact JSON. */
+async function persistedEvents(): Promise<string> {
+  const reportPath = join(tmpRoot, ".viberevert", "sessions", await sessionId(), "report.json");
+  const raw: unknown = JSON.parse(await readFile(reportPath, "utf8"));
+  return JSON.stringify((raw as { integrity_events?: unknown }).integrity_events);
+}
+
+/** start, change one file inside the envelope and one outside it, end. */
+async function runEndedSessionJourney(config: string): Promise<void> {
+  await writeFile(join(tmpRoot, ".viberevert.yml"), config, "utf8");
+  expect((await run(StartCommand, ["start"])).exitCode).toBe(0);
+  await writeFile(join(tmpRoot, "src", "b.ts"), "export const b = 2;\n");
+  await mkdir(join(tmpRoot, "docs"), { recursive: true });
+  await writeFile(join(tmpRoot, "docs", "note.md"), "# note\n");
+  expect((await run(EndCommand, ["end"])).exitCode).toBe(0);
+}
+
+describe("a persisted decision cannot come from live configuration", () => {
+  const FIXED_NOW_VAR = "VIBEREVERT_TEST_FIXED_NOW";
+  let previousNow: string | undefined;
+
+  beforeEach(() => {
+    // A fixed clock, so `evaluated_at` and `written_at` are comparable across
+    // two runs. Without it the only difference between the two artifacts would
+    // be a timestamp, and the assertion would have to ignore the very field
+    // the wrapper refines.
+    previousNow = process.env[FIXED_NOW_VAR];
+    process.env[FIXED_NOW_VAR] = "2026-01-01T00:00:00Z";
+  });
+
+  afterEach(() => {
+    if (previousNow === undefined) delete process.env[FIXED_NOW_VAR];
+    else process.env[FIXED_NOW_VAR] = previousNow;
+  });
+
+  it("writes BYTE-IDENTICAL events after .viberevert.yml is deleted", async () => {
+    await runEndedSessionJourney(AUTHORITY_CONFIG);
+    const first = await run(CheckCommand, ["check", "--since", await sessionId()]);
+    expect(first.exitCode, first.stderr).toBe(0);
+    const before = await persistedEvents();
+    // Non-vacuous: there are events, and they describe a real crossing.
+    expect(before).toContain("change_groups");
+    expect(before).toContain("scope.path_outside_declared_scope");
+
+    await unlink(join(tmpRoot, ".viberevert.yml"));
+    expect(existsSync(join(tmpRoot, ".viberevert.yml"))).toBe(false);
+    const second = await run(CheckCommand, ["check", "--since", await sessionId()]);
+    expect(second.exitCode, second.stderr).toBe(0);
+    expect(await persistedEvents()).toBe(before);
+  });
+
+  it("writes BYTE-IDENTICAL events after the config is replaced with a WIDER one", async () => {
+    // The direction a deletion cannot prove: a readable file that would have
+    // produced a different verdict must not produce one, because the authority
+    // was bound at start.
+    await runEndedSessionJourney(AUTHORITY_CONFIG);
+    const first = await run(CheckCommand, ["check", "--since", await sessionId()]);
+    expect(first.exitCode, first.stderr).toBe(0);
+    const before = await persistedEvents();
+    // The widened config WOULD have changed this, which is what makes the
+    // equality below meaningful rather than coincidental.
+    expect(before).toContain("scope.path_outside_declared_scope");
+
+    await writeFile(
+      join(tmpRoot, ".viberevert.yml"),
+      "version: 1\n\nsession_scope:\n  paths:\n    allowed:\n      - '**'\n",
+      "utf8",
+    );
+    const second = await run(CheckCommand, ["check", "--since", await sessionId()]);
+    expect(second.exitCode, second.stderr).toBe(0);
+    expect(await persistedEvents()).toBe(before);
+  });
+
+  it("writes NO events for a zero-authority session, however the config now reads", async () => {
+    // The absent-authority half, with teeth. `[]` means evaluated with no
+    // subjects and absence means no bound authority, so a manufactured
+    // authority would have to appear as a field that is not there at all.
+    await runEndedSessionJourney("version: 1\n");
+    await writeFile(join(tmpRoot, ".viberevert.yml"), AUTHORITY_CONFIG, "utf8");
+    const checked = await run(CheckCommand, ["check", "--since", await sessionId()]);
+    expect(checked.exitCode, checked.stderr).toBe(0);
+
+    const reportPath = join(tmpRoot, ".viberevert", "sessions", await sessionId(), "report.json");
+    const raw = await readFile(reportPath, "utf8");
+    expect(raw).not.toContain("integrity_events");
+    expect(ReportFileSchema.parse(JSON.parse(raw)).integrity_events).toBeUndefined();
+  });
+});
+
+// =============================================================================
 // The structural seal, which is what makes this worth landing before step 8
 // =============================================================================
 
@@ -315,12 +426,19 @@ describe("the structural seal against a live-config fallback", () => {
     expect(loadSite).toBeGreaterThan(snapshotBranch);
   });
 
-  it("the ReportFile schema has nowhere to put an authority-derived field", () => {
-    // Belt for the behavioural assertion above: a manufactured authority could
-    // not leak into machine output even by accident, because the schema is
-    // strict and has no such key. When step 9 adds decisions to the report,
-    // THIS TEST FAILS, which is the intended prompt to re-derive the invariant
-    // rather than discover later that it was quietly outgrown.
+  it("the ReportFile schema's authority-derived fields are EXACTLY the recorded set", () => {
+    // REPLACED in M 0.9.0 step 9, in the commit that made the previous version
+    // fail. It used to assert that the wrapper had NOWHERE to put an
+    // authority-derived field, and its own comment said step 9 adding decisions
+    // would fail it, as the prompt to re-derive the invariant rather than
+    // discover later that it had been quietly outgrown.
+    //
+    // Deleting it would have removed the only structural guard on the wrapper.
+    // Weakening it to ignore authority-ish names would have removed the guard
+    // and kept the appearance of one. So it is now BIDIRECTIONAL over a
+    // recorded set: exactly one authority-derived field exists, and a second
+    // cannot appear without this test naming it.
+    const AUTHORITY_DERIVED_WRAPPER_FIELDS = ["integrity_events"];
     const source = readSource("packages/session-format/src/schemas.ts");
     const start = source.indexOf("export const ReportFileSchema = z");
     const end = source.indexOf("export type ReportFile", start);
@@ -329,9 +447,50 @@ describe("the structural seal against a live-config fallback", () => {
     // `end` too: a -1 would silently truncate the slice and scan almost the
     // whole file, which would pass for the wrong reason.
     expect(end).toBeGreaterThan(start);
-    for (const forbidden of ["authority", "scope_digest", "policy_digest", "acceptance"]) {
+
+    // Forward: every recorded field is really there.
+    for (const field of AUTHORITY_DERIVED_WRAPPER_FIELDS) {
+      expect(body, field).toContain(`${field}:`);
+    }
+    // Backward: no OTHER authority-derived field is. The wrapper may not carry
+    // a snapshot, a digest or an acceptance. Those belong to the session
+    // record, and a copy here would be a second authority a reader could
+    // believe.
+    for (const forbidden of ["authority_snapshot", "scope_digest", "policy_digest", "acceptance"]) {
       expect(body, forbidden).not.toContain(forbidden);
     }
+  });
+
+  it("persisted events derive ONLY from the snapshot and the evaluation, by signature", () => {
+    // The producer's parameter type, read from the source. A future parameter
+    // carrying live configuration fails HERE rather than being caught in
+    // review, which is the point of recording the set.
+    const source = readSource("packages/cli-commands/src/authority-decision-producer.ts");
+    const start = source.indexOf("export interface AuthorityDecisionInput {");
+    const end = source.indexOf("\n}", start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const members = source
+      .slice(start, end)
+      .split(/\r?\n/)
+      .map((line) => /^\s*readonly (\w+)/.exec(line)?.[1])
+      .filter((name): name is string => name !== undefined)
+      .sort();
+    expect(members).toEqual(["authority", "binding", "evaluatedAt", "evaluation"]);
+  });
+
+  it("and by IMPORTS, because signature purity alone is not enough", () => {
+    // A transitive configuration read would satisfy the signature assertion
+    // above while breaking the rule. So the producer's direct imports are a
+    // recorded allowlist: the session format for its schemas and digest, and
+    // the evaluator for one type. No `node:*`, and nothing from
+    // `@viberevert/core`, which is where `loadConfig` lives.
+    const source = readSource("packages/cli-commands/src/authority-decision-producer.ts");
+    const specifiers = [...source.matchAll(/from "([^"]+)";/g)]
+      .map((match) => match[1])
+      .filter((specifier): specifier is string => specifier !== undefined)
+      .sort();
+    expect(specifiers).toEqual(["./scope-evaluator.js", "@viberevert/session-format"]);
   });
 
   it("no production module outside core resolves an authority snapshot", () => {

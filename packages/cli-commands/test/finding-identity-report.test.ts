@@ -36,7 +36,9 @@ import {
 import { VIBEREVERT_TEST_FIXED_NOW } from "../src/runtime-env.js";
 
 const REPORT_ID = "sess_01JV8Y7W2M7AABCDEFGHJKMNPQ";
-const FIXED_NOW_ENV = { [VIBEREVERT_TEST_FIXED_NOW]: "2026-01-01T00:00:00Z" };
+/** The run's single resolved timestamp, as the fixed clock would answer. */
+const FIXED_NOW = "2026-01-01T00:00:00Z";
+const FIXED_NOW_ENV = { [VIBEREVERT_TEST_FIXED_NOW]: FIXED_NOW };
 const LIVE_DIFF: ReportEvaluationSource = { kind: "live_diff" };
 
 // Secret-shaped literals are CONSTRUCTED by interpolation, never written whole.
@@ -102,6 +104,7 @@ function report(changedFiles: readonly ChangedFileInput[], frameworks: readonly 
     sinceMeta: SINCE_META,
     evaluationSource: LIVE_DIFF,
     env: FIXED_NOW_ENV,
+    writtenAt: FIXED_NOW,
   });
 }
 

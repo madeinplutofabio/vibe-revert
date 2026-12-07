@@ -628,6 +628,63 @@ dependency. This affects no persisted artifact, because none exists.
 
 ---
 
+## 0.9.0: a report records what the session's authority said
+
+The report wrapper gained one optional field, `integrity_events`: what the
+authority a session was started with had to say about the changes it made. It
+is present only on a session-bound report whose session declared a scope or a
+policy.
+
+```json
+"integrity_events": [
+  { "report_id": "sess_...", "source_contribution_sha256": "...",
+    "initial_authority_digest": "...", "evaluated_at": "2026-01-01T00:00:00Z",
+    "capability_timing": "post_write",
+    "enforcement_effect": "detected_after_write",
+    "reason_codes": ["policy.rule_matched", "scope.path_outside_declared_scope"],
+    "subject": { "kind": "change_groups", "groups": [ ... ] },
+    "outcome": { "kind": "decided", "decision": "REQUIRE_APPROVAL",
+                 "rule": { "rule_id": "project.outside", ... } },
+    "findings": [ ... ] }
+]
+```
+
+**Nothing to do, and no behavior changed.** No exit code moves, no human output
+changes, and nothing is refused that was not refused before. 0.9 owns the
+policy semantics and 0.10 owns enforcement integration, so a recorded `DENY`
+carries `enforcement_effect: detected_after_write` and the command proceeds
+exactly as it did.
+
+**Developer-only break, recorded like the earlier 1.1 shape changes.**
+`REPORT_FILE_SCHEMA_VERSION` stays at the unreleased `1.1`: live `latest` and
+`beta` are both `0.8.0-beta.2`, which writes `1.0` and has no authority at all.
+An unreleased `1.1` report built from `main` is unaffected, because the field is
+optional and absent means what it has always meant.
+
+### Three states, and a failure is none of them
+
+| Value | Meaning |
+|---|---|
+| a non-empty array | the authority was evaluated and had subjects |
+| `[]` | the authority was evaluated and there were no subjects |
+| absent | no authority was bound, or no evaluation ran |
+
+If the evaluation or the recording refuses, **no report is written** and
+`viberevert check` exits 1 with the typed reason. Encoding a failure as `[]` or
+as absence would overwrite a meaning a reader depends on. Exit 1 rather than 2,
+because 2 is the risk gate's and this is not a policy outcome.
+
+### Why the findings are repeated on the event
+
+The report persists the **clustered** findings; the evaluation reads the **raw**
+ones. A finding absorbed into a cluster summary therefore has no counterpart in
+`report.results`, so an event that cited only the report could not say which
+findings produced it, and a context-only finding would be silently absent
+rather than explicitly excluded. Each event carries each finding once, with its
+paths, its eligibility and the groups it reached.
+
+---
+
 ## 0.9.0: one finding per rule and path, and three messages changed
 
 A report now carries **at most one finding per rule id and affected-path set**.

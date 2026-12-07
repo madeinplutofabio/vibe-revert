@@ -489,28 +489,49 @@ The eight representative policies are committed as fixtures and documentation
 examples under `packages/core/test/fixtures/policies/`, parsed as whole
 `.viberevert.yml` files rather than as fragments.
 
-### The evaluator exists, and nothing is wired to it
+### Decisions are recorded, and no command's outcome changes
 
-A policy declared today is validated, resolved and explainable, and it **alters
-no command's outcome**. What changed is that the subject now exists: given a
+`viberevert check --since <session id>` now evaluates an ended session against
+the authority it was started with and **records what that authority said** on
+the report wrapper, as `integrity_events`. See
+[Session format](session-format.md) for the shape.
+
+It still **alters no command's outcome**: no exit code moves, no human output
+changes, and nothing is refused that was not refused before. 0.9 owns the
+semantics and 0.10 owns enforcement integration, so a `DENY` is recorded with
+`enforcement_effect: detected_after_write` and nothing else happens.
+
+Four outcomes are not decisions, and each is spelled separately rather than as
+an absent decision:
+
+| Outcome | Means |
+|---|---|
+| `decided` | a rule matched and nothing outranked it unevaluated. Carries the rule |
+| `unresolved_authority` | a HIGHER-precedence rule could not be evaluated, so the matched rule is **not proven to govern**. A consumer must not permit on it |
+| `no_matching_rule` | a policy exists and said nothing about this group. Write a rule |
+| `no_policy_configured` | a scope is bound and no policy exists. Write a policy |
+| `not_decidable_by_rule` | a budget violation. Every predicate describes a change, and a budget is not a change |
+
+**A failure is not an outcome.** If the evaluation or the recording refuses, the
+report is not written: an empty event list and an absent one already mean
+specific things, and overwriting either would be worse than failing.
+
+What the evaluator computes, which the recording then describes: given a
 session's contribution, the authority it was started with, and the
-pre-clustering findings, the evaluator reports per change group how its paths
-classify, which rules matched, and the evidence behind each answer.
+pre-clustering findings, it reports per change group how its paths classify,
+which rules matched, and the evidence behind each answer.
 
-Three boundaries are deliberate:
+Two boundaries remain deliberate:
 
-- **It decides nothing.** `ALLOW`, `WARN`, `REQUIRE_APPROVAL` and `DENY` are a
-  separate step, with their own record and their own `enforcement_effect`.
-- **It names no guilty group.** A group whose path left the declared scope is a
-  violation **candidate**. Whether removing it is the right answer is a policy
-  question, and authority-wide budget violations make the same point from the
-  other side: they name the groups that contributed to the count and accuse
-  none of them.
+- **Nothing names a guilty group.** A group whose path left the declared scope
+  is a violation **candidate**. Whether removing it is the right answer is a
+  policy question, and authority-wide budget violations make the same point
+  from the other side: they name the groups that contributed to the count and
+  accuse none of them.
 - **A provisional match is not called the winner.** Under first match wins, a
   matched rule reached past a higher-precedence rule that could not be
-  evaluated is recorded together with what was left undetermined. A consumer
-  must treat that as unresolved authority rather than permitting on the lower
-  rule.
+  evaluated is recorded as `unresolved_authority` together with the rules that
+  were left undetermined. It is not recorded as a decision at all.
 
 Every refusal is a returned value rather than a throw: an unmappable finding
 rule, a duplicated finding identity, an eligible finding whose paths the

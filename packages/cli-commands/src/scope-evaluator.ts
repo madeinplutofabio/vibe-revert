@@ -54,6 +54,7 @@
 
 import {
   type DetectorResult,
+  type FindingPolicyEligibility as FindingEligibility,
   policyEligibilityForRule,
   type RawFindingSet,
   registeredDetectorIds,
@@ -67,6 +68,7 @@ import {
   type AuthoritySnapshot,
   type ContributionOperation,
   compareLevel,
+  initialAuthorityDigest,
   type PolicyDecision,
   type ProjectPolicyRule,
   type ReasonCode,
@@ -85,6 +87,16 @@ import { buildGroupRelations } from "./selection-resolver.js";
 export interface ScopeEvaluationInput {
   /** The verified contribution. The ONLY place change groups exist. */
   readonly contribution: SessionContributionFile;
+  /**
+   * The digest of the contribution's EXACT persisted bytes, already verified
+   * against them by the loader.
+   *
+   * Accepted rather than computed, because it cannot be computed here: the
+   * digest covers the bytes on disk, and re-serializing a parsed object is not
+   * those bytes. It is carried into the result so a later producer cannot stamp
+   * one report's binding onto an evaluation of a different contribution.
+   */
+  readonly contributionSha256: string;
   /** The session-start authority, read from the session record. */
   readonly authority: AuthoritySnapshot;
   /**
@@ -138,14 +150,28 @@ export type ScopeEvaluationFailure =
     }
   | {
       /**
-       * An eligible finding has no path, or names a path the contribution does
-       * not contain.
+       * A finding has no path, or names a path the contribution does not
+       * contain.
        *
        * Fires when ANY path fails to map, not only when all of them do: a
        * partly unmappable path set means the findings and the contribution
        * describe different universes, which is the integrity condition itself.
+       *
+       * ELIGIBILITY DOES NOT DISCRIMINATE, which is why the code is not named
+       * for it. An earlier shape failed only on an eligible finding and
+       * recorded unattributable CONTEXT findings in a list. That list had
+       * nowhere to go once the evaluation is persisted, so a context-only
+       * finding would have been silently absent, breaking the promise that it
+       * is explicitly excluded. Failing on both keeps the evidence universe
+       * whole without making context authoritative.
+       *
+       * One realistic future trigger, recorded rather than discovered later:
+       * `docs/risk-taxonomy.md` contemplates an advisory-only finding with an
+       * EMPTY `affected_paths`, and no shipped detector emits one. The first
+       * that does trips this deliberately, and the answer then is a decision
+       * about how advisory findings participate, not a patch.
        */
-      readonly code: "unattributed_eligible_finding";
+      readonly code: "unattributed_finding";
       readonly rule_id: string;
       readonly unmapped_paths: readonly string[];
     }
@@ -281,6 +307,24 @@ export interface AggregateViolation {
 }
 
 export interface ScopeEvaluationResult {
+  /**
+   * The contribution this evaluation was computed from, as handed in.
+   *
+   * Carried so a consumer must MATCH it rather than assume it. Step 9's
+   * producer refuses unless its own binding equals this value, which is what
+   * stops an evaluation of one contribution being published as another's.
+   */
+  readonly source_contribution_sha256: string;
+  /**
+   * The authority this evaluation was judged against, DERIVED here.
+   *
+   * Derived rather than accepted: `initialAuthorityDigest` needs only the
+   * session id, which the contribution carries, and the snapshot, which is the
+   * input. Accepting it would add a value a caller could get wrong, and the
+   * producer compares this against the digest it derives from the snapshot IT
+   * was handed, which is what proves the two saw the same authority.
+   */
+  readonly initial_authority_digest: string;
   /** Which halves of the authority were present, and therefore evaluated. */
   readonly evaluated: { readonly scope: boolean; readonly policy: boolean };
   /** One per change group, in the contribution's canonical group order. */
@@ -289,13 +333,14 @@ export interface ScopeEvaluationResult {
   /** Every reason code the evaluation produced, sorted and deduplicated. */
   readonly reason_codes: readonly ReasonCode[];
   /**
-   * Context-only rule ids whose paths the contribution does not contain.
+   * Every finding once, attributed to its groups, in canonical order.
    *
-   * Recorded rather than failed. A context-only finding is not authoritative,
-   * so it cannot corrupt a decision, but dropping it silently would make the
-   * excluded set incomplete.
+   * The normalized evidence table a persisted event slices per subject. It is
+   * computed here rather than derived later because the report persists the
+   * CLUSTERED stream: a finding absorbed into a summary has no counterpart
+   * there, so a consumer could not reconstruct this from the artifact.
    */
-  readonly unattributed_context_rule_ids: readonly string[];
+  readonly findings: readonly AttributedFinding[];
 }
 
 export type ScopeEvaluation =
@@ -436,27 +481,56 @@ function codeForClassification(
 // Finding attribution
 // =============================================================================
 
+/**
+ * One raw finding, attributed to the change groups its paths belong to.
+ *
+ * The NORMALIZED form, computed once. An earlier shape put finding references
+ * inside each group's evidence, which is quadratic: a finding touching N groups
+ * carries N paths and would be copied into all N groups, persisting N squared
+ * path entries. Task-text-drift is a realistic trigger, because one of its
+ * findings spans every risky file it matched.
+ *
+ * `affected_paths` is the finding's COMPLETE set rather than a per-group
+ * projection, because `(rule_id, affected_paths)` is its identity and
+ * truncating it would name a different finding.
+ */
+export interface AttributedFinding {
+  readonly rule_id: string;
+  readonly affected_paths: readonly string[];
+  readonly eligibility: FindingEligibility;
+  /** Sorted, non-empty: an unattributed finding is a typed failure. */
+  readonly change_group_ids: readonly string[];
+}
+
 interface AttributedFindings {
   /** Group id to the eligible findings attributed to it. */
   readonly eligibleByGroup: ReadonlyMap<string, readonly DetectorResult[]>;
   /** Group id to the context-only rule ids attributed to it. */
   readonly contextByGroup: ReadonlyMap<string, readonly string[]>;
-  readonly unattributedContextRuleIds: readonly string[];
+  /** Every finding once, in canonical order. */
+  readonly normalized: readonly AttributedFinding[];
 }
 
 type AttributionOutcome =
   | { readonly ok: true; readonly attributed: AttributedFindings }
   | { readonly ok: false; readonly failure: ScopeEvaluationFailure };
 
+function findingIdentityKey(ruleId: string, paths: readonly string[]): string {
+  return JSON.stringify([ruleId, paths]);
+}
+
 /**
  * Attributes findings to change groups, in the order the integrity checks have
  * to run.
  *
  *   1. RULE MAPPING, before anything else, because eligibility is unknowable
- *      for a rule that maps to no detector.
+ *      for a rule that maps to no detector. Classifying it either way would
+ *      admit unknown evidence or discard authoritative evidence.
  *   2. IDENTITY UNIQUENESS over the whole stream, because duplicated evidence
  *      would double-count a group's risk.
- *   3. ATTRIBUTION, which may fail only for an ELIGIBLE finding.
+ *   3. ATTRIBUTION, which fails for ANY finding whose paths do not map,
+ *      eligible or not. See the `unattributed_finding` arm for why eligibility
+ *      stopped discriminating here.
  *
  * A finding is attributed by its `affected_paths`, which are current
  * changed-file identities, so the lookup is the contribution's current-path
@@ -478,7 +552,7 @@ function attributeFindings(
 
   const seen = new Set<string>();
   for (const finding of findings) {
-    const key = JSON.stringify([finding.id, finding.affected_paths]);
+    const key = findingIdentityKey(finding.id, finding.affected_paths);
     if (seen.has(key)) {
       return {
         ok: false,
@@ -494,52 +568,52 @@ function attributeFindings(
 
   const eligibleByGroup = new Map<string, DetectorResult[]>();
   const contextByGroup = new Map<string, string[]>();
-  const unattributedContext: string[] = [];
+  const normalized: AttributedFinding[] = [];
 
   for (const finding of findings) {
-    const eligible =
-      policyEligibilityForRule(finding.id, detectorIds) === "authoritative_policy_eligible";
+    const eligibility = policyEligibilityForRule(finding.id, detectorIds);
+    if (eligibility === undefined) {
+      // Unreachable: the pass above returned on exactly this condition. Kept so
+      // the narrowing is a fact rather than a cast.
+      return { ok: false, failure: { code: "unknown_finding_rule", rule_id: finding.id } };
+    }
     const unmapped = finding.affected_paths.filter((path) => !groupByCurrentPath.has(path));
-    if (!eligible) {
-      if (finding.affected_paths.length === 0 || unmapped.length > 0) {
-        unattributedContext.push(finding.id);
-      }
-      for (const path of finding.affected_paths) {
-        const groupId = groupByCurrentPath.get(path);
-        if (groupId === undefined) continue;
+    if (finding.affected_paths.length === 0 || unmapped.length > 0) {
+      return {
+        ok: false,
+        failure: { code: "unattributed_finding", rule_id: finding.id, unmapped_paths: unmapped },
+      };
+    }
+    const groupIds = new Set<string>();
+    for (const path of finding.affected_paths) {
+      const groupId = groupByCurrentPath.get(path);
+      if (groupId === undefined) continue;
+      groupIds.add(groupId);
+      if (eligibility === "authoritative_policy_eligible") {
+        const list = eligibleByGroup.get(groupId);
+        if (list === undefined) eligibleByGroup.set(groupId, [finding]);
+        else list.push(finding);
+      } else {
         const list = contextByGroup.get(groupId);
         if (list === undefined) contextByGroup.set(groupId, [finding.id]);
         else list.push(finding.id);
       }
-      continue;
     }
-    if (finding.affected_paths.length === 0 || unmapped.length > 0) {
-      return {
-        ok: false,
-        failure: {
-          code: "unattributed_eligible_finding",
-          rule_id: finding.id,
-          unmapped_paths: unmapped,
-        },
-      };
-    }
-    for (const path of finding.affected_paths) {
-      const groupId = groupByCurrentPath.get(path);
-      if (groupId === undefined) continue;
-      const list = eligibleByGroup.get(groupId);
-      if (list === undefined) eligibleByGroup.set(groupId, [finding]);
-      else list.push(finding);
-    }
+    normalized.push({
+      rule_id: finding.id,
+      affected_paths: [...finding.affected_paths],
+      eligibility,
+      change_group_ids: [...groupIds].sort(),
+    });
   }
 
-  return {
-    ok: true,
-    attributed: {
-      eligibleByGroup,
-      contextByGroup,
-      unattributedContextRuleIds: sortedUnique(unattributedContext),
-    },
-  };
+  normalized.sort((a, b) => {
+    const ka = findingIdentityKey(a.rule_id, a.affected_paths);
+    const kb = findingIdentityKey(b.rule_id, b.affected_paths);
+    return ka < kb ? -1 : ka > kb ? 1 : 0;
+  });
+
+  return { ok: true, attributed: { eligibleByGroup, contextByGroup, normalized } };
 }
 
 // =============================================================================
@@ -666,7 +740,7 @@ function evaluateRule(
  * precedence order, every code list sorted and deduplicated.
  */
 export function evaluateScope(input: ScopeEvaluationInput): ScopeEvaluation {
-  const { contribution, authority, findings } = input;
+  const { contribution, authority, findings, contributionSha256 } = input;
   const contract = authority.scope?.contract;
   const policy = authority.policy;
 
@@ -720,7 +794,7 @@ export function evaluateScope(input: ScopeEvaluationInput): ScopeEvaluation {
   // ---- attribute findings, integrity checks first -------------------------
   const attribution = attributeFindings(findings.findings, relations.groupByCurrentPath);
   if (!attribution.ok) return { outcome: "failed", failure: attribution.failure };
-  const { eligibleByGroup, contextByGroup, unattributedContextRuleIds } = attribution.attributed;
+  const { eligibleByGroup, contextByGroup, normalized } = attribution.attributed;
 
   // ---- per-group evaluation ----------------------------------------------
   const entriesByGroup = new Map<string, (typeof contribution.entries)[number][]>();
@@ -884,11 +958,15 @@ export function evaluateScope(input: ScopeEvaluationInput): ScopeEvaluation {
   return {
     outcome: "evaluated",
     result: {
+      source_contribution_sha256: contributionSha256,
+      // Derived from the session id the contribution carries, so there is no
+      // caller-supplied digest to get wrong.
+      initial_authority_digest: initialAuthorityDigest(contribution.session_id, authority),
       evaluated: { scope: contract !== undefined, policy: policy !== undefined },
       groups,
       aggregate_violations: aggregates,
       reason_codes: sortedUniqueCodes(allCodes),
-      unattributed_context_rule_ids: unattributedContextRuleIds,
+      findings: normalized,
     },
   };
 }

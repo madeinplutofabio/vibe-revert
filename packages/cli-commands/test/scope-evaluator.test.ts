@@ -49,6 +49,8 @@ import { evaluateScope, type ScopeEvaluationResult } from "../src/scope-evaluato
 const SESSION_ID = "sess_01JV8Y7W2M7AABCDEFGHJKMNPQ";
 const CHECKPOINT_ID = "cp_01JV8Y7W2M7AABCDEFGHJKMNPQ";
 const SHA_A = "0".repeat(40);
+/** The contribution's verified byte digest, as the loader would supply it. */
+const CONTRIBUTION_SHA = "c".repeat(64);
 const SHA_B = "abcdef0123456789abcdef0123456789abcdef01";
 const ABSENT_STATE: PathState = { worktree: { kind: "absent" }, index: { kind: "absent" } };
 
@@ -208,7 +210,12 @@ function evaluated(
   snapshot: AuthoritySnapshot,
   findings: readonly DetectorResult[] = [],
 ): ScopeEvaluationResult {
-  const out = evaluateScope({ contribution: file, authority: snapshot, findings: raw(findings) });
+  const out = evaluateScope({
+    contribution: file,
+    contributionSha256: CONTRIBUTION_SHA,
+    authority: snapshot,
+    findings: raw(findings),
+  });
   if (out.outcome !== "evaluated") {
     throw new Error(`expected an evaluation, got failure ${out.failure.code}`);
   }
@@ -220,7 +227,12 @@ function failureOf(
   snapshot: AuthoritySnapshot,
   findings: readonly DetectorResult[] = [],
 ): string {
-  const out = evaluateScope({ contribution: file, authority: snapshot, findings: raw(findings) });
+  const out = evaluateScope({
+    contribution: file,
+    contributionSha256: CONTRIBUTION_SHA,
+    authority: snapshot,
+    findings: raw(findings),
+  });
   if (out.outcome !== "failed") {
     throw new Error("expected a failure, got an evaluation");
   }
@@ -791,18 +803,18 @@ describe("every refusal is a returned failure, never a throw", () => {
     );
   });
 
-  it("unattributed_eligible_finding for an EMPTY path set", () => {
+  it("unattributed_finding for an EMPTY path set", () => {
     expect(failureOf(file, snapshot, [finding({ affected_paths: [] })])).toBe(
-      "unattributed_eligible_finding",
+      "unattributed_finding",
     );
   });
 
-  it("unattributed_eligible_finding for a PARTLY unmappable path set", () => {
+  it("unattributed_finding for a PARTLY unmappable path set", () => {
     // Any unmapped path fails, not only a wholly unmapped set: a partial miss
     // means the findings and the contribution describe different universes.
     expect(
       failureOf(file, snapshot, [finding({ affected_paths: ["docs/x.md", "src/a.ts"] })]),
-    ).toBe("unattributed_eligible_finding");
+    ).toBe("unattributed_finding");
   });
 
   it("invalid_scope_pattern from a programmatically injected contract", () => {
@@ -816,7 +828,12 @@ describe("every refusal is a returned failure, never a throw", () => {
         contract: { paths: { allowed: ["src/{a,b}/**"], denied: [], protected: [] } },
       },
     } as AuthoritySnapshot;
-    const out = evaluateScope({ contribution: file, authority: injected, findings: raw() });
+    const out = evaluateScope({
+      contribution: file,
+      contributionSha256: CONTRIBUTION_SHA,
+      authority: injected,
+      findings: raw(),
+    });
     expect(out.outcome).toBe("failed");
     if (out.outcome !== "failed") return;
     expect(out.failure.code).toBe("invalid_scope_pattern");
@@ -825,17 +842,38 @@ describe("every refusal is a returned failure, never a throw", () => {
     expect(out.failure.invalid[0]?.pattern).toBe("src/{a,b}/**");
   });
 
-  it("does NOT fail on an unattributable CONTEXT-ONLY finding, and records it", () => {
-    const result = evaluated(file, snapshot, [
-      finding({
-        id: "scope-expansion.auth",
-        category: "scope-expansion",
-        level: "high",
-        recommendation: "look",
-        affected_paths: [],
-      }),
-    ]);
-    expect(result.unattributed_context_rule_ids).toEqual(["scope-expansion.auth"]);
+  it("unattributed_finding for a CONTEXT-ONLY finding too", () => {
+    // CORRECTED in step 9: this previously recorded the rule id in a list and
+    // carried on. That list had nowhere to live once the evaluation is
+    // PERSISTED, so a context-only finding would have been silently absent,
+    // breaking the promise that it is explicitly excluded. Eligibility stopped
+    // discriminating the failure, which is why the code is no longer named for
+    // it. Failing on both keeps the evidence universe whole without making
+    // context authoritative.
+    expect(
+      failureOf(file, snapshot, [
+        finding({
+          id: "scope-expansion.auth",
+          category: "scope-expansion",
+          level: "high",
+          recommendation: "look",
+          affected_paths: [],
+        }),
+      ]),
+    ).toBe("unattributed_finding");
+  });
+
+  it("unattributed_finding names the paths that did not map", () => {
+    const out = evaluateScope({
+      contribution: file,
+      contributionSha256: CONTRIBUTION_SHA,
+      authority: snapshot,
+      findings: raw([finding({ affected_paths: ["docs/x.md", "src/a.ts"] })]),
+    });
+    expect(out.outcome).toBe("failed");
+    if (out.outcome !== "failed") return;
+    if (out.failure.code !== "unattributed_finding") throw new Error("wrong failure");
+    expect(out.failure.unmapped_paths).toEqual(["docs/x.md"]);
   });
 });
 
@@ -868,7 +906,12 @@ describe("the evaluator is pure and deterministic", () => {
 
   it("mutates nothing it was given", () => {
     const before = JSON.stringify({ file, snapshot, findings });
-    evaluateScope({ contribution: file, authority: snapshot, findings: raw(findings) });
+    evaluateScope({
+      contribution: file,
+      contributionSha256: CONTRIBUTION_SHA,
+      authority: snapshot,
+      findings: raw(findings),
+    });
     expect(JSON.stringify({ file, snapshot, findings })).toBe(before);
   });
 
@@ -886,6 +929,7 @@ describe("the evaluator is pure and deterministic", () => {
     expect(() =>
       evaluateScope({
         contribution: frozenFile,
+        contributionSha256: CONTRIBUTION_SHA,
         authority: snapshot,
         findings: raw(frozenFindings),
       }),
