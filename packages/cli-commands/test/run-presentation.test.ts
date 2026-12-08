@@ -37,6 +37,7 @@
 import { PassThrough, Writable } from "node:stream";
 import {
   appendCommandsLogEntry,
+  ConcurrentOperationError,
   type Config,
   loadConfig,
   NoActiveSessionError,
@@ -45,9 +46,8 @@ import {
 import { EndStateChangedDuringCaptureError } from "@viberevert/git";
 import { Cli } from "clipanion";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-
 import { RunCommand } from "../src/commands/run.js";
-import { ConcurrentOperationError, formatConcurrentOperationRefusal } from "../src/locks.js";
+import { formatConcurrentOperationRefusal } from "../src/locks.js";
 import { EndSessionRaceError, endSessionOperation } from "../src/operations/end-session.js";
 import { START_LOCK_REL, startSessionOperation } from "../src/operations/start-session.js";
 

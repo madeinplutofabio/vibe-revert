@@ -101,7 +101,7 @@
 import { z } from "zod";
 import { nonBlankString, sha256ObjectRef, sortedUniquePathArray } from "./atoms.js";
 import { PolicyDecisionSchema, ResolvedRuleProvenanceSchema } from "./policy-decision.js";
-import { sortedUniqueReasonCodes } from "./reason-codes.js";
+import { type ReasonCode, sortedUniqueReasonCodes } from "./reason-codes.js";
 
 const isoTimestamp = z.iso.datetime({ offset: true, precision: 0 });
 
@@ -206,8 +206,79 @@ export const GroupEvidenceSchema = z.strictObject({
     .refine((paths) => sortedUnique(paths.map((p) => p.path)), {
       message: "paths must be sorted by path ascending with no duplicates",
     }),
+  /**
+   * The expansion sequence of the `ALLOW_ONCE` application that waived this
+   * group, when one did.
+   *
+   * M 0.9.0 step 10b. It exists so a cleared recovery candidate is never
+   * unexplained: the codes above still say the authority faulted this group,
+   * and `scope_violation_candidate` on the evaluator's result is nonetheless
+   * `false`. Those answer two different questions, and this names the record
+   * that separates them.
+   *
+   * It does NOT mean the classification changed, and it does not override an
+   * independently matched project-policy decision. See
+   * `AllowOnceBindingSchema`.
+   *
+   * The enclosing report refines this against its own
+   * `authority_evaluation_binding.applied_authority_events`, because the event
+   * alone cannot see that list.
+   */
+  waived_by_sequence: z.int().positive().optional(),
 });
 export type GroupEvidence = z.infer<typeof GroupEvidenceSchema>;
+
+/**
+ * The codes that mean the AUTHORITY faulted a path.
+ *
+ * Classification is deliberately not stored (see `PathEvidenceSchema`), so this
+ * is how a stored report answers "did the authority fault this group". Derived
+ * from the four codes that map to `protected`, to `outside_scope`, or to a
+ * deletion-denied path.
+ */
+export const VIOLATION_IMPLYING_CODES: readonly ReasonCode[] = [
+  "scope.deletion_denied_path",
+  "scope.path_denied",
+  "scope.path_outside_declared_scope",
+  "scope.path_protected",
+];
+
+/**
+ * The `scope.*` codes that do NOT imply a violation, listed explicitly.
+ *
+ * Exported so a test can assert the two lists PARTITION the `scope.*` namespace
+ * exactly. Without that, a reason code added to the registry later would
+ * silently fall outside `VIOLATION_IMPLYING_CODES` and a waiver check would
+ * quietly stop recognising it. Same discipline as the reason-code registry's own
+ * coverage partition.
+ */
+export const VIOLATION_NEUTRAL_SCOPE_CODES: readonly ReasonCode[] = [
+  "scope.budget_change_groups_exceeded",
+  "scope.budget_files_exceeded",
+  "scope.deletion_limit_exceeded",
+  "scope.path_unclassified",
+  "scope.path_within_declared_scope",
+];
+
+/**
+ * Whether a stored group's own codes say the authority faulted it.
+ *
+ * ONE derivation, used by the `ALLOW_ONCE` writer to check that every group it
+ * waives was actually faulted by the report it cites, and by the report schema
+ * to refuse a waiver on a group the authority never faulted. A second
+ * derivation elsewhere could disagree with this one, which is why there is not
+ * one.
+ *
+ * Distinct from `scope_violation_candidate` on the evaluator's result, which is
+ * this fact MINUS a verified waiver. This function never consults a waiver: it
+ * answers what the authority said, and that answer does not change when a human
+ * waives recovery for the group.
+ */
+export function authorityViolationCandidacy(group: GroupEvidence): boolean {
+  return group.paths.some((path) =>
+    path.reason_codes.some((code) => VIOLATION_IMPLYING_CODES.includes(code)),
+  );
+}
 
 // =============================================================================
 // Subject and outcome
@@ -323,6 +394,23 @@ const INTEGRITY_EVENT_SHAPE = {
   /** The authority this event was judged against. One value per report. */
   initial_authority_digest: sha256ObjectRef,
   /**
+   * The scope actually in force when this event was produced: the initial
+   * contract folded with every applied expansion.
+   *
+   * M 0.9.0 step 10b. Absent exactly when the bound authority declares no
+   * scope, so presence here matches `AuthoritySnapshot.scope`. Equal to the
+   * initial scope digest on a session that never expanded.
+   *
+   * Copied onto the event, like `initial_authority_digest`, because an event is
+   * designed to be extracted and consumed alone. The list of APPLIED EVENTS is
+   * deliberately NOT copied here: it lives once on the enclosing report's
+   * `authority_evaluation_binding`, because a chain may hold thousands of
+   * records and repeating that list per event would be pure amplification. An
+   * adapter extracting one event extracts the binding alongside it as the
+   * envelope.
+   */
+  governing_scope_digest: sha256ObjectRef.optional(),
+  /**
    * Equal to the enclosing report's `written_at`, refined on the wrapper.
    *
    * Named for what it is: `unresolved_authority`, `no_matching_rule`,
@@ -371,6 +459,20 @@ export const IntegrityEventSchema = z
         "every attributed change group must be one this event carries, and a budget event carries no findings",
       path: ["findings"],
     },
+  )
+  .refine(
+    (e) =>
+      e.subject.kind !== "change_groups" ||
+      e.subject.groups.every(
+        (group) => group.waived_by_sequence === undefined || authorityViolationCandidacy(group),
+      ),
+    {
+      // Waiving a group the authority never faulted waives nothing, so the
+      // record would be a claim with no subject.
+      message:
+        "a group carrying waived_by_sequence must carry at least one violation-implying reason code",
+      path: ["subject", "groups"],
+    },
   );
 export type IntegrityEvent = z.infer<typeof IntegrityEventSchema>;
 
@@ -388,3 +490,75 @@ export const INTEGRITY_EVENT_KEYS: readonly string[] = Object.keys(INTEGRITY_EVE
  */
 export const IntegrityEventsSchema = z.array(IntegrityEventSchema);
 export type IntegrityEvents = z.infer<typeof IntegrityEventsSchema>;
+
+// =============================================================================
+// The report-level authority binding
+// =============================================================================
+
+/**
+ * One applied authority event, by POSITION AND CONTENTS.
+ *
+ * M 0.9.0 step 10b. A sequence number identifies a position, not what is in it,
+ * so a list of sequences could not detect that a record at a known position had
+ * been replaced. The digest supplies the contents, and the sequence is what
+ * lets `GroupEvidence.waived_by_sequence` be checked against this list.
+ */
+export const AppliedAuthorityEventSchema = z.strictObject({
+  sequence: z.int().positive(),
+  event_digest: sha256ObjectRef,
+});
+export type AppliedAuthorityEvent = z.infer<typeof AppliedAuthorityEventSchema>;
+
+/**
+ * What authority a report's evaluation was produced under, stated ONCE.
+ *
+ * ## Why this exists at wrapper level and not only on the events
+ *
+ * `integrity_events: []` is a valid, reachable state: authority WAS evaluated
+ * and had no subjects. With the governing scope and the applied-event list
+ * carried only on individual events, that state would lose both, and a report
+ * saying "evaluated, nothing to report" would be unable to say what it was
+ * evaluated against. So the binding is required whenever `integrity_events` is
+ * present, including when it is empty.
+ *
+ * ## Exactly three states, one spelling each
+ *
+ *   - no bound authority: binding ABSENT and events ABSENT;
+ *   - evaluated with no subjects: binding PRESENT and events `[]`;
+ *   - evaluated with subjects: binding PRESENT and events non-empty.
+ *
+ * The enclosing report enforces the biconditional, so a fourth state is
+ * unrepresentable rather than merely unwritten.
+ */
+export const AuthorityEvaluationBindingSchema = z.strictObject({
+  /** The session-start authority. Every event copies it. */
+  initial_authority_digest: sha256ObjectRef,
+  /**
+   * The folded scope in force. Absent exactly when the authority declares no
+   * scope, matching every event's copy.
+   */
+  governing_scope_digest: sha256ObjectRef.optional(),
+  /**
+   * Every applied expansion and waiver that affected this evaluation.
+   *
+   * Sorted by sequence, with unique sequences and unique digests. Requests and
+   * denials are ABSENT by construction: neither changes what an evaluation is
+   * judged against, so neither can make a report stale. An applied expansion or
+   * waiver can, which is what `reportAuthorityStaleness` compares.
+   *
+   * `[]` is the common case: a session that never expanded.
+   */
+  applied_authority_events: z
+    .array(AppliedAuthorityEventSchema)
+    .refine(
+      (events) =>
+        events.every(
+          (event, index) => index === 0 || event.sequence > (events[index - 1]?.sequence ?? 0),
+        ),
+      { message: "must be sorted by sequence ascending with no duplicate sequence" },
+    )
+    .refine((events) => new Set(events.map((e) => e.event_digest)).size === events.length, {
+      message: "must contain no duplicate event_digest",
+    }),
+});
+export type AuthorityEvaluationBinding = z.infer<typeof AuthorityEvaluationBindingSchema>;

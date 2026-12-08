@@ -3020,10 +3020,29 @@ describe("Architectural invariants -- M G1a D99.M @viberevert/cli-commands bound
     // NOT just a textual mention (so a comment saying "//
     // START_LOCK_REL was moved elsewhere" CANNOT satisfy the
     // invariant).
+    //
+    // RE-DERIVED in M 0.9.0 step 10b, in the commit that made the previous
+    // version fail. `START_LOCK_REL` now DECLARES in `@viberevert/core`'s
+    // `paths.ts`, because `withAuthorityLock` in core acquires the same lock
+    // and core owns the `.viberevert/` layout; a second path literal in a
+    // second package would have been two spellings of one path.
+    //
+    // The guard is preserved rather than weakened. The operation file must
+    // still carry the constant in DECLARATION OR RE-EXPORT form, so a comment
+    // saying it moved still does not satisfy the invariant, and core must
+    // really declare it, so the source of truth is asserted rather than
+    // assumed. Half 2 below is untouched: the barrel still must not export it.
     const startOperationSource = stripTsComments(readSource(START_OPERATION_REL));
     expect(
-      /(?:^|\n)\s*export\s+const\s+START_LOCK_REL\b/.test(startOperationSource),
-      `${START_OPERATION_REL} must declare \`export const START_LOCK_REL\` at top level (D99.M.21c operation file source-of-truth; comment mentions do not satisfy).`,
+      /(?:^|\n)\s*export\s+(?:const\s+START_LOCK_REL\b|\{[^}]*\bSTART_LOCK_REL\b[^}]*\})/.test(
+        startOperationSource,
+      ),
+      `${START_OPERATION_REL} must declare or re-export START_LOCK_REL at top level (D99.M.21c; comment mentions do not satisfy).`,
+    ).toBe(true);
+    const corePathsSource = stripTsComments(readSource("packages/core/src/paths.ts"));
+    expect(
+      /(?:^|\n)\s*export\s+const\s+START_LOCK_REL\b/.test(corePathsSource),
+      "packages/core/src/paths.ts must declare `export const START_LOCK_REL` at top level (D99.M.21c source-of-truth, moved there by M 0.9.0 step 10b).",
     ).toBe(true);
 
     const checkpointOperationSource = stripTsComments(readSource(CREATE_CHECKPOINT_OPERATION_REL));

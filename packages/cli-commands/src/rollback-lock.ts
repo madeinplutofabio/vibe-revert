@@ -33,7 +33,7 @@
 
 import { join } from "node:path";
 
-import { type LockInfo, withExclusiveLock } from "./locks.js";
+import { type LockInfo, withExclusiveLock } from "@viberevert/core";
 
 /** Repo-relative path of the rollback serialization lock. */
 const ROLLBACK_LOCK_REL = ".viberevert/.locks/rollback.lock";

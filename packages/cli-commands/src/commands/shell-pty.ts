@@ -85,6 +85,7 @@
 
 import {
   appendCommandsLogEntry,
+  ConcurrentOperationError,
   type Config,
   ConfigNotFoundError,
   ConfigParseError,
@@ -102,7 +103,7 @@ import type { FreshSessionIntent } from "@viberevert/session-format";
 import type { CommandsPolicyConfig } from "../command-guard.js";
 import { reportConfigDeprecations } from "../config-deprecation-report.js";
 import { truncateIdForDisplay } from "../format.js";
-import { ConcurrentOperationError, formatConcurrentOperationRefusal } from "../locks.js";
+import { formatConcurrentOperationRefusal } from "../locks.js";
 import { endSessionOperation } from "../operations/end-session.js";
 import {
   cliCapturedIntent,

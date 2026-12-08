@@ -56,11 +56,14 @@
 // build rather than silently merging two outcomes.
 
 import {
+  type AppliedAuthorityEvent,
+  type AuthorityEvaluationBinding,
   type AuthoritySnapshot,
   EVENT_CAPABILITY_TIMING,
   EVENT_ENFORCEMENT_EFFECT,
   type EventFinding,
   type EventOutcome,
+  effectiveScopeDigest,
   type GroupEvidence,
   type IntegrityEvent,
   initialAuthorityDigest,
@@ -84,6 +87,19 @@ export interface AuthorityDecisionBinding {
   readonly sessionId: string;
   readonly reportId: string;
   readonly contributionSha256: string;
+  /**
+   * The applied expansions and waivers that governed this evaluation.
+   *
+   * M 0.9.0 step 10b. Supplied by the caller, which holds the chain: this
+   * module sees an evaluation, not a filesystem. `[]` is the common case, a
+   * session that never expanded.
+   *
+   * Requests and denials are absent BY CONSTRUCTION rather than by filtering
+   * here: neither changes what an evaluation is judged against, so neither can
+   * make a report stale. `appliedAuthorityEvents` in
+   * `@viberevert/session-format` is what derives this from a chain.
+   */
+  readonly appliedAuthorityEvents: readonly AppliedAuthorityEvent[];
 }
 
 export interface AuthorityDecisionInput {
@@ -141,10 +157,51 @@ export type AuthorityDecisionFailure =
        */
       readonly code: "decided_rule_not_in_policy";
       readonly rule_id: string;
+    }
+  | {
+      /**
+       * The evaluation and the caller disagree about the governing scope.
+       *
+       * The evaluation derives its digest from the contract it actually judged
+       * against; the caller derives the applied-event list from the chain it
+       * folded. If the two disagree, one of them read a different chain, and
+       * publishing either account would attest to an evaluation nobody
+       * performed.
+       */
+      readonly code: "governing_scope_disagreement";
+      readonly reason: "presence" | "moved_without_applied_event";
+      readonly expected: string | undefined;
+      readonly actual: string | undefined;
+    }
+  | {
+      /**
+       * A waiver cleared a group's candidacy but the caller's applied-event
+       * list does not contain the record that did it.
+       *
+       * The report schema refines exactly this, so producing it would fail the
+       * parse later with a worse message. Caught here, where the inputs are
+       * still in hand.
+       */
+      readonly code: "waiver_not_in_applied_events";
+      readonly change_group_id: string;
+      readonly sequence: number;
     };
 
 export type AuthorityDecisionOutcome =
-  | { readonly outcome: "produced"; readonly events: readonly IntegrityEvent[] }
+  | {
+      readonly outcome: "produced";
+      readonly events: readonly IntegrityEvent[];
+      /**
+       * The report-level binding, produced HERE rather than assembled by the
+       * report builder.
+       *
+       * It has to come from the same place as the events: the schema refines
+       * every event's copied digests against it, and two producers of one fact
+       * is the defect shape this repository has already paid for. It is also
+       * the only complete account of the authority when `events` is `[]`.
+       */
+      readonly binding: AuthorityEvaluationBinding;
+    }
   | { readonly outcome: "failed"; readonly failure: AuthorityDecisionFailure };
 
 // =============================================================================
@@ -257,6 +314,46 @@ export function produceIntegrityEvents(input: AuthorityDecisionInput): Authority
     };
   }
 
+  // ---- governing scope, agreed between the evaluation and the chain -------
+  //
+  // The digest is in the EFFECTIVE-SCOPE domain, not the scope-contract domain,
+  // because that is what a request's `base_effective_scope_digest` is in and
+  // what the `ALLOW_ONCE` writer compares against. Domain separation means the
+  // two digests over one contract differ, so this comparison has to recompute
+  // rather than reuse `authority.scope_digest`.
+  const governing = evaluation.governing_scope_digest;
+  const initialEffective =
+    authority.scope === undefined ? undefined : effectiveScopeDigest(authority.scope.contract);
+  if ((governing === undefined) !== (initialEffective === undefined)) {
+    return {
+      outcome: "failed",
+      failure: {
+        code: "governing_scope_disagreement",
+        reason: "presence",
+        expected: initialEffective,
+        actual: governing,
+      },
+    };
+  }
+  if (
+    governing !== undefined &&
+    governing !== initialEffective &&
+    binding.appliedAuthorityEvents.length === 0
+  ) {
+    // A scope that moved without a record would be the one thing the whole
+    // chain exists to prevent: authority appearing with no event behind it.
+    return {
+      outcome: "failed",
+      failure: {
+        code: "governing_scope_disagreement",
+        reason: "moved_without_applied_event",
+        expected: initialEffective,
+        actual: governing,
+      },
+    };
+  }
+  const appliedSequences = new Set(binding.appliedAuthorityEvents.map((e) => e.sequence));
+
   const policyPresent = evaluation.evaluated.policy;
   const rulesById = new Map(
     (authority.policy?.rules ?? []).map((rule) => [rule.provenance.rule_id, rule]),
@@ -276,9 +373,22 @@ export function produceIntegrityEvents(input: AuthorityDecisionInput): Authority
       return { outcome: "failed", failure: outcome };
     }
     const key = canonicalOutcomeKey(outcome, group.reason_codes);
+    if (group.waived_by_sequence !== undefined && !appliedSequences.has(group.waived_by_sequence)) {
+      return {
+        outcome: "failed",
+        failure: {
+          code: "waiver_not_in_applied_events",
+          change_group_id: group.change_group_id,
+          sequence: group.waived_by_sequence,
+        },
+      };
+    }
     const evidence: GroupEvidence = {
       change_group_id: group.change_group_id,
       paths: group.paths.map((p) => ({ path: p.path, reason_codes: [...p.reason_codes] })),
+      ...(group.waived_by_sequence !== undefined
+        ? { waived_by_sequence: group.waived_by_sequence }
+        : {}),
     };
     const bucket = buckets.get(key);
     if (bucket === undefined) {
@@ -317,6 +427,7 @@ export function produceIntegrityEvents(input: AuthorityDecisionInput): Authority
     report_id: binding.reportId,
     source_contribution_sha256: binding.contributionSha256,
     initial_authority_digest: derived,
+    ...(governing !== undefined ? { governing_scope_digest: governing } : {}),
     evaluated_at: evaluatedAt,
     capability_timing: EVENT_CAPABILITY_TIMING,
     enforcement_effect: EVENT_ENFORCEMENT_EFFECT,
@@ -370,5 +481,15 @@ export function produceIntegrityEvents(input: AuthorityDecisionInput): Authority
     });
   }
 
-  return { outcome: "produced", events };
+  return {
+    outcome: "produced",
+    events,
+    binding: {
+      initial_authority_digest: derived,
+      ...(governing !== undefined ? { governing_scope_digest: governing } : {}),
+      applied_authority_events: [...binding.appliedAuthorityEvents].sort(
+        (a, b) => a.sequence - b.sequence,
+      ),
+    },
+  };
 }

@@ -69,6 +69,7 @@ import {
 } from "@viberevert/git";
 import type { IntegrityEvent } from "@viberevert/session-format";
 import {
+  type AuthorityEvaluationBinding,
   type ChangedFile,
   type CheckResult,
   compareLevel,
@@ -606,6 +607,15 @@ export interface BuildReportFileParams {
    * encoding it here would overwrite a meaning a reader depends on.
    */
   readonly integrityEvents?: readonly IntegrityEvent[];
+  /**
+   * The report-level authority binding (M 0.9.0 step 10b).
+   *
+   * Comes from the SAME producer as the events, and the schema refines the two
+   * against each other in both directions, including the biconditional that
+   * makes "evaluated with no subjects" representable: binding present with
+   * `integrity_events: []`.
+   */
+  readonly authorityEvaluationBinding?: AuthorityEvaluationBinding;
   /** Optional env override for runtime-env resolvers (C.1). */
   readonly env?: NodeJS.ProcessEnv;
 }
@@ -717,6 +727,12 @@ export function buildReportFile(params: BuildReportFileParams): ReportFile {
     // free of the authority snapshot entirely.
     ...(params.integrityEvents !== undefined
       ? { integrity_events: [...params.integrityEvents] }
+      : {}),
+    // M 0.9.0 step 10b. Present iff `integrity_events` is, which the schema
+    // enforces: a report that was evaluated must be able to say what it was
+    // evaluated against even when it has nothing to report.
+    ...(params.authorityEvaluationBinding !== undefined
+      ? { authority_evaluation_binding: params.authorityEvaluationBinding }
       : {}),
   };
 

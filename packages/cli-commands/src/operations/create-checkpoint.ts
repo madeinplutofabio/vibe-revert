@@ -108,12 +108,12 @@ import { randomBytes } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { loadConfig, resolveRepoRoot } from "@viberevert/core";
+import { type LockInfo, loadConfig, resolveRepoRoot, withExclusiveLock } from "@viberevert/core";
 import { createCheckpoint } from "@viberevert/git";
 
 import { renameDirAtomic } from "../atomic.js";
 import { CheckpointListLoadError, safeListCheckpoints } from "../checkpoint-helpers.js";
-import { type LockInfo, withExclusiveLock } from "../locks.js";
+
 import { resolveNowForCliTimestamp } from "../runtime-env.js";
 
 /**

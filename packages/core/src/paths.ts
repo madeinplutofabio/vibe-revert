@@ -123,6 +123,22 @@ export function sessionsDir(repoRoot: string): string {
 }
 
 /**
+ * The session-lifecycle and authority lock, REPO-RELATIVE with forward slashes.
+ *
+ * Repo-relative deliberately: the D22 refusal copy prints this path to the user
+ * and requires forward slashes on every platform, so it cannot be a `join`.
+ * Callers build the absolute path with `join(repoRoot, START_LOCK_REL)`.
+ *
+ * M 0.9.0 step 10b moved it here from `@viberevert/cli-commands`, where it had
+ * been declared, because `withAuthorityLock` in core now acquires it and core
+ * owns the `.viberevert/` layout. `operations/start-session.ts` re-exports it
+ * under the same name, so the locked barrel surface and its existing importers
+ * did not move. The NAME is unchanged on purpose: it is the same lock, and
+ * renaming it would suggest a second one exists.
+ */
+export const START_LOCK_REL = ".viberevert/.locks/start.lock";
+
+/**
  * Absolute path to one session's directory. Pure path-join; existence unchecked.
  *
  * Package-internal: deliberately NOT re-exported from the core barrel. Only

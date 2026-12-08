@@ -30,10 +30,9 @@ import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import type { LockInfo } from "@viberevert/core";
 import { RepoRootNotFoundError } from "@viberevert/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-import type { LockInfo } from "../../src/locks.js";
 import {
   CheckpointNameCollisionError,
   type CreateCheckpointOperationResult,
@@ -332,8 +331,8 @@ describe("createCheckpointOperation — D22 lock metadata (mocked locks boundary
   ): Promise<LockInfo[]> {
     vi.resetModules();
     const capturedLockInfos: LockInfo[] = [];
-    vi.doMock("../../src/locks.js", async (importOriginal) => {
-      const actual = await importOriginal<typeof import("../../src/locks.js")>();
+    vi.doMock("@viberevert/core", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("@viberevert/core")>();
       return {
         ...actual,
         withExclusiveLock: async <T>(
@@ -353,7 +352,7 @@ describe("createCheckpointOperation — D22 lock metadata (mocked locks boundary
       await createCheckpointOperationWithMockedLock(opts);
       return capturedLockInfos;
     } finally {
-      vi.doUnmock("../../src/locks.js");
+      vi.doUnmock("@viberevert/core");
       vi.resetModules();
     }
   }

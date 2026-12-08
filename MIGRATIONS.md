@@ -880,6 +880,100 @@ crossed a noise threshold. `clusterFindings` returns the same shape.
 
 ---
 
+## 0.9.0: a scope can actually be expanded, and the expansion governs the next check
+
+0.9.0's earlier revisions defined the expansion records and shipped no producer.
+Three commands now write them, and a later `viberevert check` reads them.
+
+```powershell
+viberevert scope show --session sess_...
+```
+
+```powershell
+viberevert scope request --session sess_... --allow 'docs/**'
+```
+
+```powershell
+viberevert scope decide --session sess_... --request <digest> --allow
+```
+
+See [docs/commands.md](docs/commands.md#scope-expansion) for the full surface
+and [docs/scope-contract.md](docs/scope-contract.md#expanding-scope-mid-session)
+for what a request may propose.
+
+**Nothing to do on an existing repository.** Expansion is opt-in per session and
+only reachable on a session that declared a scope; a session with no declared
+scope refuses, and the zero-configuration path is untouched.
+
+### What changed in the persisted shapes
+
+All of it sits inside versions that were already unreleased, so no constant
+moves and no older reader is affected.
+
+| Artifact | Change |
+|---|---|
+| Authority expansion event | A decision carries the **complete** intended application, binding included, not just its mode. The request source lost its free-text `id`, keeping only the `cli` channel. An `ALLOW_ONCE` binding gained `source_report_sha256` |
+| Report wrapper | Gained `authority_evaluation_binding`, and an integrity event gained `governing_scope_digest`. A group gained `waived_by_sequence` |
+
+**Three authority digest vectors moved**, because their covered parts changed:
+the request (12 parts to 11), the decision (11 to 16) and the application (13 to
+14). An authority digest is an identity rather than a cache, so these are pinned
+by fixed vectors and the part counts are asserted separately, which is what
+makes a move attributable rather than merely visible.
+
+**`AUTHORITY_EXPANSION_SCHEMA_VERSION` stays at the unreleased `1.0`** and
+`REPORT_FILE_SCHEMA_VERSION` at the unreleased `1.1`. Live `latest` and `beta`
+are both `0.8.0-beta.2`, which writes neither.
+
+### A report can now be stale, and says so
+
+A report records the applied expansions and waivers that governed it, as
+`{ sequence, event_digest }` pairs rather than sequence numbers: a sequence
+identifies a position, and a position cannot tell a reader that the record in it
+was replaced. A request or a denial never makes a report stale, because neither
+changes what an evaluation is judged against. An applied expansion or waiver
+does, and `viberevert scope show` reports it.
+
+The binding is present **iff** `integrity_events` is, which is what keeps the
+zero-subject report complete: `integrity_events: []` means the authority was
+evaluated and had no subjects, and without a wrapper-level binding that report
+could not say what it was evaluated against.
+
+### One behavior change to `viberevert check`
+
+A session-bound `check` that carries an authority binding now takes the
+session-lifecycle lock for its **report-commit phase**: it re-reads the chain
+head and writes `report.json` while holding it, so the report is published
+atomically relative to authority mutation. The evaluation itself still runs
+outside the lock.
+
+The consequence, stated plainly: such a `check` can now exit non-zero with the
+existing concurrent-operation refusal while a `start`, an `end` or a
+`scope decide` holds the lock. Ad-hoc runs and sessions with no bound authority
+take no lock at all.
+
+An incoherent expansion chain also refuses: **no new report is written and no
+existing report is changed**. Historical evidence is never deleted to signal a
+present fault.
+
+### A stale request is refused rather than published
+
+Two requests built against the same effective scope cannot both apply: the
+second went stale the moment the first moved the envelope. `scope decide`
+refuses it with a sentence, and the store refuses it structurally by folding the
+candidate chain before publishing anything, so a record that would make the
+chain unreadable never reaches the filesystem.
+
+### The preserved report object
+
+A waiver names the report that identified its groups, and that report's exact
+verified bytes are stored in `.viberevert/objects/` before the application is
+published. `allow_once.source_report_sha256` is a **live object reference**:
+anything that later collects or exports objects must treat it as a root. There
+is no collector today.
+
+---
+
 ## Format-version reference
 
 Each persisted artifact carries its own independent schema version, so one

@@ -74,7 +74,11 @@
 // remain two distinct presentations of two distinct conditions, which is
 // why the operation keeps them as separate classes.
 
-import { NoActiveSessionError, RepoRootNotFoundError } from "@viberevert/core";
+import {
+  ConcurrentOperationError,
+  NoActiveSessionError,
+  RepoRootNotFoundError,
+} from "@viberevert/core";
 import {
   CheckpointCorruptError,
   CheckpointNotFoundError,
@@ -83,7 +87,7 @@ import {
 } from "@viberevert/git";
 import { Command } from "clipanion";
 
-import { ConcurrentOperationError, formatConcurrentOperationRefusal } from "../locks.js";
+import { formatConcurrentOperationRefusal } from "../locks.js";
 import {
   type EndSessionOperationResult,
   EndSessionRaceError,

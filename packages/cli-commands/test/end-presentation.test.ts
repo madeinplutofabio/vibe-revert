@@ -29,6 +29,7 @@
 // regression these mappings exist to prevent.
 
 import { PassThrough, Writable } from "node:stream";
+import { ConcurrentOperationError } from "@viberevert/core";
 import {
   CheckpointCorruptError,
   CheckpointNotFoundError,
@@ -37,9 +38,8 @@ import {
 } from "@viberevert/git";
 import { Cli } from "clipanion";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-
 import { EndCommand } from "../src/commands/end.js";
-import { ConcurrentOperationError, formatConcurrentOperationRefusal } from "../src/locks.js";
+import { formatConcurrentOperationRefusal } from "../src/locks.js";
 import {
   type EndSessionOperationResult,
   EndSessionRaceError,

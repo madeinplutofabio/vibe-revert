@@ -16,6 +16,10 @@ Accepted decisions:
 - [ADR 0009: Authority digest construction](0009-authority-digest-construction.md)
 - [ADR 0010: The written project-policy surface, its glob grammar, and its limits](0010-project-policy-input-and-limits.md)
 - [ADR 0011: A project policy cannot decide a scope expansion in 0.9.0](0011-no-policy-decided-expansion.md)
+- [ADR 0012: The authority-mutation capability is a runtime brand, not a type or a test](0012-authority-mutation-capability.md)
+- [ADR 0013: Authority append needs no attempt marker](0013-no-expansion-attempt-marker.md)
+- [ADR 0014: A decision records the complete intended application](0014-decision-carries-complete-intended-application.md)
+- [ADR 0015: A waiver's approval evidence is preserved by content, not by id](0015-preserved-approval-evidence.md)
 
 Open decisions:
 
@@ -43,3 +47,26 @@ proposed contract and the natural reading needs glob containment, which is
 deliberately not implemented. A decision is captured through the CLI, the
 approval record goes with the policy source that required it, and the three
 sources that could restore automatic approval are named.
+
+ADR 0012 records an accepted decision for 0.9.0. The authority-mutation
+capability is branded by module-private runtime state and tracks operations
+rather than merely existing, because a token checked only on entry is defeated
+by an append nobody awaits. The AST invariant remains as supplementary coverage
+and is explicitly not the boundary.
+
+ADR 0013 records an accepted decision for 0.9.0, and it SUPERSEDES the 0.9.0
+plan's requirement for an expansion-attempt marker. Authority append is a single
+atomic no-replace publication performed after full verification, so the state a
+marker would describe cannot occur. Both halves of principle 5 still hold, and
+the table of recovery states says how.
+
+ADR 0014 records an accepted decision for 0.9.0. A decision carries the complete
+intended application, binding included, so a crash between the decision and its
+application resumes from the record rather than from a `report.json` a later
+`check` may have overwritten. The one recovery exception it creates is stated
+rather than left to be discovered.
+
+ADR 0015 records an accepted decision for 0.9.0. A waiver's approval evidence is
+preserved by content in the object store, because a session's report is
+overwritten by every later `check` and an id alone could not survive. The digest
+is a live object reference, and there is no collector today.

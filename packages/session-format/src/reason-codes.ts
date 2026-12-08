@@ -39,10 +39,17 @@
 // Codes describe what was actually evaluated, so only the evaluator may emit
 // them. Which rule won is already answered by `provenance.rule_id`.
 //
-// Step 10 and step 9 carry the matching obligation: every code in a stored
-// decision is produced by the evaluator, never accepted from configuration or
-// from the request, and the stored set must EQUAL the evaluated evidence plus
-// the derived expansion-outcome code.
+// Step 9 carries the matching obligation for an integrity event: every code is
+// produced by the evaluator, never accepted from configuration or from the
+// request, and the stored set EQUALS the evaluated evidence.
+//
+// An EXPANSION decision works differently, and step 10b corrected the wording
+// that used to claim otherwise here. Its code set is not evaluated evidence at
+// all: it is DERIVED EXACTLY from the CLI decision cell, as the one-element set
+// `[requiredExpansionCode("cli", decision)]`. With `policy_rule` gone there is
+// no input path a code could arrive from, so the property is structural rather
+// than checked. The evaluation evidence for a waiver is bound separately,
+// through the preserved report digest on the application.
 
 import { z } from "zod";
 import { isSortedUniqueStringArray } from "./atoms.js";

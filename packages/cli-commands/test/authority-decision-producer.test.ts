@@ -12,6 +12,7 @@
 import type { AuthoritySnapshot, IntegrityEvent } from "@viberevert/session-format";
 import {
   AuthoritySnapshotSchema,
+  effectiveScopeDigest,
   IntegrityEventSchema,
   initialAuthorityDigest,
   projectPolicyDigest,
@@ -62,6 +63,10 @@ const SCOPE_CONTRACT = {
   paths: { allowed: ["src/**"], denied: [] as string[], protected: [] as string[] },
 };
 const SCOPE_DIGEST = scopeContractDigest(SCOPE_CONTRACT);
+// The GOVERNING digest is in the effective-scope domain, not the scope-contract
+// domain: domain separation means the two differ over one contract, and the
+// producer compares against the effective one.
+const EFFECTIVE_DIGEST = effectiveScopeDigest(SCOPE_CONTRACT);
 
 const SNAPSHOT = snapshotWith(["project.deny", "project.other"]);
 const AUTHORITY_DIGEST = initialAuthorityDigest(SESSION_ID, SNAPSHOT);
@@ -79,6 +84,8 @@ const BINDING: AuthorityDecisionBinding = {
   sessionId: SESSION_ID,
   reportId: REPORT_ID,
   contributionSha256: CONTRIBUTION_SHA,
+  // M 0.9.0 step 10b: `[]` is the common case, a session that never expanded.
+  appliedAuthorityEvents: [],
 };
 
 /**
@@ -130,7 +137,12 @@ function evaluation(overrides: Partial<ScopeEvaluationResult> = {}): ScopeEvalua
   return {
     source_contribution_sha256: CONTRIBUTION_SHA,
     initial_authority_digest: AUTHORITY_DIGEST,
-    evaluated: { scope: true, policy: true },
+    // `SNAPSHOT` is policy-only, so there is no governing scope. The producer
+    // cross-checks presence against the snapshot it was handed, which is what
+    // makes "the evaluation judged a scope this authority does not declare" a
+    // typed failure rather than a silently published claim.
+    evaluated: { scope: false, policy: true },
+    applied_waiver_sequences: [],
     groups: [group()],
     aggregate_violations: [],
     reason_codes: ["policy.rule_matched", "scope.path_outside_declared_scope"],
@@ -229,6 +241,7 @@ describe("every outcome arm has a producer", () => {
       evaluation({
         initial_authority_digest: initialAuthorityDigest(SESSION_ID, SCOPE_ONLY_SNAPSHOT),
         evaluated: { scope: true, policy: false },
+        governing_scope_digest: EFFECTIVE_DIGEST,
         groups: [group({ rules: [] }, true)],
       }),
       SCOPE_ONLY_SNAPSHOT,
@@ -486,5 +499,77 @@ describe("the producer is deterministic and total", () => {
       expect(event.enforcement_effect).toBe("detected_after_write");
       expect(event.initial_authority_digest).toBe(AUTHORITY_DIGEST);
     }
+  });
+});
+
+describe("the authority binding is produced here, and disagreement is a failure", () => {
+  it("carries the applied events and the governing digest onto the binding", () => {
+    // M 0.9.0 step 10b. The binding comes from the SAME producer as the events,
+    // because the report schema refines every event's copied digests against
+    // it, and two producers of one fact is a defect shape already paid for.
+    const applied = [{ sequence: 3, event_digest: "f".repeat(64) }];
+    const out = produceIntegrityEvents({
+      evaluation: evaluation({
+        initial_authority_digest: initialAuthorityDigest(SESSION_ID, SCOPE_ONLY_SNAPSHOT),
+        evaluated: { scope: true, policy: false },
+        governing_scope_digest: EFFECTIVE_DIGEST,
+        groups: [group({ rules: [] }, true)],
+      }),
+      authority: SCOPE_ONLY_SNAPSHOT,
+      binding: { ...BINDING, appliedAuthorityEvents: applied },
+      evaluatedAt: NOW,
+    });
+    expect(out.outcome).toBe("produced");
+    if (out.outcome !== "produced") return;
+    expect(out.binding.governing_scope_digest).toBe(EFFECTIVE_DIGEST);
+    expect(out.binding.applied_authority_events).toEqual(applied);
+    // Every event copies the single digest, so an adapter holding one event can
+    // still say what governed it.
+    for (const event of out.events) {
+      expect(event.governing_scope_digest).toBe(EFFECTIVE_DIGEST);
+    }
+  });
+
+  it("refuses an evaluation that judged a scope this authority does not declare", () => {
+    // `SNAPSHOT` is policy-only. An evaluation claiming a governing scope
+    // against it read a different authority than the producer was handed.
+    expect(failureOf(evaluation({ governing_scope_digest: EFFECTIVE_DIGEST }))).toBe(
+      "governing_scope_disagreement",
+    );
+  });
+
+  it("refuses a governing scope that moved with no applied record behind it", () => {
+    // Authority appearing with no event behind it is the one thing the whole
+    // chain exists to prevent.
+    expect(
+      failureOf(
+        evaluation({
+          initial_authority_digest: initialAuthorityDigest(SESSION_ID, SCOPE_ONLY_SNAPSHOT),
+          evaluated: { scope: true, policy: false },
+          governing_scope_digest: "a".repeat(64),
+          groups: [group({ rules: [] }, true)],
+        }),
+        SCOPE_ONLY_SNAPSHOT,
+      ),
+    ).toBe("governing_scope_disagreement");
+  });
+
+  it("refuses a waiver the applied-event list does not contain", () => {
+    // The report schema refines exactly this, so producing it would fail the
+    // parse later with a worse message. Caught where the inputs are in hand.
+    const out = produceIntegrityEvents({
+      evaluation: evaluation({
+        initial_authority_digest: initialAuthorityDigest(SESSION_ID, SCOPE_ONLY_SNAPSHOT),
+        evaluated: { scope: true, policy: false },
+        governing_scope_digest: EFFECTIVE_DIGEST,
+        groups: [group({ rules: [], waived_by_sequence: 7 }, true)],
+      }),
+      authority: SCOPE_ONLY_SNAPSHOT,
+      binding: BINDING,
+      evaluatedAt: NOW,
+    });
+    expect(out.outcome).toBe("failed");
+    if (out.outcome !== "failed") return;
+    expect(out.failure.code).toBe("waiver_not_in_applied_events");
   });
 });

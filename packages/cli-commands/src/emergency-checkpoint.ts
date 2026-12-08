@@ -44,11 +44,12 @@ import { rm } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
 
+import { type LockInfo, withExclusiveLock } from "@viberevert/core";
 import { createCheckpoint } from "@viberevert/git";
 
 import { renameDirAtomic } from "./atomic.js";
 import { safeListCheckpoints } from "./checkpoint-helpers.js";
-import { type LockInfo, withExclusiveLock } from "./locks.js";
+
 import { CHECKPOINT_NAME_LOCK_REL } from "./operations/create-checkpoint.js";
 
 /**

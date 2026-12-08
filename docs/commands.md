@@ -177,6 +177,86 @@ guarantees and limitations.
 - `--finding` takes full finding ids as printed by `viberevert check --since <session> --json`; short prefixes are not accepted yet.
 - Selective rollback requires the session's durable contribution. Sessions ended before 0.8.0 do not have one, and it refuses rather than guessing.
 
+## Scope expansion
+
+A session's scope is recorded when it starts and is never reread from live
+configuration. These three commands are how it is widened, and every widening is
+a persisted record rather than an edit: a request, a decision, and the
+application of that decision. See the [scope contract](scope-contract.md).
+
+Nothing here prevents anything. A decision is recorded authority, and a later
+`viberevert check` is what evaluates a session's changes against it.
+
+### `viberevert scope show`
+
+Show a session's authority state: whether its expansion chain is coherent, the
+effective scope in force, pending requests with their digests, decisions
+awaiting application, applied expansions, and contribution-bound waivers.
+
+**Options**
+
+- `--session <id>`: the session to inspect (required).
+- `--json`: emit machine-readable JSON to stdout.
+
+**Behavior and constraints**
+
+- This is how a lost request digest is recovered, which is why `scope decide` can require one.
+- Read-only. It takes no lock, and re-reads the chain head before and after assembling the view; if the chain changed in between it refuses rather than printing a view that was never simultaneously true.
+- An incoherent chain is reported with its reason and sequence, and exits non-zero. Nothing is deleted: an existing report is left byte-identical and marked unusable.
+
+### `viberevert scope request`
+
+Record a request to widen a session's declared scope. A request authorizes
+nothing on its own.
+
+**Options**
+
+- `--session <id>`: the session to request against (required).
+- `--allow <pattern>`: pattern to add to `paths.allowed`; repeatable.
+- `--max-files <n>`: raise or lift the `max_files` budget.
+- `--max-change-groups <n>`: raise or lift the `max_change_groups` budget.
+- `--max-deletions <n>`: raise or lift the `max_deletions` budget.
+- `--reason <text>`: free text recorded for display only; never a policy input.
+- `--json`: emit machine-readable JSON to stdout.
+
+**Behavior and constraints**
+
+- The flags express a delta. The recorded request carries the complete proposed contract, resolved against the effective scope in force.
+- Only a widening is accepted: patterns may be added to `paths.allowed`, and a numeric budget may be raised or lifted entirely.
+- `paths.denied`, `paths.protected` and `limits.deletion_denied` cannot be relaxed by any expansion. They are prohibitions rather than budgets, so a denied, protected or deletion-denied violation has no expansion route at all; change `.viberevert.yml` and start a new session instead.
+- A proposal identical to the effective scope is refused: an expansion must expand something.
+- A newly added pattern is never claimed to be non-redundant. Adding `src/a/**` beside an existing `src/**` is accepted, because an added pattern cannot narrow anything.
+- A session with no declared scope is refused. An expansion widens a declared envelope, and there is nothing to widen.
+
+### `viberevert scope decide`
+
+Allow or deny a recorded request, and apply it when permitted.
+
+**Options**
+
+- `--session <id>`: the session the request belongs to (required).
+- `--request <digest>`: the request digest, from `scope request` or `scope show` (required).
+- `--allow`: permit the request.
+- `--deny`: refuse the request.
+- `--report <report_id>`: the report the waiver was granted against; required for an ended session.
+- `--group <id>`: change group to waive; repeatable, required for an ended session.
+- `--json`: emit machine-readable JSON to stdout.
+
+**Behavior and constraints**
+
+- Exactly one of `--allow` and `--deny` is required.
+- The application mode is fixed at decision time and derived from session state, never from a flag. An active session expands the effective scope for the rest of the session; an ended session waives named change groups once.
+- A previously recorded active-session decision may complete after the session ends, solely as retry recovery. A new post-end decision cannot expand the session scope.
+- A budget can therefore only be widened while a session is active. A post-session budget violation identifies no guilty change group, so it has no waiver route.
+- A waiver waives the scope-violation recovery candidate for the named groups. It does not change their classification and does not override a project-policy decision that matched independently.
+- A waiver must name the report that identified the groups. That report's exact bytes are preserved in the object store, so the approval evidence stays verifiable after the next `check` overwrites the file on disk.
+- Citing a report that is no longer the one on disk is refused rather than silently accepted, because a session's report is overwritten by every later `check`.
+- Every named group must violate the effective scope and stop violating the proposed scope. A group the proposal does not cover cannot be waived through it.
+- A group an earlier waiver already covers is refused: a one-time allowance is consumed by the record that granted it.
+- A decision is final. A request that was already decided is not re-decided; request a new expansion instead.
+- Re-running an identical completed decision reports that it is already applied and exits 0. A completed application with different binding data is a conflict and exits non-zero.
+- A crash between the decision and its application leaves a valid partial state. Re-running resumes it from the decision record, without rereading the report and without asking for the groups again.
+
 ## Git hook
 
 ### `viberevert hook install`

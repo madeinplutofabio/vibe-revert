@@ -5,7 +5,7 @@
 //
 // Two consumers:
 //   1. `viberevert` CLI binary (packages/cli/src/index.ts) — imports
-//      the 18 Command classes for register(). The binary is a thin
+//      the 21 Command classes for register(). The binary is a thin
 //      wrapper that does `new Cli + register + runExit`.
 //   2. @viberevert/mcp (M G1a Step 3+) — imports:
 //        - 4 operation functions for the typed-operation backend surface
@@ -40,6 +40,12 @@ export { PromptFixCommand } from "./commands/prompt-fix.js";
 export { ReportCommand } from "./commands/report.js";
 export { RollbackCommand } from "./commands/rollback.js";
 export { RunCommand } from "./commands/run.js";
+// M 0.9.0 step 10b: the three scope-expansion surfaces.
+export {
+  ScopeDecideCommand,
+  ScopeRequestCommand,
+  ScopeShowCommand,
+} from "./commands/scope.js";
 export { SessionsCommand } from "./commands/sessions.js";
 export { ShellCommand } from "./commands/shell.js";
 export { StartCommand } from "./commands/start.js";
@@ -124,7 +130,10 @@ export {
 //    them directly from @viberevert/core per D99.M.6's narrow carve-out.
 // =============================================================================
 
-export { ConcurrentOperationError } from "./locks.js";
+// M 0.9.0 step 10b: the class moved to @viberevert/core with the lock
+// primitive. Re-exported under the SAME NAME so the locked barrel surface and
+// every consumer are unchanged.
+export { ConcurrentOperationError } from "@viberevert/core";
 
 export {
   AmbiguousReportSelectionError,

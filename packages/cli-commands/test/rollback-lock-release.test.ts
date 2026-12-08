@@ -38,7 +38,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
-import { ConcurrentOperationError, type LockInfo } from "../src/locks.js";
+import { ConcurrentOperationError, type LockInfo } from "@viberevert/core";
 import { withRollbackLockCapturingRelease } from "../src/rollback-lock.js";
 
 const LOCK_REL = join(".viberevert", ".locks", "rollback.lock");

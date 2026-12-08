@@ -160,11 +160,13 @@ import {
   detectFrameworksFromObservedStates,
   endSession,
   FRAMEWORK_OBSERVATION_PATHS,
+  type LockInfo,
   loadActiveSessionLock,
   loadSession,
   NoActiveSessionError,
   putObject,
   resolveRepoRoot,
+  withExclusiveLock,
 } from "@viberevert/core";
 import {
   buildContributionFile,
@@ -172,7 +174,6 @@ import {
   captureContribution,
 } from "@viberevert/git";
 
-import { type LockInfo, withExclusiveLock } from "../locks.js";
 import { resolveNowForCliTimestamp } from "../runtime-env.js";
 import { START_LOCK_REL } from "./start-session.js";
 

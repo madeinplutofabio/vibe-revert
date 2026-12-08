@@ -75,13 +75,16 @@ import { join } from "node:path";
 import {
   type Config,
   generateSessionId,
+  type LockInfo,
   loadActiveSessionLock,
   loadConfig,
   mergeChecksConfig,
   resolveAuthoritySnapshot,
   resolveRepoRoot,
   SessionAlreadyActiveError,
+  START_LOCK_REL,
   startSession,
+  withExclusiveLock,
 } from "@viberevert/core";
 import { createCheckpoint, getStatusPorcelainText } from "@viberevert/git";
 import {
@@ -91,10 +94,14 @@ import {
   normalizeStringArray,
 } from "@viberevert/session-format";
 
-import { type LockInfo, withExclusiveLock } from "../locks.js";
 import { resolveNowForCliTimestamp } from "../runtime-env.js";
 
-export const START_LOCK_REL = ".viberevert/.locks/start.lock";
+// Re-exported from `@viberevert/core`, which owns it as of M 0.9.0 step 10b:
+// `withAuthorityLock` acquires this lock and core owns the `.viberevert/`
+// layout. Re-exported under the SAME NAME rather than aliased, so the locked
+// barrel surface and every existing importer are unchanged, and so there is one
+// spelling of one path rather than a second literal in a second package.
+export { START_LOCK_REL };
 
 // =============================================================================
 // Session-start evaluation snapshot (M 0.8.0 step 5)

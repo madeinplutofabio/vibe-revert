@@ -15,6 +15,21 @@
 // directly usable as a `content_ref`.
 //
 // =============================================================================
+// WHAT REFERENCES AN OBJECT, for whoever writes a collector
+// =============================================================================
+//
+// NOTHING deletes objects today. There is no pruner, no garbage collector and
+// no export path, so the list below is an obligation rather than a description
+// of existing behavior. Whoever adds one must treat every entry as a ROOT.
+//
+//   - `SessionContributionEntry.content_delta` content refs (M 0.8.0);
+//   - `AllowOnceBinding.source_report_sha256` (M 0.9.0 step 10b), the preserved
+//     bytes of the report a waiver was granted against. That reference is the
+//     only durable copy: a session-bound `report.json` is overwritten by every
+//     later `viberevert check`, so collecting this object would destroy the
+//     approval evidence for a waiver that is still in force. See ADR 0015.
+//
+// =============================================================================
 // The contract: an object is its bytes, not its path
 // =============================================================================
 //

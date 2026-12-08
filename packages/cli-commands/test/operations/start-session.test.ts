@@ -31,6 +31,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import type { LockInfo } from "@viberevert/core";
 import { RepoRootNotFoundError, SessionAlreadyActiveError } from "@viberevert/core";
 import {
   type ActiveSessionLock,
@@ -40,8 +41,6 @@ import {
   SessionStateSchema,
 } from "@viberevert/session-format";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-import type { LockInfo } from "../../src/locks.js";
 import {
   cliCapturedIntent,
   type StartSessionOperationResult,
@@ -234,8 +233,8 @@ describe("startSessionOperation — D22 lock metadata (mocked locks boundary)", 
   ): Promise<LockInfo> {
     vi.resetModules();
     const capturedLockInfos: LockInfo[] = [];
-    vi.doMock("../../src/locks.js", async (importOriginal) => {
-      const actual = await importOriginal<typeof import("../../src/locks.js")>();
+    vi.doMock("@viberevert/core", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("@viberevert/core")>();
       return {
         ...actual,
         withExclusiveLock: async <T>(
@@ -256,7 +255,7 @@ describe("startSessionOperation — D22 lock metadata (mocked locks boundary)", 
       expect(capturedLockInfos).toHaveLength(1);
       return capturedLockInfos[0] as LockInfo;
     } finally {
-      vi.doUnmock("../../src/locks.js");
+      vi.doUnmock("@viberevert/core");
       vi.resetModules();
     }
   }

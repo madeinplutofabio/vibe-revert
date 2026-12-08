@@ -258,9 +258,11 @@
 
 import { hostname } from "node:os";
 import {
+  ConcurrentOperationError,
   ConfigNotFoundError,
   ConfigParseError,
   ConfigValidationError,
+  type LockInfo,
   RepoRootNotFoundError,
   resolveRepoRoot,
   SessionNotFoundError,
@@ -283,7 +285,7 @@ import { Command, Option } from "clipanion";
 import type { BoundSelectionInvalidReason } from "../bound-selective-restore.js";
 import { CollisionExitSentinel } from "../checkpoint-helpers.js";
 import { RollbackEmergencyCheckpointError } from "../emergency-checkpoint.js";
-import { ConcurrentOperationError, type LockInfo } from "../locks.js";
+
 import type { RollbackAdmissionRefusal } from "../rollback-admission.js";
 import { withRollbackLockCapturingRelease } from "../rollback-lock.js";
 import {

@@ -111,7 +111,7 @@ const EVENT_REQUEST = AuthorityExpansionEventSchema.parse({
   initial_authority_digest: HEX_A,
   event: {
     kind: "request",
-    source: { kind: "agent", id: "claude" },
+    source: { kind: "cli" },
     requested_at: AT,
     base_effective_scope_digest: HEX_B,
     proposed_scope: CONTRACT_FULL,
@@ -141,6 +141,7 @@ const EVENT_DECISION = AuthorityExpansionEventSchema.parse({
     decision: "ALLOW",
     reason_codes: ["expansion.cli_allowed"],
     source: { kind: "cli" },
+    intended_application: { application: "EXPAND_SESSION_SCOPE" },
   },
 });
 
@@ -172,6 +173,7 @@ const EVENT_APPLICATION_ONCE = AuthorityExpansionEventSchema.parse({
     application: "ALLOW_ONCE",
     allow_once: {
       report_id: SESSION_A,
+      source_report_sha256: "e".repeat(64),
       source_contribution_sha256: "d".repeat(64),
       change_group_ids: [`cg_${"1".repeat(64)}`],
     },
@@ -264,25 +266,30 @@ describe("fixed vectors", () => {
 
   it("pins the expansion-event digest", () => {
     expect(expansionEventDigest(EVENT_REQUEST)).toBe(
-      "ff3d99e2f312d2586f389122c5348254da8382c6cb3692b8e33ce1db765ae89b",
+      "aaaf370cebb3decfd3e1f43823d6dd679748c66ef6408cdd5b462a525c200877",
     );
   });
 
   it("pins the DECISION and both APPLICATION digests, which had no vector", () => {
-    // These three moved in M 0.9.0 step 10a: the decision lost four
-    // `source.rule_*` parts with the `policy_rule` source they described, and
-    // the application lost `approval_digest` and gained the two `allow_once`
-    // parts. A one-time allowance is authority, so what it permits is covered:
-    // a binding that could be edited without moving the digest would be a
-    // waiver anyone could widen.
+    // These three moved again in M 0.9.0 step 10b: the decision GAINED the
+    // five `intended_application` parts, because a retry rebuilds the
+    // application from the decision alone and a binding that could be edited
+    // without moving the digest would be a waiver anyone could widen between a
+    // crash and a resume. The application gained
+    // `allow_once.source_report_sha256`, which is what makes the approval
+    // evidence re-verifiable after the mutable `report.json` is overwritten.
+    //
+    // They moved in step 10a too: the decision lost four `source.rule_*` parts
+    // with the `policy_rule` source they described, and the application lost
+    // `approval_digest` and gained the `allow_once` parts.
     expect(expansionEventDigest(EVENT_DECISION)).toBe(
-      "45f5b1db371f8d8cc4534b8e9ede75698509d69ecec6ff72a2d06414de9a8e5f",
+      "7c1a7e2469f28a6b0c26c308a7294b2e7012b25ccd1d7be1a958992c798a3691",
     );
     expect(expansionEventDigest(EVENT_APPLICATION_EXPAND)).toBe(
-      "804091e750497d2b98f42fa89dd201c68a510b564fa66e42e4192e2fb4c1be13",
+      "71e2d07fba80591a6bc851c6afb13a4898158d24b7bf458864d25295a5da4145",
     );
     expect(expansionEventDigest(EVENT_APPLICATION_ONCE)).toBe(
-      "f35ef35ef4b566faa82cf34e4afc1f281cd6c0cbc543a43b7b44c5bce747ddb5",
+      "f5e4f2d614ff12e1d6b997dd2c1b70c5f9d4f25c741db7555ce136f8c8dde857",
     );
     // And the two application modes are distinguishable, which the binding is
     // what guarantees.
@@ -294,10 +301,10 @@ describe("fixed vectors", () => {
   it("pins the PART COUNT per event kind, so a digest move is attributable", () => {
     // The structural control, and the one that survives a vector
     // recomputation. Six envelope parts in every case, plus the payload's.
-    expect(expansionEventParts(EVENT_REQUEST)).toHaveLength(12);
-    expect(expansionEventParts(EVENT_DECISION)).toHaveLength(11);
-    expect(expansionEventParts(EVENT_APPLICATION_EXPAND)).toHaveLength(13);
-    expect(expansionEventParts(EVENT_APPLICATION_ONCE)).toHaveLength(13);
+    expect(expansionEventParts(EVENT_REQUEST)).toHaveLength(11);
+    expect(expansionEventParts(EVENT_DECISION)).toHaveLength(16);
+    expect(expansionEventParts(EVENT_APPLICATION_EXPAND)).toHaveLength(14);
+    expect(expansionEventParts(EVENT_APPLICATION_ONCE)).toHaveLength(14);
     // No part names a rule or an approval any more.
     for (const part of [
       ...expansionEventParts(EVENT_DECISION),

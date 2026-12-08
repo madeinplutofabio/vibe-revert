@@ -114,6 +114,7 @@
 
 import { randomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
+import { hostname } from "node:os";
 import { join } from "node:path";
 
 import {
@@ -132,13 +133,17 @@ import {
   ContributionDigestMismatchError,
   ContributionNotFoundError,
   detectFrameworks,
+  type ExpansionChainHead,
+  expansionChainHead,
   loadConfig,
   loadVerifiedSessionContribution,
   mergeChecksConfig,
   RepoRootNotFoundError,
   type ResolvedChecksConfig,
+  readExpansionChain,
   resolveRepoRoot,
   SessionNotFoundError,
+  withAuthorityLock,
 } from "@viberevert/core";
 import {
   CheckpointCorruptError,
@@ -153,10 +158,16 @@ import {
 import { type RenderInput, renderJson, renderTerminal } from "@viberevert/reporters";
 import type { IntegrityEvent } from "@viberevert/session-format";
 import {
+  type AuthorityEvaluationBinding,
+  type AuthoritySnapshot,
+  appliedAuthorityEvents,
+  foldEffectiveScope,
   normalizeStringArray,
   type ReportFile,
   type RiskLevel,
   type SessionContributionFile,
+  type SessionScopeContract,
+  waiversForContribution,
 } from "@viberevert/session-format";
 import { Command, Option } from "clipanion";
 import { renameDirAtomic, writeFileAtomic } from "../atomic.js";
@@ -478,6 +489,73 @@ async function persistReportFile(
     }
     throw err;
   }
+}
+
+/**
+ * Publish a report whose authority binding must not go stale between the
+ * evaluation and the write.
+ *
+ * M 0.9.0 step 10b. The expensive work, folding, evaluating and composing, has
+ * already happened OUTSIDE the lock. This takes the lock only to re-read the
+ * chain head and write, which keeps the hold to one read plus one file write.
+ *
+ * Why the lock and not another head re-read: an expansion can be published in
+ * the gap between any unlocked re-read and the write, and the report would then
+ * record an authority that had already moved. Inside the lock no append can
+ * interleave, because every append takes the same lock.
+ *
+ * The cost, stated because it is a behavior change: a session-bound `check`
+ * carrying an authority binding can now exit non-zero with the existing
+ * `ConcurrentOperationError` when a `start`, an `end` or a `scope decide` holds
+ * the lock. Ad-hoc runs and sessions with no bound authority take no lock at
+ * all, so the exposure is limited to the case where correctness requires it.
+ *
+ * Equal heads prove no intervening APPEND. They do not prove no intervening
+ * rewrite, which is the 1.0 threat and is out of 0.9's claim.
+ */
+async function commitReportUnderAuthorityLock(args: {
+  readonly repoRoot: string;
+  readonly base: ResolvedCheckBase;
+  readonly file: ReportFile;
+  readonly sessionId: string;
+  readonly authority: AuthoritySnapshot;
+  readonly headBefore: ExpansionChainHead | null;
+  readonly env: NodeJS.ProcessEnv | undefined;
+}): Promise<{ readonly published: boolean; readonly detail: string }> {
+  return withAuthorityLock(
+    {
+      repoRoot: args.repoRoot,
+      command: `viberevert check --since ${args.sessionId}`,
+      startedAt: resolveNowForCliTimestamp(args.env),
+      pid: process.pid,
+      host: hostname(),
+    },
+    async () => {
+      const now = await readExpansionChain(args.repoRoot, args.sessionId, args.authority);
+      if (now.kind === "refused") {
+        return { published: false, detail: `${now.reason} at ${now.at_path}` };
+      }
+      const headNow = expansionChainHead(now.events);
+      const before = args.headBefore;
+      const same =
+        before === null
+          ? headNow === null
+          : headNow !== null &&
+            headNow.sequence === before.sequence &&
+            headNow.digest === before.digest;
+      if (!same) {
+        return {
+          published: false,
+          detail:
+            before === null
+              ? `the chain is now at sequence ${String(headNow?.sequence ?? 0)}, and was empty when the evaluation started`
+              : `the chain head moved from sequence ${String(before.sequence)} to ${String(headNow?.sequence ?? 0)}`,
+        };
+      }
+      await persistReportFile(args.repoRoot, args.base, args.file);
+      return { published: true, detail: "" };
+    },
+  );
 }
 
 // =============================================================================
@@ -850,16 +928,55 @@ Exit codes:
         base.mode === "checkpoint" && base.kind === "session_bound" ? base : undefined;
       const authoritySnapshot = sessionBase?.sessionContext.authoritySnapshot;
       let integrityEvents: readonly IntegrityEvent[] | undefined;
+      let authorityBinding: AuthorityEvaluationBinding | undefined;
+      let chainHeadBeforeEvaluation: ExpansionChainHead | null = null;
+      let sessionBaseForCommit:
+        | { readonly sessionId: string; readonly authority: AuthoritySnapshot }
+        | undefined;
       if (
         sessionBase !== undefined &&
         authoritySnapshot !== undefined &&
         verifiedContribution !== undefined
       ) {
+        // Step 10b1 (M 0.9.0 step 10b): FOLD the chain, then judge against the
+        // scope that fold produced. Without this an applied
+        // `EXPAND_SESSION_SCOPE` would change nothing anybody can observe,
+        // which is the "declared but unevaluable" shape this milestone has
+        // refused to ship four times.
+        const chain = await readExpansionChain(repoRoot, sessionBase.sessionId, authoritySnapshot);
+        if (chain.kind === "refused") {
+          throw new AuthorityEvaluationFailedError(
+            `Authority chain unreadable: ${chain.reason} at ${chain.at_path}. No report was written. Inspect the record, then re-run; \`viberevert scope show --session ${sessionBase.sessionId}\` reports what is readable.`,
+          );
+        }
+        chainHeadBeforeEvaluation = expansionChainHead(chain.events);
+
+        const initialContract = authoritySnapshot.scope?.contract;
+        let governingScope: { contract: SessionScopeContract; digest: string } | undefined;
+        if (initialContract !== undefined) {
+          const fold = foldEffectiveScope(initialContract, chain.events);
+          if (fold.kind === "invalid") {
+            // An invalid chain has no effective scope, so there is nothing
+            // honest to judge against. Refusing is the answer; an existing
+            // report is left exactly as it is, because deleting historical
+            // evidence to signal a present fault would destroy the record a
+            // reader needs.
+            throw new AuthorityEvaluationFailedError(
+              `Authority chain invalid: ${fold.reason}${fold.at_sequence === undefined ? "" : ` at sequence ${String(fold.at_sequence)}`}${fold.chain_reason === undefined ? "" : ` (${fold.chain_reason})`}. No new report was written and no existing report was changed. Run \`viberevert scope show --session ${sessionBase.sessionId}\` for the chain state.`,
+            );
+          }
+          governingScope = { contract: fold.contract, digest: fold.digest };
+        }
+
+        const waivers = waiversForContribution(chain.events, verifiedContribution.sha256);
+
         const evaluation = evaluateScope({
           contribution: verifiedContribution.contribution,
           contributionSha256: verifiedContribution.sha256,
           authority: authoritySnapshot,
           findings: runResult.raw_results,
+          ...(governingScope !== undefined ? { governingScope } : {}),
+          ...(waivers.length > 0 ? { waivers } : {}),
         });
         if (evaluation.outcome === "failed") {
           throw new AuthorityEvaluationFailedError(
@@ -873,6 +990,7 @@ Exit codes:
             sessionId: sessionBase.sessionId,
             reportId: base.reportId,
             contributionSha256: verifiedContribution.sha256,
+            appliedAuthorityEvents: appliedAuthorityEvents(chain.events),
           },
           evaluatedAt: writtenAt,
         });
@@ -882,6 +1000,11 @@ Exit codes:
           );
         }
         integrityEvents = produced.events;
+        authorityBinding = produced.binding;
+        sessionBaseForCommit = {
+          sessionId: sessionBase.sessionId,
+          authority: authoritySnapshot,
+        };
       }
 
       // Step 10b: derive rollback_available per D72. Session-bound
@@ -908,6 +1031,7 @@ Exit codes:
         evaluationSource,
         writtenAt,
         ...(integrityEvents !== undefined ? { integrityEvents } : {}),
+        ...(authorityBinding !== undefined ? { authorityEvaluationBinding: authorityBinding } : {}),
       });
 
       // Step 11: atomic persistence (D17b/D26 dispatch on base.kind).
@@ -916,8 +1040,33 @@ Exit codes:
       // from missing session dir, EACCES, Windows rename-on-open
       // quirks, etc.) as clean exit-1 errors per D24 -- these are
       // mundane I/O failures that don't deserve stack traces.
+      //
+      // M 0.9.0 step 10b: when the report carries an authority binding, the
+      // write happens inside the COMMIT PHASE instead, so publication is atomic
+      // relative to authority mutation. A head re-read "immediately before" the
+      // write would not have been: an expansion can land in the gap between the
+      // re-read and the write, and the report would then attest to an authority
+      // that had already moved.
       try {
-        await persistReportFile(repoRoot, base, reportFile);
+        if (authorityBinding === undefined || sessionBaseForCommit === undefined) {
+          await persistReportFile(repoRoot, base, reportFile);
+        } else {
+          const committed = await commitReportUnderAuthorityLock({
+            repoRoot,
+            base,
+            file: reportFile,
+            sessionId: sessionBaseForCommit.sessionId,
+            authority: sessionBaseForCommit.authority,
+            headBefore: chainHeadBeforeEvaluation,
+            env: this.context.env,
+          });
+          if (!committed.published) {
+            this.context.stderr.write(
+              `Authority changed while this check was running (${committed.detail}). No new report was written and no existing report was changed. Re-run \`viberevert check\` to evaluate against the current authority.\n`,
+            );
+            return 1;
+          }
+        }
       } catch (err) {
         this.context.stderr.write(
           `Failed to persist check report: ${err instanceof Error ? err.message : String(err)}\n`,

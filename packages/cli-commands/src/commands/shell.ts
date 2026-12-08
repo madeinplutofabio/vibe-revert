@@ -106,6 +106,7 @@ import { createInterface, type Interface } from "node:readline";
 import type { Writable } from "node:stream";
 import {
   appendCommandsLogEntry,
+  ConcurrentOperationError,
   type Config,
   ConfigNotFoundError,
   ConfigParseError,
@@ -123,7 +124,7 @@ import { Command, Option } from "clipanion";
 import { type CommandsPolicyConfig, evaluateCommandPolicy } from "../command-guard.js";
 import { reportConfigDeprecations } from "../config-deprecation-report.js";
 import { truncateIdForDisplay } from "../format.js";
-import { ConcurrentOperationError, formatConcurrentOperationRefusal } from "../locks.js";
+import { formatConcurrentOperationRefusal } from "../locks.js";
 import { endSessionOperation } from "../operations/end-session.js";
 import {
   cliCapturedIntent,

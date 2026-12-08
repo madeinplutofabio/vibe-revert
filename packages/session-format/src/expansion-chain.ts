@@ -48,8 +48,8 @@
 // What step 10 owed, and where each item landed
 // =============================================================================
 //
-// Updated by M 0.9.0 step 10a, which settled four of the six. The two left are
-// step 10b's, and they are named rather than implied.
+// Updated by M 0.9.0 step 10a, which settled four of the six, and CLOSED by
+// step 10b, which settled the last two.
 //
 //   1. DISCHARGED BY REMOVAL. A `policy_rule` decision source had to reference
 //      a rule present in the bound snapshot. That check was necessary and not
@@ -60,22 +60,34 @@
 //      makes a stale request unusable after another expansion landed. It is
 //      enforced by the FOLD, so it holds on every read rather than only at
 //      write time.
-//   3. STEP 10B. `proposed_scope` must be an allowed relaxation of the base:
-//      not a no-op, and not an unrelated rewrite. Without glob containment this
-//      can prove exact pattern additions and numeric limit widening, and must
-//      NOT claim that a newly added pattern is semantically non-redundant.
-//      It belongs with the operation that CREATES a request, where a refusal
-//      can be reported to whoever wrote it.
+//   3. DONE, in `scope-relaxation.ts`. `proposed_scope` must be an allowed
+//      relaxation of the base: not a no-op, and not an unrelated rewrite.
+//      Without glob containment it proves exact pattern additions and numeric
+//      limit widening, and deliberately does NOT claim that a newly added
+//      pattern is semantically non-redundant. It is called by the operation
+//      that CREATES a request, where a refusal can be reported to whoever
+//      wrote it.
 //   4. DONE, in the fold. `ALLOW_ONCE` must record the digest of the scope it
 //      did not move.
 //   5. DONE, in the fold. `EXPAND_SESSION_SCOPE` must record the digest of the
 //      verified proposed scope.
-//   6. STEP 10B. Every reason code in a stored decision must be verified
-//      against EVALUATOR OUTPUT. Codes are produced by VibeRevert, never
-//      accepted from configuration or from the request.
+//   6. DISCHARGED BY CONSTRUCTION, and the obligation's own wording was
+//      corrected in step 10b. It used to say every code in a stored decision is
+//      "verified against evaluator output". That is now FALSE and would have
+//      been misleading to leave standing: with `policy_rule` gone, a decision
+//      code is DERIVED EXACTLY from the CLI decision cell, as the one-element
+//      set `[requiredExpansionCode("cli", decision)]`, so there is no input
+//      path a code could arrive from and nothing to verify against. Evaluation
+//      evidence is bound SEPARATELY, through the preserved report digest on an
+//      `ALLOW_ONCE` application. Codes are still produced by VibeRevert and
+//      never accepted from configuration or from the request.
 
 import { expansionEventDigest } from "./authority-digest.js";
-import type { AuthorityExpansionEvent } from "./authority-expansion.js";
+import type {
+  AllowOnceBinding,
+  AuthorityExpansionEvent,
+  IntendedApplication,
+} from "./authority-expansion.js";
 
 /**
  * Every way a chain can be incoherent.
@@ -92,6 +104,7 @@ export const EXPANSION_CHAIN_INVALID_REASONS = [
   "DUPLICATE_DECISION_FOR_REQUEST",
   "DUPLICATE_SEQUENCE",
   "EMPTY_CHAIN",
+  "INTENDED_APPLICATION_MISMATCH",
   "MISSING_FIRST_SEQUENCE",
   "REFERENCE_NOT_EARLIER",
   "SEQUENCE_GAP",
@@ -152,6 +165,41 @@ function resolveReference(
     return { ok: false, reason: "REFERENCE_NOT_EARLIER" };
   }
   return { ok: true, entry: target };
+}
+
+/** Element-wise comparison of two already-sorted, deduped id lists. */
+function sameIds(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
+/**
+ * Whether an application is exactly what its decision intended.
+ *
+ * An ALLOW decision always carries an intended application, which the record
+ * schema enforces, so `undefined` here means the referenced decision was a
+ * DENY. That case is already refused as `APPLICATION_AFTER_DENY` before this
+ * runs, and returning `false` rather than throwing keeps this function total.
+ */
+function sameIntendedApplication(
+  intended: IntendedApplication | undefined,
+  application: {
+    readonly application: string;
+    readonly allow_once?: AllowOnceBinding | undefined;
+  },
+): boolean {
+  if (intended === undefined) return false;
+  if (intended.application !== application.application) return false;
+  if (intended.application !== "ALLOW_ONCE") return application.allow_once === undefined;
+
+  const actual = application.allow_once;
+  if (actual === undefined) return false;
+  const expected = intended.allow_once;
+  return (
+    expected.report_id === actual.report_id &&
+    expected.source_report_sha256 === actual.source_report_sha256 &&
+    expected.source_contribution_sha256 === actual.source_contribution_sha256 &&
+    sameIds(expected.change_group_ids, actual.change_group_ids)
+  );
 }
 
 /** Count one occurrence and report whether it is the second or later. */
@@ -295,6 +343,15 @@ export function validateExpansionChain(
       // decision that is not a DENY. `WARN` and `REQUIRE_APPROVAL` have no
       // producer for an expansion, which `EXPANSION_DECISION_CELLS` enforces on
       // the record itself rather than here.
+
+      // M 0.9.0 step 10b: the application must be exactly what the decision
+      // said it would be, BINDING INCLUDED. The decision carries the complete
+      // intended application precisely so a retry can rebuild the application
+      // from it; if the two could disagree, that reconstruction would be
+      // unverifiable and a resumed application could widen a waiver.
+      if (!sameIntendedApplication(decision.intended_application, payload)) {
+        return invalid("INTENDED_APPLICATION_MISMATCH", at);
+      }
 
       if (countIsDuplicate(applicationsPerDecision, payload.decision_digest)) {
         return invalid("DUPLICATE_APPLICATION_FOR_DECISION", at);

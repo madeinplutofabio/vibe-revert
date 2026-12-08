@@ -395,6 +395,131 @@ so a record that slipped past a writer is still refused:
 order.** A chain whose clock moved backward between two records is still valid;
 a clock correction must not become an authority failure.
 
+### What a request may propose
+
+Only a widening, and only one a syntactic comparison can prove:
+
+| Change | Verdict |
+|---|---|
+| A pattern added to `paths.allowed` | Permitted |
+| A numeric budget raised, or lifted entirely | Permitted |
+| A pattern removed from `paths.allowed` | Refused |
+| Any change to `paths.denied`, `paths.protected` or `limits.deletion_denied` | Refused |
+| A numeric budget lowered | Refused |
+| A numeric budget the base does not declare | Refused: declaring one is a tightening |
+| A proposal identical to the base | Refused: an expansion must expand something |
+
+**A newly added pattern is never claimed to be non-redundant.** Adding
+`src/a/**` beside an existing `src/**` is accepted. Proving the addition is
+meaningful needs glob containment, which this product deliberately does not
+implement, and an added pattern cannot narrow anything, so accepting it is the
+sound position rather than a concession.
+
+**The three negative declarations cannot be relaxed by any expansion**, and the
+consequence is a capability boundary rather than an oversight:
+
+> A `scope.path_denied`, `scope.path_protected` or `scope.deletion_denied_path`
+> violation can be neither expanded nor waived. Protected means protected.
+
+A negative declaration is a statement about what must not happen. Changing one
+is re-declaring the contract, which is configuration, and a session-scoped
+record is not where that belongs. A second consequence follows from the same
+rule: a budget violation identifies no guilty change group, so it can only be
+relaxed by raising the budget, and only while the session is active. **A
+post-session budget violation has no route at all.**
+
+### What an `ALLOW_ONCE` waives, and what it does not
+
+> `ALLOW_ONCE` waives the scope-violation recovery candidate for the named
+> groups. It does not alter their classification and does not override an
+> independently matched project-policy decision.
+
+The waived group keeps its path reason codes, a reader can still see that the
+authority faulted it, and a policy rule matching the retained classification
+still produces its decision. The only thing that changes is whether
+scope-driven recovery treats the group as a candidate, and the record that
+cleared it is named on the group so a cleared candidate is never unexplained.
+
+The proposal on an `ALLOW_ONCE` request carries force rather than decoration:
+every named group must violate the effective scope **and** stop violating the
+proposed scope. A waiver therefore cannot be broader than the widening that was
+asked for, and a group the proposal does not cover cannot be waived through it.
+
+### The approval evidence is preserved, because the report is not
+
+A waiver names the report that identified its groups. A session's report lives
+at one path that every later `viberevert check` overwrites, so an id alone could
+not survive. Two things follow:
+
+- the operator must name the report explicitly, and citing one that is no longer the file on disk is a **loud refusal** rather than a silent acceptance of a newer evaluation;
+- the exact verified bytes are stored in the content-addressed object store before the application is published, and the waiver records that digest. `getObject` rehashes on every read, so the evidence stays verifiable permanently.
+
+The digest is a **live object reference**: anything that later collects or
+exports objects must treat it as a root.
+
+### Retry after an interruption
+
+A decision records the **complete** intended application, binding included, not
+just its mode. Two things depend on that:
+
+- the mode is fixed at decision time and never re-derived, so a decision taken while a session was active cannot be completed as a waiver after it ends;
+- a crash between the decision and its application resumes from the decision record plus the preserved report object, without rereading the mutable report and without asking the operator for the groups again.
+
+Resumption is re-verified, not trusted. The preserved object is fetched by
+digest, which rehashes it, re-parsed, and every check that does not concern the
+live `report.json` runs again. A resumed waiver whose evidence has gone missing
+is refused rather than applied.
+
+A decision with no application is a **valid partial state**: the fold ignores a
+decision nothing references, so the effective scope simply has not moved.
+Re-running the same decision completes it. A repeat of a fully completed
+decision reports that it is already applied; a completed application with
+different binding data is a conflict, not idempotent success.
+
+The one exception this creates is stated so it cannot become a general route:
+
+> Application mode is fixed at decision time. A previously recorded
+> active-session decision may complete after the session ends solely as retry
+> recovery. A new post-end decision cannot choose `EXPAND_SESSION_SCOPE`.
+
+### Storage, publication and the lock
+
+Records live one per file under `.viberevert/sessions/<id>/expansions/`, named
+`NNNN.json` with four digits so lexical order is sequence order. A filename that
+does not match is ignored, which is what makes a leftover temporary name inert.
+
+A candidate is validated BEFORE anything is written, and the validation is two
+checks rather than one. Coherence covers sequences, predecessors, references and
+the decision couplings. The FOLD covers the rest, and it is not optional: two
+requests built against the same base are each individually coherent, so
+publishing the second one's application would make the chain unfoldable on every
+later read. A command refuses a stale request with a sentence; the store refuses
+it structurally, for every caller.
+
+Publication is write, verify, then link:
+
+1. the bytes go to an unpublished sibling;
+2. they are read back, compared exactly, re-parsed, and the candidate chain is re-validated;
+3. `link(2)` publishes, which **fails if the destination exists** rather than replacing it;
+4. the temporary name is removed.
+
+A crash before step 3 publishes nothing. A crash after it leaves a valid
+published record plus an inert temporary name. A failure at step 4 is reported
+as **published with incomplete cleanup**, never as a publication failure: the
+record is published, and calling it otherwise would make a caller retry and
+claim the next sequence for a duplicate.
+
+There is deliberately **no expansion-attempt marker**. The rollback attempt
+marker exists because worktree mutation cannot be made atomic; authority append
+can, so a marker would mark a state that cannot exist. See
+[ADR 0013](adr/0013-no-expansion-attempt-marker.md).
+
+Every append takes the **session-lifecycle lock**, the same one `start` and
+`end` take. A separate lock would let an `end` and an expansion application
+interleave on one session's authority. A session-bound `check` that carries an
+authority binding takes it too, for the report-commit phase only, so the report
+is published atomically relative to authority mutation.
+
 ## What this protects against, and what it does not
 
 **Configuration drift is prevented.** An agent that rewrites `.viberevert.yml`

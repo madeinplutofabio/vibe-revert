@@ -263,6 +263,8 @@ export { SCHEMA_VERSION } from "./version.js";
 
 // M 0.9.0 step 9: the bounded integrity event, persisted on the report wrapper.
 export type {
+  AppliedAuthorityEvent,
+  AuthorityEvaluationBinding,
   EventFinding,
   EventOutcome,
   EventOutcomeKind,
@@ -276,6 +278,9 @@ export type {
   SubjectOutcomeCell,
 } from "./authority-decision.js";
 export {
+  AppliedAuthorityEventSchema,
+  AuthorityEvaluationBindingSchema,
+  authorityViolationCandidacy,
   EVENT_CAPABILITY_TIMING,
   EVENT_ENFORCEMENT_EFFECT,
   EventFindingSchema,
@@ -289,6 +294,8 @@ export {
   PathEvidenceSchema,
   SUBJECT_OUTCOME_CELLS,
   subjectPermitsOutcome,
+  VIOLATION_IMPLYING_CODES,
+  VIOLATION_NEUTRAL_SCOPE_CODES,
 } from "./authority-decision.js";
 // Inferred TypeScript types.
 export type { DigestDomain } from "./domain-digest.js";
@@ -374,7 +381,7 @@ export {
   scopeContractDigest,
   scopeContractParts,
 } from "./authority-digest.js";
-// Scope expansion as four chained events.
+// Scope expansion as three chained events.
 // The expansion request source (M 0.9.0 step 7: moved and renamed out of
 // scope-contract.ts, whose initial-scope proposal no longer exists).
 export type {
@@ -386,6 +393,7 @@ export type {
   ExpansionDecisionCell,
   ExpansionEvent,
   ExpansionRequestSource,
+  IntendedApplication,
 } from "./authority-expansion.js";
 export {
   AllowOnceBindingSchema,
@@ -397,6 +405,7 @@ export {
   ExpansionApplicationSchema,
   ExpansionEventSchema,
   ExpansionRequestSourceSchema,
+  IntendedApplicationSchema,
   requiredExpansionCode,
 } from "./authority-expansion.js";
 // The session-start authority. Wired into SessionState by step 5, not here.
@@ -465,6 +474,16 @@ export {
   ReasonCodeSchema,
   sortedUniqueReasonCodes,
 } from "./reason-codes.js";
+// M 0.9.0 step 10b: whether a persisted report still describes the applied
+// authority, and which waivers a contribution carries.
+export type { ReportAuthorityStaleness } from "./report-authority.js";
+export {
+  appliedAuthorityEvents,
+  reportAuthorityStaleness,
+  reportChangeGroups,
+  reportViolationCandidateGroups,
+  waiversForContribution,
+} from "./report-authority.js";
 // The scope contract, its atoms, and the proposal/acceptance split.
 export type {
   AuthoritativeScope,
@@ -493,3 +512,6 @@ export {
   sortedUniqueScopeClassifications,
   sortedUniqueScopePatternArray,
 } from "./scope-contract.js";
+// M 0.9.0 step 10b: permitted relaxation, syntactic and honestly bounded.
+export type { RelaxationRefusalReason, RelaxationVerdict } from "./scope-relaxation.js";
+export { permittedRelaxation, RELAXATION_REFUSAL_REASONS } from "./scope-relaxation.js";

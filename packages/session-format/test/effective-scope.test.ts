@@ -62,14 +62,25 @@ function build(payloads: readonly PayloadFactory[]): AuthorityExpansionEvent[] {
 function request(base: SessionScopeContract, proposed: SessionScopeContract): PayloadFactory {
   return () => ({
     kind: "request",
-    source: { kind: "agent", id: "claude" },
+    source: { kind: "cli" },
     requested_at: AT,
     base_effective_scope_digest: effectiveScopeDigest(base),
     proposed_scope: proposed,
   });
 }
 
-function decision(requestIndex: number, value: "ALLOW" | "DENY" = "ALLOW"): PayloadFactory {
+const ALLOW_ONCE_BINDING = {
+  report_id: SESSION,
+  source_report_sha256: "e".repeat(64),
+  source_contribution_sha256: CONTRIBUTION,
+  change_group_ids: [GROUP],
+};
+
+function decision(
+  requestIndex: number,
+  value: "ALLOW" | "DENY" = "ALLOW",
+  mode: "ALLOW_ONCE" | "EXPAND_SESSION_SCOPE" = "EXPAND_SESSION_SCOPE",
+): PayloadFactory {
   return (digests) => ({
     kind: "decision",
     request_digest: digests[requestIndex] ?? "",
@@ -77,6 +88,16 @@ function decision(requestIndex: number, value: "ALLOW" | "DENY" = "ALLOW"): Payl
     decision: value,
     reason_codes: [value === "DENY" ? "expansion.cli_denied" : "expansion.cli_allowed"],
     source: { kind: "cli" },
+    // M 0.9.0 step 10b: the COMPLETE intended application, so the chain can
+    // prove the application is what the decision said it would be.
+    ...(value === "ALLOW"
+      ? {
+          intended_application:
+            mode === "ALLOW_ONCE"
+              ? { application: "ALLOW_ONCE", allow_once: ALLOW_ONCE_BINDING }
+              : { application: "EXPAND_SESSION_SCOPE" },
+        }
+      : {}),
   });
 }
 
@@ -90,15 +111,7 @@ function application(
     decision_digest: digests[decisionIndex] ?? "",
     applied_at: AT,
     application: mode,
-    ...(mode === "ALLOW_ONCE"
-      ? {
-          allow_once: {
-            report_id: SESSION,
-            source_contribution_sha256: CONTRIBUTION,
-            change_group_ids: [GROUP],
-          },
-        }
-      : {}),
+    ...(mode === "ALLOW_ONCE" ? { allow_once: ALLOW_ONCE_BINDING } : {}),
     resulting_effective_scope_digest: effectiveScopeDigest(resulting),
   });
 }
@@ -155,7 +168,11 @@ describe("the effective scope", () => {
 
   it("does NOT move for an ALLOW_ONCE application", () => {
     const out = folded(
-      build([request(INITIAL, WIDER), decision(0), application(1, "ALLOW_ONCE", INITIAL)]),
+      build([
+        request(INITIAL, WIDER),
+        decision(0, "ALLOW", "ALLOW_ONCE"),
+        application(1, "ALLOW_ONCE", INITIAL),
+      ]),
     );
     expect(out.contract).toEqual(INITIAL);
     expect(out.moved_at_sequences).toEqual([]);
@@ -221,7 +238,7 @@ describe("a request is bound to the base it was computed against", () => {
     const out = folded(
       build([
         request(INITIAL, WIDER),
-        decision(0),
+        decision(0, "ALLOW", "ALLOW_ONCE"),
         application(1, "ALLOW_ONCE", INITIAL),
         request(INITIAL, WIDER),
         decision(3),
@@ -255,7 +272,11 @@ describe("an application's recorded result must be what it produced", () => {
     // alone" a checked property rather than a comment.
     expect(
       invalidReason(
-        build([request(INITIAL, WIDER), decision(0), application(1, "ALLOW_ONCE", WIDER)]),
+        build([
+          request(INITIAL, WIDER),
+          decision(0, "ALLOW", "ALLOW_ONCE"),
+          application(1, "ALLOW_ONCE", WIDER),
+        ]),
       ),
     ).toBe("RESULTING_DIGEST_MISMATCH");
   });

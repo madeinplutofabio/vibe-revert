@@ -44,7 +44,7 @@ function envelope(event: Record<string, unknown>, overrides: Record<string, unkn
 
 const REQUEST = {
   kind: "request",
-  source: { kind: "agent", id: "claude" },
+  source: { kind: "cli" },
   requested_at: AT,
   base_effective_scope_digest: HEX_B,
   proposed_scope: CONTRACT,
@@ -62,6 +62,10 @@ function decisionEvent(
     decision,
     reason_codes: reasonCodes,
     source: { kind: sourceKind },
+    // M 0.9.0 step 10b: required on an ALLOW, forbidden on anything else.
+    ...(decision === "ALLOW"
+      ? { intended_application: { application: "EXPAND_SESSION_SCOPE" } }
+      : {}),
   };
 }
 
@@ -330,6 +334,7 @@ describe("the application event", () => {
 
   const ALLOW_ONCE = {
     report_id: SESSION,
+    source_report_sha256: "e".repeat(64),
     source_contribution_sha256: "d".repeat(64),
     change_group_ids: [`cg_${"1".repeat(64)}`],
   };

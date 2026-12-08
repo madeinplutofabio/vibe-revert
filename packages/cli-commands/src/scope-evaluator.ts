@@ -65,9 +65,11 @@ import {
   rulesInPrecedenceOrder,
 } from "@viberevert/core";
 import {
+  type AllowOnceBinding,
   type AuthoritySnapshot,
   type ContributionOperation,
   compareLevel,
+  effectiveScopeDigest,
   initialAuthorityDigest,
   type PolicyDecision,
   type ProjectPolicyRule,
@@ -107,6 +109,43 @@ export interface ScopeEvaluationInput {
    * outcome must not depend on whether a report crossed a noise threshold.
    */
   readonly findings: RawFindingSet<DetectorResult>;
+  /**
+   * The FOLDED effective scope, when the session's chain moved it.
+   *
+   * M 0.9.0 step 10b. The evaluator judges against this contract rather than
+   * the one in `authority.scope`, which is what makes an applied
+   * `EXPAND_SESSION_SCOPE` observable: a group that left the declared envelope
+   * becomes `within_scope` once the envelope legitimately moved.
+   *
+   * `initial_authority_digest` is UNCHANGED by this. The binding stays to
+   * session start, because that is what proves two readers saw the same
+   * authority; the governing scope is reported separately.
+   *
+   * Omitted means "judge against the initial contract", which is the common
+   * case and identical to passing a fold of an empty chain. Passing it on a
+   * session with no declared scope is a typed failure, not a way to acquire
+   * one.
+   */
+  readonly governingScope?: {
+    readonly contract: SessionScopeContract;
+    readonly digest: string;
+  };
+  /**
+   * Verified `ALLOW_ONCE` waivers that apply to THIS contribution.
+   *
+   * The caller folds the chain and filters by contribution digest; this is not
+   * the place that decides which waivers are valid. What it does here is
+   * clear `scope_violation_candidate` for the named groups, which is the one
+   * observable effect a waiver has, and record `waived_by_sequence` so the
+   * cleared flag is never unexplained.
+   *
+   * It does NOT touch classification or reason codes, and it does not disturb
+   * any policy rule that matched. See `AllowOnceBindingSchema`.
+   */
+  readonly waivers?: readonly {
+    readonly sequence: number;
+    readonly binding: AllowOnceBinding;
+  }[];
 }
 
 // =============================================================================
@@ -186,6 +225,32 @@ export type ScopeEvaluationFailure =
       readonly code: "invalid_scope_pattern";
       readonly field: string;
       readonly invalid: readonly InvalidScopePattern[];
+    }
+  | {
+      /**
+       * A governing scope was supplied that this authority cannot have.
+       *
+       * Either the session declares no scope, in which case there is nothing a
+       * chain could have folded and a governing contract would be an authority
+       * arriving from nowhere, or the supplied digest does not describe the
+       * supplied contract, in which case the two disagree and guessing which
+       * one is real is exactly how authority gets manufactured.
+       */
+      readonly code: "governing_scope_mismatch";
+      readonly reason: "no_declared_scope" | "digest_mismatch";
+    }
+  | {
+      /**
+       * A waiver does not belong to this evaluation.
+       *
+       * Either it was granted against a different contribution, or it names a
+       * change group this contribution does not contain. Ignoring it would
+       * silently drop a human decision; applying it would clear candidacy for
+       * something it never described.
+       */
+      readonly code: "unbound_waiver";
+      readonly sequence: number;
+      readonly reason: "contribution_mismatch" | "unknown_change_group";
     };
 
 // =============================================================================
@@ -261,8 +326,21 @@ export interface ChangeGroupEvaluation {
    * True when the group is `protected` or `outside_scope`, or when it deletes a
    * path the contract forbids deleting. `unclassified` is NOT a candidate: no
    * envelope was declared, so nothing was crossed.
+   *
+   * CLEARED by a verified `ALLOW_ONCE` waiver, which is the question this field
+   * answers: should scope-driven recovery remove this group. Whether the
+   * AUTHORITY faulted it is a different question, answered by the group's own
+   * reason codes and by `authorityViolationCandidacy` over them, and a waiver
+   * never changes that answer.
    */
   readonly scope_violation_candidate: boolean;
+  /**
+   * The expansion sequence of the waiver that cleared the flag above.
+   *
+   * M 0.9.0 step 10b. Present exactly when a waiver applied, so a `false`
+   * candidacy on a faulted group is always attributable to a record.
+   */
+  readonly waived_by_sequence?: number;
   /** The group's operations, sorted and deduplicated. */
   readonly change_types: readonly ContributionOperation[];
   readonly risk: GroupRisk;
@@ -327,6 +405,15 @@ export interface ScopeEvaluationResult {
   readonly initial_authority_digest: string;
   /** Which halves of the authority were present, and therefore evaluated. */
   readonly evaluated: { readonly scope: boolean; readonly policy: boolean };
+  /**
+   * The digest of the scope actually in force, folded chain included.
+   *
+   * Absent exactly when no scope was declared, so presence matches
+   * `evaluated.scope`. Equal to the initial scope digest when nothing expanded.
+   */
+  readonly governing_scope_digest?: string;
+  /** The waiver sequences that cleared a candidacy, sorted. */
+  readonly applied_waiver_sequences: readonly number[];
   /** One per change group, in the contribution's canonical group order. */
   readonly groups: readonly ChangeGroupEvaluation[];
   readonly aggregate_violations: readonly AggregateViolation[];
@@ -364,6 +451,24 @@ function andVerdicts(verdicts: readonly PredicateVerdict[]): PredicateVerdict {
   if (verdicts.some((v) => v === "not_matched")) return "not_matched";
   if (verdicts.some((v) => v === "not_evaluable")) return "not_evaluable";
   return "matched";
+}
+
+/**
+ * The scope-violation candidacy RULE, in one place.
+ *
+ * Called by `evaluateScope` and by `classifyChangeGroups`, so the two cannot
+ * drift: the `ALLOW_ONCE` writer asks whether a group would still violate under
+ * a proposed contract, and that question has to be answered by the same rule
+ * the evaluation itself used.
+ *
+ * `unclassified` is deliberately NOT a candidate: no envelope was declared, so
+ * nothing was crossed.
+ */
+export function violationCandidacyFrom(
+  classification: ScopeClassification | undefined,
+  anyDeletionDenied: boolean,
+): boolean {
+  return classification === "protected" || classification === "outside_scope" || anyDeletionDenied;
 }
 
 function sortedUnique(values: readonly string[]): readonly string[] {
@@ -741,10 +846,64 @@ function evaluateRule(
  */
 export function evaluateScope(input: ScopeEvaluationInput): ScopeEvaluation {
   const { contribution, authority, findings, contributionSha256 } = input;
-  const contract = authority.scope?.contract;
+  const declaredContract = authority.scope?.contract;
   const policy = authority.policy;
 
+  // The GOVERNING contract: the declared one folded with every applied
+  // expansion. `initial_authority_digest` below is unaffected, which is the
+  // split that lets a report say both what it was bound to and what it was
+  // judged against.
+  if (input.governingScope !== undefined) {
+    if (declaredContract === undefined) {
+      return {
+        outcome: "failed",
+        failure: { code: "governing_scope_mismatch", reason: "no_declared_scope" },
+      };
+    }
+    if (effectiveScopeDigest(input.governingScope.contract) !== input.governingScope.digest) {
+      return {
+        outcome: "failed",
+        failure: { code: "governing_scope_mismatch", reason: "digest_mismatch" },
+      };
+    }
+  }
+  const contract = input.governingScope?.contract ?? declaredContract;
+
   const relations = buildGroupRelations(contribution);
+
+  // ---- waivers, bound to this contribution and its groups -----------------
+  const waivedBySequence = new Map<string, number>();
+  for (const waiver of input.waivers ?? []) {
+    if (waiver.binding.source_contribution_sha256 !== contributionSha256) {
+      return {
+        outcome: "failed",
+        failure: {
+          code: "unbound_waiver",
+          sequence: waiver.sequence,
+          reason: "contribution_mismatch",
+        },
+      };
+    }
+    for (const groupId of waiver.binding.change_group_ids) {
+      if (!relations.universe.includes(groupId)) {
+        return {
+          outcome: "failed",
+          failure: {
+            code: "unbound_waiver",
+            sequence: waiver.sequence,
+            reason: "unknown_change_group",
+          },
+        };
+      }
+      // Lowest sequence wins when two waivers name one group, so the recorded
+      // explanation is the record that FIRST cleared it. The writer refuses a
+      // group an earlier waiver already covers, so this is defensive.
+      const existing = waivedBySequence.get(groupId);
+      if (existing === undefined || waiver.sequence < existing) {
+        waivedBySequence.set(groupId, waiver.sequence);
+      }
+    }
+  }
 
   // ---- compile the declared patterns once ---------------------------------
   let matchers: CompiledMatchers | undefined;
@@ -889,10 +1048,16 @@ export function evaluateScope(input: ScopeEvaluationInput): ScopeEvaluation {
     if (firstMatchedIndex !== -1) groupCodes.push("policy.rule_matched");
     if (notEvaluable.length > 0) groupCodes.push("policy.not_evaluable_without_scope");
 
-    const violationCandidate =
-      classification === "protected" ||
-      classification === "outside_scope" ||
-      paths.some((p) => p.deletion_denied);
+    const authorityFaulted = violationCandidacyFrom(
+      classification,
+      paths.some((p) => p.deletion_denied),
+    );
+    const waivedAt = waivedBySequence.get(groupId);
+    // A waiver clears the RECOVERY question only, and only for a group the
+    // authority actually faulted: clearing an unfaulted group would record an
+    // explanation for a `false` that was already false.
+    const waiverApplies = authorityFaulted && waivedAt !== undefined;
+    const violationCandidate = authorityFaulted && !waiverApplies;
 
     allCodes.push(...groupCodes);
     const firstMatched = verdicts[firstMatchedIndex];
@@ -901,6 +1066,7 @@ export function evaluateScope(input: ScopeEvaluationInput): ScopeEvaluation {
       paths,
       ...(classification !== undefined ? { classification } : {}),
       scope_violation_candidate: violationCandidate,
+      ...(waiverApplies && waivedAt !== undefined ? { waived_by_sequence: waivedAt } : {}),
       change_types: facts.changeTypes,
       risk,
       rules: verdicts,
@@ -963,10 +1129,81 @@ export function evaluateScope(input: ScopeEvaluationInput): ScopeEvaluation {
       // caller-supplied digest to get wrong.
       initial_authority_digest: initialAuthorityDigest(contribution.session_id, authority),
       evaluated: { scope: contract !== undefined, policy: policy !== undefined },
+      ...(contract !== undefined ? { governing_scope_digest: effectiveScopeDigest(contract) } : {}),
+      applied_waiver_sequences: [
+        ...new Set(
+          groups.flatMap((g) => (g.waived_by_sequence === undefined ? [] : [g.waived_by_sequence])),
+        ),
+      ].sort((a, b) => a - b),
       groups,
       aggregate_violations: aggregates,
       reason_codes: sortedUniqueCodes(allCodes),
       findings: normalized,
     },
   };
+}
+
+// =============================================================================
+// Candidacy against a hypothetical contract
+// =============================================================================
+
+export type ClassifyChangeGroupsOutcome =
+  | {
+      readonly ok: true;
+      /** Group id to whether that group violates the given contract. */
+      readonly candidacy: ReadonlyMap<string, boolean>;
+    }
+  | { readonly ok: false; readonly failure: ScopeEvaluationFailure };
+
+/**
+ * Whether each change group violates ONE given contract.
+ *
+ * M 0.9.0 step 10b. The `ALLOW_ONCE` writer needs two answers about a proposed
+ * contract that is not any session's authority: does each named group violate
+ * the BASE, and does it stop violating the PROPOSAL. Without those, a waiver's
+ * `proposed_scope` would carry no force at all, and the waiver would be a bare
+ * assertion about group ids.
+ *
+ * Narrow on purpose. It takes a contract rather than an authority snapshot,
+ * because a hypothetical contract has no snapshot; it needs no findings,
+ * because candidacy reads classification and deletion rules only and never
+ * risk; and it returns candidacy rather than a full evaluation, because
+ * anything more would invite a caller to treat its output as an authoritative
+ * judgement, which it is not.
+ *
+ * Shares `violationCandidacyFrom` with `evaluateScope`, so the two answer the
+ * candidacy question identically by construction.
+ */
+export function classifyChangeGroups(
+  contract: SessionScopeContract,
+  contribution: SessionContributionFile,
+): ClassifyChangeGroupsOutcome {
+  const compiled = compileContract(contract);
+  if (!compiled.ok) return { ok: false, failure: compiled.failure };
+  const matchers = compiled.matchers;
+
+  const relations = buildGroupRelations(contribution);
+  const deletedByGroup = new Map<string, Set<string>>();
+  for (const entry of contribution.entries) {
+    if (entry.operation !== "deleted") continue;
+    const set = deletedByGroup.get(entry.change_group_id);
+    if (set === undefined) deletedByGroup.set(entry.change_group_id, new Set([entry.path]));
+    else set.add(entry.path);
+  }
+
+  const candidacy = new Map<string, boolean>();
+  for (const groupId of relations.universe) {
+    const aliases = [...(relations.aliasesByGroup.get(groupId) ?? [])].sort();
+    const deleted = deletedByGroup.get(groupId) ?? new Set<string>();
+    const worst = aliases.reduce<ScopeClassification>((acc, path) => {
+      const current = classifyPath(path, matchers);
+      return CLASSIFICATION_SEVERITY[current] > CLASSIFICATION_SEVERITY[acc] ? current : acc;
+    }, "within_scope");
+    const anyDeletionDenied = aliases.some(
+      (path) => deleted.has(path) && matchers.deletionDenied(path),
+    );
+    candidacy.set(groupId, violationCandidacyFrom(worst, anyDeletionDenied));
+  }
+
+  return { ok: true, candidacy };
 }

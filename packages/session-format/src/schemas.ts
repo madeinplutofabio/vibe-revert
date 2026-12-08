@@ -27,7 +27,7 @@ import {
   sortedUniquePathArray,
   sortedUniqueStringArray,
 } from "./atoms.js";
-import { IntegrityEventsSchema } from "./authority-decision.js";
+import { AuthorityEvaluationBindingSchema, IntegrityEventsSchema } from "./authority-decision.js";
 import { AuthoritySnapshotSchema } from "./authority-snapshot.js";
 import { EvaluationSnapshotSchema } from "./evaluation-snapshot.js";
 import { deriveFindingId, FindingIdSchema } from "./finding-identity.js";
@@ -1050,6 +1050,10 @@ export const ReportFileSchema = z
     // and neither may stand for a failure: an evaluator or producer refusal
     // aborts the report rather than being encoded here.
     integrity_events: IntegrityEventsSchema.optional(),
+    // M 0.9.0 step 10b. Present IFF `integrity_events` is, so the zero-subject
+    // report keeps a complete account of the authority it was evaluated under.
+    // See `AuthorityEvaluationBindingSchema`.
+    authority_evaluation_binding: AuthorityEvaluationBindingSchema.optional(),
   })
   .refine(
     (f) => {
@@ -1150,14 +1154,66 @@ export const ReportFileSchema = z
     path: ["integrity_events"],
   })
   .refine(
+    (f) => (f.integrity_events === undefined) === (f.authority_evaluation_binding === undefined),
+    {
+      // M 0.9.0 step 10b. The biconditional is what makes the three states of
+      // `AuthorityEvaluationBindingSchema` exhaustive. `[]` events with a binding
+      // is "evaluated, no subjects"; both absent is "no bound authority"; either
+      // one alone is neither.
+      message:
+        "authority_evaluation_binding and integrity_events must both be present or both absent",
+      path: ["authority_evaluation_binding"],
+    },
+  )
+  .refine(
+    (f) =>
+      (f.integrity_events ?? []).every(
+        (e) =>
+          e.initial_authority_digest === f.authority_evaluation_binding?.initial_authority_digest,
+      ),
+    {
+      // M 0.9.0 step 10b REPLACED the weaker form of this, which only asserted
+      // the events agreed with EACH OTHER (`size <= 1`) because there was no
+      // wrapper value to compare against. Comparing against the binding is
+      // strictly stronger and also covers the zero-event case, which the old
+      // form could not reach at all.
+      message: "every integrity event's initial_authority_digest must equal the report's binding",
+      path: ["integrity_events"],
+    },
+  )
+  .refine(
+    (f) =>
+      (f.integrity_events ?? []).every(
+        (e) => e.governing_scope_digest === f.authority_evaluation_binding?.governing_scope_digest,
+      ),
+    {
+      // Presence included: a scope-less authority must leave it absent on both,
+      // because an event claiming a governing scope the binding does not have
+      // would describe an evaluation that did not happen.
+      message:
+        "every integrity event's governing_scope_digest must equal the report's binding, presence included",
+      path: ["integrity_events"],
+    },
+  )
+  .refine(
     (f) => {
-      const digests = new Set((f.integrity_events ?? []).map((e) => e.initial_authority_digest));
-      return digests.size <= 1;
+      const applied = new Set(
+        (f.authority_evaluation_binding?.applied_authority_events ?? []).map((e) => e.sequence),
+      );
+      return (f.integrity_events ?? []).every(
+        (event) =>
+          event.subject.kind !== "change_groups" ||
+          event.subject.groups.every(
+            (group) =>
+              group.waived_by_sequence === undefined || applied.has(group.waived_by_sequence),
+          ),
+      );
     },
     {
-      // One report describes one session's evaluation against one bound
-      // authority. Two digests would mean two authorities in one artifact.
-      message: "every integrity event must cite the same initial_authority_digest",
+      // A waiver citing a sequence the report does not list as applied is
+      // evidence pointing at nothing. The event cannot check this itself,
+      // because the applied list lives here.
+      message: "every waived_by_sequence must name one of applied_authority_events",
       path: ["integrity_events"],
     },
   )

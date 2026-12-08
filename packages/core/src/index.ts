@@ -133,6 +133,18 @@
 //     @viberevert/session-format (where they live) -- same way core does
 //     not re-export Manifest, SchemaVersion, etc.
 
+// The authority-mutation capability (M 0.9.0 step 10b). Runtime-branded, bound
+// to one repository, valid only inside the callback, and it drains every
+// registered append before the lock is released. Public on purpose: an external
+// consumer may do authority work, it just cannot append outside the callback.
+export type { AuthorityLockToken } from "./authority-lock.js";
+export {
+  AuthorityLockNotHeldError,
+  AuthorityLockRegistrationClosedError,
+  DetachedAuthorityAppendFailedError,
+  runUnderAuthorityLock,
+  withAuthorityLock,
+} from "./authority-lock.js";
 // Session-start authority resolution (M 0.9.0 step 7). Returns undefined when
 // the project declares neither a scope nor a policy, which is the only spelling
 // of "no authority".
@@ -160,6 +172,22 @@ export {
   configDeprecations,
   renderConfigDeprecation,
 } from "./config-deprecations.js";
+// The authority-expansion chain on disk (M 0.9.0 step 10b).
+export type {
+  ExpansionAppendCandidate,
+  ExpansionAppendResult,
+  ExpansionChainHead,
+  ExpansionChainRead,
+  ExpansionStoreRefusal,
+} from "./expansion-store.js";
+export {
+  appendExpansionEvent,
+  EXPANSION_STORE_REFUSALS,
+  expansionChainHead,
+  expansionsDir,
+  MAX_EXPANSION_SEQUENCE,
+  readExpansionChain,
+} from "./expansion-store.js";
 // Inferred TypeScript types: framework detection (M A + M C).
 export type { DetectionResult, KnownProfile, Resolution } from "./framework-detect.js";
 // Runtime values: framework detection (D42 single source of truth), live
@@ -172,6 +200,11 @@ export {
 } from "./framework-detect.js";
 // Runtime values: identity generators (M B + M C + M D -- D5/D16/D27/D71).
 export { generateReportId, generateRollbackId, generateSessionId } from "./ids.js";
+// The exclusive-lock primitive (D22), moved here from @viberevert/cli-commands
+// by M 0.9.0 step 10b so the authority capability below can be built on it.
+// Rendering stayed there: `formatConcurrentOperationRefusal` is presentation.
+export type { LockInfo } from "./locks.js";
+export { ConcurrentOperationError, withExclusiveLock } from "./locks.js";
 // Content-addressed object store (M 0.8.0).
 export {
   getObject,
@@ -187,6 +220,7 @@ export {
   ensureViberevertDirs,
   RepoRootNotFoundError,
   resolveRepoRoot,
+  START_LOCK_REL,
   viberevertDir,
   viberevertObjectsDir,
 } from "./paths.js";

@@ -438,7 +438,14 @@ describe("the structural seal against a live-config fallback", () => {
     // and kept the appearance of one. So it is now BIDIRECTIONAL over a
     // recorded set: exactly one authority-derived field exists, and a second
     // cannot appear without this test naming it.
-    const AUTHORITY_DERIVED_WRAPPER_FIELDS = ["integrity_events"];
+    //
+    // EXTENDED in M 0.9.0 step 10b, again in the commit that made the previous
+    // version fail. `authority_evaluation_binding` is the second
+    // authority-derived wrapper field, and it exists because
+    // `integrity_events: []` is a valid state: authority was evaluated and had
+    // no subjects, and without a wrapper-level binding that report could not
+    // say what it was evaluated against.
+    const AUTHORITY_DERIVED_WRAPPER_FIELDS = ["integrity_events", "authority_evaluation_binding"];
     const source = readSource("packages/session-format/src/schemas.ts");
     const start = source.indexOf("export const ReportFileSchema = z");
     const end = source.indexOf("export type ReportFile", start);
@@ -456,8 +463,21 @@ describe("the structural seal against a live-config fallback", () => {
     // a snapshot, a digest or an acceptance. Those belong to the session
     // record, and a copy here would be a second authority a reader could
     // believe.
-    for (const forbidden of ["authority_snapshot", "scope_digest", "policy_digest", "acceptance"]) {
-      expect(body, forbidden).not.toContain(forbidden);
+    //
+    // Matched as PATTERNS rather than bare substrings as of step 10b.
+    // `governing_scope_digest` is a legitimate derived field, the digest of the
+    // FOLDED scope this evaluation judged against, and a plain
+    // `toContain("scope_digest")` would reject it. The negative lookbehind
+    // keeps the guard exact: a COPY of the session record's `scope_digest`
+    // still fails, which is the thing being forbidden.
+    const FORBIDDEN_WRAPPER_FIELDS: readonly [string, RegExp][] = [
+      ["authority_snapshot", /authority_snapshot/],
+      ["scope_digest", /(?<!governing_)scope_digest/],
+      ["policy_digest", /policy_digest/],
+      ["acceptance", /acceptance/],
+    ];
+    for (const [name, pattern] of FORBIDDEN_WRAPPER_FIELDS) {
+      expect(pattern.test(body), name).toBe(false);
     }
   });
 

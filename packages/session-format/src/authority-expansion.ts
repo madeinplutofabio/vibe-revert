@@ -100,22 +100,32 @@ export type ExpansionApplication = z.infer<typeof ExpansionApplicationSchema>;
 // =============================================================================
 
 /**
- * Who asked for an expansion. DESCRIPTIVE AND NOT AUTHENTICATED.
+ * Which CHANNEL captured the request. DESCRIPTIVE AND NOT AUTHENTICATED.
  *
- * Nothing verifies that an agent calling itself `claude` is that agent. This
- * field exists so a human reading session history can see where a request came
- * from, and it carries NO authority. A later surface must not read it as
- * provenance; `ResolvedRuleProvenance` is provenance.
+ * Nothing authenticates whoever invoked the command, so this carries NO
+ * authority. A later surface must not read it as provenance;
+ * `ResolvedRuleProvenance` is provenance.
+ *
+ * ## The `agent` and `integration` arms are gone
+ *
+ * M 0.9.0 step 10b. They carried a free-text `id` and had NO PRODUCER: the CLI
+ * is the only thing that writes a request, and an arm nothing can write is
+ * vocabulary without a producer, which this milestone has already deleted four
+ * times. The `id` field went with them, because `cli` has nothing to identify:
+ * the channel IS the whole statement.
+ *
+ * The discriminant stays with one member for the same reason
+ * `DecisionSourceSchema` keeps its: a later authenticated channel, or a genuine
+ * integration surface that can actually write one, arrives as an additive arm
+ * with the version bump that implies.
  *
  * M 0.9.0 step 7 moved and renamed this out of `scope-contract.ts`. The
  * initial-scope proposal it was named for no longer exists, and
- * `RequestEventSchema` below is its only consumer, so the name now says what it
- * describes and it lives in the module that uses it.
+ * `RequestEventSchema` below is its only consumer.
  */
-export const ExpansionRequestSourceSchema = z.strictObject({
-  kind: z.enum(["agent", "integration"]),
-  id: persistedFreeText,
-});
+export const ExpansionRequestSourceSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("cli") }),
+]);
 export type ExpansionRequestSource = z.infer<typeof ExpansionRequestSourceSchema>;
 
 // =============================================================================
@@ -208,6 +218,105 @@ export function requiredExpansionCode(
 }
 
 // =============================================================================
+// What a permitted expansion will do, in full
+// =============================================================================
+
+/**
+ * What a one-time allowance actually permits.
+ *
+ * M 0.9.0 step 10a, and it closes a hole the earlier shape had: `ALLOW_ONCE`
+ * was specified only by what it does NOT do, leave the later effective scope
+ * unchanged, which never said what received the allowance. A reader could not
+ * tell which changes had been waived.
+ *
+ * So it names them: the contribution it was granted against, and the exact
+ * change groups within it. Those identities exist ONLY in a contribution, which
+ * is written at `viberevert end`, so this binding is also what makes
+ * `ALLOW_ONCE` a POST-SESSION waiver rather than a mid-session one. A
+ * mid-session request has no groups to name, and is therefore applicable only
+ * as `EXPAND_SESSION_SCOPE`.
+ *
+ * That is the useful reading rather than a concession. The agent left the
+ * declared scope, the evaluation named exactly which groups did it, and this
+ * waives those groups once without widening the envelope for anything else.
+ *
+ * ## What it does NOT do
+ *
+ * `ALLOW_ONCE` waives the scope-violation recovery candidate for the named
+ * groups. It does not alter their classification and does not override an
+ * independently matched project-policy decision. The groups keep their path
+ * reason codes, `authorityViolationCandidacy` over those codes still answers
+ * true, and a policy rule matching the retained classification may still
+ * produce `DENY`. Only `scope_violation_candidate` clears, and
+ * `GroupEvidence.waived_by_sequence` is what keeps that `false` from ever being
+ * unexplained. Stated here rather than only in the docs so "allow once" cannot
+ * later be read as a general policy override.
+ */
+export const AllowOnceBindingSchema = z.strictObject({
+  /**
+   * The exact evaluation whoever ran the command reviewed.
+   *
+   * Without it the waiver would name groups without naming the analysis that
+   * identified them, so a reviewer could not reconstruct what they had in front
+   * of them. The operation that writes one verifies that this report belongs to
+   * the same session and the same initial authority, that its contribution
+   * digest matches the one below, and that every named group appears in it.
+   */
+  report_id: nonBlankString,
+  /**
+   * The PRESERVED bytes of that report, in the object store.
+   *
+   * M 0.9.0 step 10b. `report_id` alone could not survive: a session-bound
+   * report lives at one path that every later `check` overwrites, so citing it
+   * by id would leave the approval evidence pointing at a file known to be
+   * replaced. The operation stores the exact verified bytes before publishing,
+   * and `getObject` rehashes on every read, so the evidence is re-verifiable
+   * permanently rather than at write time only.
+   *
+   * This is a LIVE OBJECT REFERENCE. There is no pruner, collector or exporter
+   * in the repository today; when one arrives it must treat this as a root. See
+   * the note in `@viberevert/core`'s `object-store.ts`.
+   */
+  source_report_sha256: z.hash("sha256"),
+  /** The contribution these groups belong to, by its persisted-byte digest. */
+  source_contribution_sha256: z.hash("sha256"),
+  /** The exact change groups the allowance covers. */
+  change_group_ids: nonEmptySortedUniqueStringArray,
+});
+export type AllowOnceBinding = z.infer<typeof AllowOnceBindingSchema>;
+
+/**
+ * The COMPLETE thing a permitted expansion will do, recorded on the decision.
+ *
+ * M 0.9.0 step 10b. Not merely the mode, and that distinction is load-bearing.
+ *
+ * Deriving the mode from session state at application time was unsafe across a
+ * retry: a decision taken while the session was active, a crash, then
+ * `viberevert end`, and the retry would derive `ALLOW_ONCE` for a decision that
+ * said `EXPAND_SESSION_SCOPE`. The lock does not help, because a crash releases
+ * it. Only a recorded value survives.
+ *
+ * Recording the mode alone would have been only half a fix: the `ALLOW_ONCE`
+ * binding names a report and a group set, and if those lived only on the
+ * application then a crash after the decision would leave the retry rebuilding
+ * them from the MUTABLE `report.json`, or asking the operator to remember the
+ * groups again. So the whole intended application is here, and a retry
+ * reconstructs the application entirely from the decision plus the preserved
+ * object.
+ *
+ * `expansion-chain.ts` enforces that the application matches this exactly,
+ * binding included, as `INTENDED_APPLICATION_MISMATCH`.
+ */
+export const IntendedApplicationSchema = z.discriminatedUnion("application", [
+  z.strictObject({ application: z.literal("EXPAND_SESSION_SCOPE") }),
+  z.strictObject({
+    application: z.literal("ALLOW_ONCE"),
+    allow_once: AllowOnceBindingSchema,
+  }),
+]);
+export type IntendedApplication = z.infer<typeof IntendedApplicationSchema>;
+
+// =============================================================================
 // The three events
 // =============================================================================
 
@@ -236,44 +345,15 @@ const DecisionEventSchema = z.strictObject({
    */
   reason_codes: nonEmptySortedUniqueReasonCodes,
   source: DecisionSourceSchema,
-});
-
-/**
- * What a one-time allowance actually permits.
- *
- * M 0.9.0 step 10a, and it closes a hole the earlier shape had: `ALLOW_ONCE`
- * was specified only by what it does NOT do, leave the later effective scope
- * unchanged, which never said what received the allowance. A reader could not
- * tell which changes had been waived.
- *
- * So it names them: the contribution it was granted against, and the exact
- * change groups within it. Those identities exist ONLY in a contribution, which
- * is written at `viberevert end`, so this binding is also what makes
- * `ALLOW_ONCE` a POST-SESSION waiver rather than a mid-session one. A
- * mid-session request has no groups to name, and is therefore applicable only
- * as `EXPAND_SESSION_SCOPE`.
- *
- * That is the useful reading rather than a concession. The agent left the
- * declared scope, the evaluation named exactly which groups did it, and this
- * waives those groups once without widening the envelope for anything else.
- */
-export const AllowOnceBindingSchema = z.strictObject({
   /**
-   * The exact evaluation whoever ran the command reviewed.
+   * Present IFF `decision` is `ALLOW`, enforced on the envelope below.
    *
-   * Without it the waiver would name groups without naming the analysis that
-   * identified them, so a reviewer could not reconstruct what they had in front
-   * of them. The operation that writes one verifies that this report belongs to
-   * the same session and the same initial authority, that its contribution
-   * digest matches the one below, and that every named group appears in it.
+   * A `DENY` is never applied, so an intended application on one would describe
+   * something that cannot happen. See `IntendedApplicationSchema` for why this
+   * carries the whole thing rather than only the mode.
    */
-  report_id: nonBlankString,
-  /** The contribution these groups belong to, by its persisted-byte digest. */
-  source_contribution_sha256: z.hash("sha256"),
-  /** The exact change groups the allowance covers. */
-  change_group_ids: nonEmptySortedUniqueStringArray,
+  intended_application: IntendedApplicationSchema.optional(),
 });
-export type AllowOnceBinding = z.infer<typeof AllowOnceBindingSchema>;
 
 const ApplicationEventSchema = z.strictObject({
   kind: z.literal("application"),
@@ -365,6 +445,17 @@ export const AuthorityExpansionEventSchema = z
       message:
         "reason_codes must contain exactly the one expansion.* code this source and decision require, and no other expansion.* code",
       path: ["event", "reason_codes"],
+    },
+  )
+  .refine(
+    (e) =>
+      e.event.kind !== "decision" ||
+      (e.event.decision === "ALLOW") === (e.event.intended_application !== undefined),
+    {
+      // A permitted expansion that does not say what it will do cannot be
+      // retried, and a refused one has nothing to do.
+      message: "intended_application is required on an ALLOW decision and forbidden on any other",
+      path: ["event", "intended_application"],
     },
   )
   .refine(

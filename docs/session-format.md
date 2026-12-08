@@ -22,6 +22,7 @@ behavior. `viberevert init` adds `.viberevert/` to your `.gitignore`.
 │   │   ├── manifest.json
 │   │   └── rollback/…                      # patches + tarballs (see below)
 │   ├── report.json                         # check report for this session
+│   ├── expansions/NNNN.json                # authority-expansion chain, one per record
 │   ├── rollback-dry-run-receipt.json       # whole-session preview
 │   ├── rollback-receipt.json               # whole-session apply
 │   ├── selective-rollback-dry-run-receipt.json   # selective preview
@@ -55,6 +56,7 @@ and migration discipline:
 | Session contribution | `…/contribution.json` | `SessionContributionFile` |
 | Rollback attempt marker | `…/rollbacks/<rb_ULID>/attempt.json` | `RollbackAttempt` |
 | Selective rollback receipt | `…/rollbacks/<rb_ULID>/receipt.json`, `…/selective-rollback-dry-run-receipt.json` | `SelectiveRollbackReceipt` |
+| Authority expansion event | `…/expansions/NNNN.json` | `AuthorityExpansionEvent` |
 
 Some structures are **nested inside** those files and never written on their
 own: a `ReportFile` contains a `SessionReport`, which contains `ChangedFile` and
@@ -247,11 +249,26 @@ not force a bump in the others.
 | Selective rollback receipt | `SELECTIVE_ROLLBACK_RECEIPT_SCHEMA_VERSION` | `1.1` |
 | Authority expansion event | `AUTHORITY_EXPANSION_SCHEMA_VERSION` | `1.0` |
 
-**One axis is declared but not yet produced: the authority expansion event.**
-Its schema ships in `@viberevert/session-format` so the format is defined and
-reviewable ahead of the command that will write it, which is why the directory
-layout and the file inventory above do not list it. The other seven all have
-producers today.
+**All eight axes now have producers.** The authority expansion event gained
+one in 0.9.0: `viberevert scope request` and `viberevert scope decide` write it,
+one record per file, under `.viberevert/sessions/<id>/expansions/`:
+
+```text
+.viberevert/sessions/<sess_ULID>/expansions/0001.json   request
+.viberevert/sessions/<sess_ULID>/expansions/0002.json   decision
+.viberevert/sessions/<sess_ULID>/expansions/0003.json   application
+```
+
+Four-digit zero padding, so lexical order is sequence order. A filename that
+does not match `NNNN.json` is **ignored** by the reader, which is what makes a
+leftover `*.tmp.<hex>` sibling inert after an interrupted publication. The
+directory comes into existence with the first record rather than at `init`, the
+same treatment `objects/` gets.
+
+A record is refused, not repaired, when it is not a regular file, when the
+sequence in its name is not the one inside it, when it names another session,
+when it binds to a different session-start authority, or when it does not parse.
+The last two are checked on **every read** rather than only at write time.
 
 It is **three records**, a request, a decision and an application. A decision is
 captured through the CLI and records its channel rather than a person, and a
@@ -259,6 +276,11 @@ project policy cannot decide an expansion at all: see
 [the scope contract](scope-contract.md#expanding-scope-mid-session). An
 `ALLOW_ONCE` application names the contribution and the exact change groups it
 waives, so it is a post-session waiver rather than a mid-session one.
+
+A decision carries the **complete** intended application, binding included,
+rather than just its mode. That is what lets a crash between the decision and
+its application resume from the decision record alone, without rereading a
+`report.json` that a later `check` may already have overwritten.
 
 > A previous revision of this section said "the last three axes are declared,
 > not yet produced". That was true when the 0.8.0 schemas landed and stopped

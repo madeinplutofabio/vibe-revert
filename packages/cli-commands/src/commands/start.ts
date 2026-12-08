@@ -23,6 +23,7 @@
 
 import {
   ActiveSessionLockVerificationFailedError,
+  ConcurrentOperationError,
   ConfigNotFoundError,
   ConfigParseError,
   ConfigValidationError,
@@ -36,7 +37,7 @@ import { Command, Option } from "clipanion";
 
 import { reportConfigDeprecations } from "../config-deprecation-report.js";
 import { truncateIdForDisplay } from "../format.js";
-import { ConcurrentOperationError } from "../locks.js";
+
 import {
   cliCapturedIntent,
   START_LOCK_REL,

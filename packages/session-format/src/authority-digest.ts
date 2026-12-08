@@ -52,7 +52,11 @@
 // that module's header already anticipated when it said it would not
 // canonicalize for you.
 
-import type { AuthorityExpansionEvent, ExpansionEvent } from "./authority-expansion.js";
+import type {
+  AuthorityExpansionEvent,
+  ExpansionEvent,
+  IntendedApplication,
+} from "./authority-expansion.js";
 import { type DigestDomain, domainSeparatedDigest } from "./domain-digest.js";
 import type { ResolvedProjectPolicy } from "./project-policy.js";
 import type { SessionScopeContract } from "./scope-contract.js";
@@ -280,12 +284,40 @@ export function projectPolicyDigest(policy: ResolvedProjectPolicy): string {
 // Expansion event
 // =============================================================================
 
+/**
+ * The four binding parts of an intended application, always four of them.
+ *
+ * Fixed arity with absent values framed as `null`, the same convention the
+ * application event's own optional binding already uses, so a decision's part
+ * count does not depend on which arm it carries.
+ */
+function intendedAllowOnceParts(intended: IntendedApplication | undefined): readonly string[] {
+  const binding = intended?.application === "ALLOW_ONCE" ? intended.allow_once : undefined;
+  return [
+    framedPart("decision.intended_application.allow_once.report_id", binding?.report_id ?? null),
+    framedPart(
+      "decision.intended_application.allow_once.source_report_sha256",
+      binding?.source_report_sha256 ?? null,
+    ),
+    framedPart(
+      "decision.intended_application.allow_once.source_contribution_sha256",
+      binding?.source_contribution_sha256 ?? null,
+    ),
+    framedPart(
+      "decision.intended_application.allow_once.change_group_ids",
+      binding?.change_group_ids ?? null,
+    ),
+  ];
+}
+
 function expansionEventPayloadParts(event: ExpansionEvent): readonly string[] {
   switch (event.kind) {
     case "request":
       return [
+        // M 0.9.0 step 10b removed `request.source.id` with the `agent` and
+        // `integration` arms that carried it. Same rule as the `decision.source`
+        // parts below: a part that is provably constant covers nothing.
         framedPart("request.source.kind", event.source.kind),
-        framedPart("request.source.id", event.source.id),
         framedPart("request.requested_at", event.requested_at),
         framedPart("request.base_effective_scope_digest", event.base_effective_scope_digest),
         framedPart("request.proposed_scope", scopeContractDigest(event.proposed_scope)),
@@ -302,6 +334,15 @@ function expansionEventPayloadParts(event: ExpansionEvent): readonly string[] {
         framedPart("decision.decision", event.decision),
         framedPart("decision.reason_codes", event.reason_codes),
         framedPart("decision.source.kind", event.source.kind),
+        // M 0.9.0 step 10b. The COMPLETE intended application is covered, not
+        // just its mode: a retry reconstructs the application from these parts
+        // alone, so a binding that could be edited without moving the digest
+        // would be a waiver anyone could widen between a crash and a resume.
+        framedPart(
+          "decision.intended_application.application",
+          event.intended_application?.application ?? null,
+        ),
+        ...intendedAllowOnceParts(event.intended_application),
       ];
     case "application":
       return [
@@ -312,6 +353,10 @@ function expansionEventPayloadParts(event: ExpansionEvent): readonly string[] {
         // authority: a record whose binding could be edited without moving the
         // digest would be a waiver anyone could widen.
         framedPart("application.allow_once.report_id", event.allow_once?.report_id ?? null),
+        framedPart(
+          "application.allow_once.source_report_sha256",
+          event.allow_once?.source_report_sha256 ?? null,
+        ),
         framedPart(
           "application.allow_once.source_contribution_sha256",
           event.allow_once?.source_contribution_sha256 ?? null,
@@ -343,10 +388,10 @@ export function expansionEventParts(event: AuthorityExpansionEvent): readonly st
 /**
  * Digest of a whole expansion event.
  *
- * ONE construction for all four event kinds, so `request_digest`,
- * `decision_digest` and `approval_digest` all reference values computed the same
- * way. The envelope is covered too, which is what makes a chain alteration
- * detectable rather than only a payload alteration.
+ * ONE construction for all three event kinds, so `request_digest` and
+ * `decision_digest` both reference values computed the same way. The envelope is
+ * covered too, which is what makes a chain alteration detectable rather than
+ * only a payload alteration.
  */
 export function expansionEventDigest(event: AuthorityExpansionEvent): string {
   return domainSeparatedDigest(EXPANSION_EVENT_DOMAIN, expansionEventParts(event));

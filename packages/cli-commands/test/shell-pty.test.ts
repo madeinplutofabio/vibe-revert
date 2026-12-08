@@ -6,6 +6,7 @@
 // deterministic, no live PTY / native PTY module / TTY / fs.
 
 import {
+  ConcurrentOperationError,
   type Config,
   ConfigNotFoundError,
   ConfigParseError,
@@ -50,7 +51,6 @@ import {
   type TerminalBridgeDisposeResult,
 } from "../src/commands/shell-pty.js";
 import { truncateIdForDisplay } from "../src/format.js";
-import { ConcurrentOperationError } from "../src/locks.js";
 import { EndSessionRaceError } from "../src/operations/end-session.js";
 import { START_LOCK_REL } from "../src/operations/start-session.js";
 import { RuntimeEnvInvalidError } from "../src/runtime-env.js";

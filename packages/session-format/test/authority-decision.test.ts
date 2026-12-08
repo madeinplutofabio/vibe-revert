@@ -10,16 +10,21 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  authorityViolationCandidacy,
   EVENT_CAPABILITY_TIMING,
   EVENT_ENFORCEMENT_EFFECT,
   type EventOutcome,
   type EventOutcomeKind,
   type EventSubjectKind,
+  GroupEvidenceSchema,
   IntegrityEventSchema,
+  REASON_CODES,
   REPORT_FILE_SCHEMA_VERSION,
   ReportFileSchema,
   SUBJECT_OUTCOME_CELLS,
   subjectPermitsOutcome,
+  VIOLATION_IMPLYING_CODES,
+  VIOLATION_NEUTRAL_SCOPE_CODES,
 } from "../src/index.js";
 
 const SESSION_ID = "sess_01JV8Y7W2M7AABCDEFGHJKMNPQ";
@@ -315,6 +320,12 @@ describe("the report wrapper binds its events", () => {
       report: INNER_REPORT,
       rule_provenance: [],
       integrity_events: [event()],
+      // M 0.9.0 step 10b: present IFF `integrity_events` is, so a report that
+      // was evaluated can always say what it was evaluated against.
+      authority_evaluation_binding: {
+        initial_authority_digest: DIGEST,
+        applied_authority_events: [],
+      },
       ...overrides,
     };
   }
@@ -328,8 +339,99 @@ describe("the report wrapper binds its events", () => {
   });
 
   it("accepts an ABSENT event list, which means no bound authority", () => {
-    const { integrity_events: _omitted, ...rest } = wrapper();
+    const {
+      integrity_events: _omitted,
+      authority_evaluation_binding: _alsoOmitted,
+      ...rest
+    } = wrapper();
     expect(ReportFileSchema.safeParse(rest).success).toBe(true);
+  });
+
+  it("refuses a binding with no events, and events with no binding", () => {
+    // The biconditional is what makes the three states exhaustive. Either half
+    // alone describes neither "no authority" nor "evaluated with no subjects".
+    const { authority_evaluation_binding: _omitted, ...eventsOnly } = wrapper();
+    expect(ReportFileSchema.safeParse(eventsOnly).success).toBe(false);
+    const { integrity_events: _alsoOmitted, ...bindingOnly } = wrapper();
+    expect(ReportFileSchema.safeParse(bindingOnly).success).toBe(false);
+  });
+
+  it("refuses an event whose governing_scope_digest differs from the binding", () => {
+    const governed = event({ governing_scope_digest: "f".repeat(64) });
+    expect(ReportFileSchema.safeParse(wrapper({ integrity_events: [governed] })).success).toBe(
+      false,
+    );
+  });
+
+  it("refuses a waived_by_sequence that names no applied event", () => {
+    const waived = event({
+      subject: {
+        kind: "change_groups",
+        groups: [
+          {
+            change_group_id: GROUP_A,
+            paths: [{ path: "docs/a.md", reason_codes: ["scope.path_outside_declared_scope"] }],
+            waived_by_sequence: 7,
+          },
+        ],
+      },
+    });
+    expect(ReportFileSchema.safeParse(wrapper({ integrity_events: [waived] })).success).toBe(false);
+  });
+
+  it("accepts a waived_by_sequence that names an applied event", () => {
+    const waived = event({
+      subject: {
+        kind: "change_groups",
+        groups: [
+          {
+            change_group_id: GROUP_A,
+            paths: [{ path: "docs/a.md", reason_codes: ["scope.path_outside_declared_scope"] }],
+            waived_by_sequence: 3,
+          },
+        ],
+      },
+    });
+    expect(
+      ReportFileSchema.safeParse(
+        wrapper({
+          integrity_events: [waived],
+          authority_evaluation_binding: {
+            initial_authority_digest: DIGEST,
+            applied_authority_events: [{ sequence: 3, event_digest: "a".repeat(64) }],
+          },
+        }),
+      ).success,
+    ).toBe(true);
+  });
+
+  it("refuses a waiver on a group the authority never faulted", () => {
+    // Waiving an unfaulted group waives nothing, so the record would be a claim
+    // with no subject. Enforced on the EVENT, which can see its own codes.
+    const waived = event({
+      reason_codes: ["scope.path_within_declared_scope"],
+      subject: {
+        kind: "change_groups",
+        groups: [
+          {
+            change_group_id: GROUP_A,
+            paths: [{ path: "docs/a.md", reason_codes: ["scope.path_within_declared_scope"] }],
+            waived_by_sequence: 3,
+          },
+        ],
+      },
+    });
+    expect(
+      ReportFileSchema.safeParse(
+        wrapper({
+          integrity_events: [waived],
+          authority_evaluation_binding: {
+            initial_authority_digest: DIGEST,
+            applied_authority_events: [{ sequence: 3, event_digest: "a".repeat(64) }],
+          },
+        }),
+      ).success,
+    ).toBe(false);
   });
 
   it("requires the contribution binding whenever the FIELD is present", () => {
@@ -389,5 +491,43 @@ describe("the report wrapper binds its events", () => {
     expect(
       ReportFileSchema.safeParse(wrapper({ integrity_events: [event(), budget] })).success,
     ).toBe(true);
+  });
+});
+
+describe("the violation-implying codes partition the scope namespace", () => {
+  it("classifies every scope.* code exactly once", () => {
+    // M 0.9.0 step 10b. `authorityViolationCandidacy` is the ONE derivation of
+    // "did the authority fault this group", used by the waiver writer and by the
+    // report schema. A code added to the registry later would silently fall
+    // outside it and a waiver check would quietly stop recognising it, so the
+    // two lists are asserted to partition `scope.*` exactly in both directions.
+    const scopeCodes = REASON_CODES.filter((code) => code.startsWith("scope."));
+    const classified = [...VIOLATION_IMPLYING_CODES, ...VIOLATION_NEUTRAL_SCOPE_CODES].sort();
+    expect(classified).toEqual([...scopeCodes].sort());
+    // And no code is in both.
+    for (const code of VIOLATION_IMPLYING_CODES) {
+      expect(VIOLATION_NEUTRAL_SCOPE_CODES).not.toContain(code);
+    }
+  });
+
+  it("answers from the stored codes, which is why classification is not stored", () => {
+    const faulted = {
+      change_group_id: GROUP_A,
+      paths: [{ path: "a", reason_codes: ["scope.path_protected" as const] }],
+    };
+    const clean = {
+      change_group_id: GROUP_A,
+      paths: [{ path: "a", reason_codes: ["scope.path_within_declared_scope" as const] }],
+    };
+    expect(authorityViolationCandidacy(GroupEvidenceSchema.parse(faulted))).toBe(true);
+    expect(authorityViolationCandidacy(GroupEvidenceSchema.parse(clean))).toBe(false);
+  });
+
+  it("answers false for a group with no codes at all, which is the no-scope case", () => {
+    const unclassified = {
+      change_group_id: GROUP_A,
+      paths: [{ path: "a", reason_codes: [] }],
+    };
+    expect(authorityViolationCandidacy(GroupEvidenceSchema.parse(unclassified))).toBe(false);
   });
 });

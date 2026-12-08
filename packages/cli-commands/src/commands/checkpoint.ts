@@ -31,6 +31,7 @@
 // suffix-counter semantics).
 
 import {
+  ConcurrentOperationError,
   ConfigNotFoundError,
   ConfigParseError,
   ConfigValidationError,
@@ -38,7 +39,6 @@ import {
 } from "@viberevert/core";
 import { Command, Option } from "clipanion";
 
-import { ConcurrentOperationError } from "../locks.js";
 import {
   CHECKPOINT_NAME_LOCK_REL,
   CheckpointNameCollisionError,

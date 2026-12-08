@@ -31,7 +31,7 @@
 // sweeps them. M B explicitly tolerates them.
 
 import { randomBytes } from "node:crypto";
-import { lstat, rename, writeFile } from "node:fs/promises";
+import { link, lstat, rename, unlink, writeFile } from "node:fs/promises";
 
 /**
  * Atomically write `data` to `targetPath`.
@@ -148,4 +148,78 @@ export async function quarantineFileAtomic(fromPath: string, destPath: string): 
     throw new Error(`quarantineFileAtomic: destination already exists: ${destPath}`);
   }
   await rename(fromPath, destPath);
+}
+
+/**
+ * Publish `data` at `targetPath`, failing if the destination already exists.
+ *
+ * M 0.9.0 step 10b. The authority-chain publication primitive, and it is
+ * deliberately NOT `writeFileAtomic`.
+ *
+ * ## Why `link` rather than `rename`
+ *
+ * `rename` REPLACES the destination on POSIX. `writeFileAtomic` relies on that,
+ * which is right for a file whose latest bytes win, and wrong for an append-only
+ * chain where every sequence number must be claimed exactly once.
+ * `renameDirAtomic` gets its no-replace property from the caller's lock plus
+ * ULID uniqueness, neither of which applies to a four-digit sequence file.
+ *
+ * `link(2)` and Windows `CreateHardLink` both FAIL when the destination exists,
+ * on every supported filesystem that has hard links. That is a real atomic
+ * no-replace publish rather than a pre-check plus a racy rename.
+ *
+ * ## The sequence, and what a crash leaves behind
+ *
+ *   1. Write a sibling temp with `flag: "wx"`.
+ *   2. The caller verifies the temp: bytes, schema, chain. That is why this
+ *      helper takes a `verify` callback instead of doing the write and the
+ *      publish in one unverified step.
+ *   3. `link(temp, target)`.
+ *   4. `unlink(temp)`.
+ *
+ * A crash before step 3 publishes nothing and leaves an inert temp name. A
+ * crash after step 3 leaves a VALID PUBLISHED FILE plus an inert temp name.
+ * Readers ignore the temp by name, so neither state is poisonous.
+ *
+ * ## Cleanup failure is not a publication failure
+ *
+ * Once `link` succeeds the file IS published, so a failing `unlink` must not be
+ * reported as unpublished. The result says `cleanup: "incomplete"` and names the
+ * path, and the caller surfaces that as a warning rather than an error. Losing
+ * that distinction would make a caller retry a publication that already
+ * happened, which on a chain means claiming the next sequence for a duplicate.
+ *
+ * @param verify Runs against the UNPUBLISHED temp path. Throwing aborts the
+ *   publication, leaving nothing at `targetPath`.
+ * @throws If `link` fails. `EEXIST` means the destination was claimed;
+ *   `EPERM`, `ENOSYS` and `EOPNOTSUPP` mean the filesystem has no hard links,
+ *   which the caller reports as an unsupported-filesystem refusal rather than
+ *   falling back to `rename`.
+ */
+export async function publishFileNoReplace(
+  targetPath: string,
+  data: Buffer | string,
+  verify: (tempPath: string) => Promise<void>,
+): Promise<{ readonly cleanup: "complete" | "incomplete"; readonly tempPath: string }> {
+  const tempPath = `${targetPath}.tmp.${randomBytes(8).toString("hex")}`;
+  await writeFile(tempPath, data, { flag: "wx" });
+
+  try {
+    await verify(tempPath);
+  } catch (err) {
+    // Nothing is published, so the temp is the only trace. Removed on a
+    // best-effort basis; a leftover is inert either way.
+    await unlink(tempPath).catch(() => {});
+    throw err;
+  }
+
+  await link(tempPath, targetPath);
+
+  // PUBLISHED from here on. Nothing below may turn into a publication failure.
+  try {
+    await unlink(tempPath);
+  } catch {
+    return { cleanup: "incomplete", tempPath };
+  }
+  return { cleanup: "complete", tempPath };
 }

@@ -80,7 +80,7 @@ function build(
 
 const request: PayloadFactory = () => ({
   kind: "request",
-  source: { kind: "agent", id: "claude" },
+  source: { kind: "cli" },
   requested_at: AT,
   base_effective_scope_digest: HEX_B,
   proposed_scope: CONTRACT,
@@ -92,7 +92,11 @@ const request: PayloadFactory = () => ({
  * M 0.9.0 step 10a: `WARN` and `REQUIRE_APPROVAL` are no longer producible, so
  * only ALLOW and DENY appear here. The schema refuses the other two outright.
  */
-function decision(requestIndex: number, value: "ALLOW" | "DENY"): PayloadFactory {
+function decision(
+  requestIndex: number,
+  value: "ALLOW" | "DENY",
+  mode: "ALLOW_ONCE" | "EXPAND_SESSION_SCOPE" = "EXPAND_SESSION_SCOPE",
+): PayloadFactory {
   return (digests) => ({
     kind: "decision",
     request_digest: digests[requestIndex] ?? HEX_A,
@@ -100,11 +104,22 @@ function decision(requestIndex: number, value: "ALLOW" | "DENY"): PayloadFactory
     decision: value,
     reason_codes: [value === "DENY" ? "expansion.cli_denied" : "expansion.cli_allowed"],
     source: { kind: "cli" },
+    // M 0.9.0 step 10b: an ALLOW carries the COMPLETE intended application, so
+    // a retry can rebuild the application from the decision alone.
+    ...(value === "ALLOW"
+      ? {
+          intended_application:
+            mode === "ALLOW_ONCE"
+              ? { application: "ALLOW_ONCE", allow_once: ALLOW_ONCE_BINDING }
+              : { application: "EXPAND_SESSION_SCOPE" },
+        }
+      : {}),
   });
 }
 
 const ALLOW_ONCE_BINDING = {
   report_id: SESSION,
+  source_report_sha256: "e".repeat(64),
   source_contribution_sha256: "d".repeat(64),
   change_group_ids: [`cg_${"1".repeat(64)}`],
 };
@@ -172,7 +187,11 @@ describe("the valid shapes", () => {
   });
 
   it("accepts ALLOW_ONCE, which the fold later skips", () => {
-    const chain = build([request, decision(0, "ALLOW"), application(1, "ALLOW_ONCE")]);
+    const chain = build([
+      request,
+      decision(0, "ALLOW", "ALLOW_ONCE"),
+      application(1, "ALLOW_ONCE"),
+    ]);
     expect(validateExpansionChain(chain).kind).toBe("valid");
   });
 
@@ -186,7 +205,12 @@ describe("input order is irrelevant", () => {
   it("validates a four-event chain identically under all 24 permutations", () => {
     // Two complete operations rather than one, so the permutation space still
     // has four events after M 0.9.0 step 10a removed the approval record.
-    const chain = build([request, decision(0, "ALLOW"), application(1, "ALLOW_ONCE"), request]);
+    const chain = build([
+      request,
+      decision(0, "ALLOW", "ALLOW_ONCE"),
+      application(1, "ALLOW_ONCE"),
+      request,
+    ]);
     const orders = permutations(chain);
     expect(orders.length).toBe(24);
     for (const order of orders) {
@@ -314,6 +338,38 @@ describe("decision couplings", () => {
   });
 });
 
+describe("the application must be what the decision intended", () => {
+  it("refuses an application whose MODE differs from the recorded intention", () => {
+    // The decision says EXPAND_SESSION_SCOPE; the application claims a waiver.
+    // Without this check a resumed application could be rebuilt as something
+    // the decision never authorized.
+    const chain = build([
+      request,
+      decision(0, "ALLOW", "EXPAND_SESSION_SCOPE"),
+      application(1, "ALLOW_ONCE"),
+    ]);
+    expectInvalid(chain, "INTENDED_APPLICATION_MISMATCH", 3);
+  });
+
+  it("refuses an application whose BINDING differs from the recorded intention", () => {
+    // Same mode, different group set. This is the case a mode-only check would
+    // have missed, and it is exactly how a resumed waiver could widen.
+    const widened: PayloadFactory = (digests) => ({
+      kind: "application",
+      decision_digest: digests[1] ?? HEX_A,
+      applied_at: AT,
+      application: "ALLOW_ONCE",
+      allow_once: {
+        ...ALLOW_ONCE_BINDING,
+        change_group_ids: [`cg_${"1".repeat(64)}`, `cg_${"2".repeat(64)}`],
+      },
+      resulting_effective_scope_digest: HEX_A,
+    });
+    const chain = build([request, decision(0, "ALLOW", "ALLOW_ONCE"), widened]);
+    expectInvalid(chain, "INTENDED_APPLICATION_MISMATCH", 3);
+  });
+});
+
 describe("timestamps are not consulted", () => {
   it("accepts a chain whose clock moved backward", () => {
     // An NTP correction must not become an authority failure.
@@ -324,6 +380,7 @@ describe("timestamps are not consulted", () => {
       decision: "ALLOW",
       reason_codes: ["expansion.cli_allowed"],
       source: { kind: "cli" },
+      intended_application: { application: "EXPAND_SESSION_SCOPE" },
     });
     const chain = build([request, backwards, application(1)]);
     expect(validateExpansionChain(chain).kind).toBe("valid");
