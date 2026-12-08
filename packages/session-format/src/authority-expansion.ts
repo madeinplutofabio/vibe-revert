@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Fabio Marcello Salvadori
 
-// Scope expansion, as FOUR separate chained events.
+// Scope expansion, as THREE separate chained events.
 //
 // M 0.9.0 step 0B.
 //
@@ -14,20 +14,23 @@
 // may affect more than one constant.
 //
 // =============================================================================
-// Why four events and not one record
+// Why separate events and not one record
 // =============================================================================
 //
-// An earlier draft bundled request, decision, approval and application into one
-// record with an optional approval field. That shape cannot represent a
-// `REQUIRE_APPROVAL` decision while the human has not answered yet, which is
-// the single most important state in the whole flow. It also reintroduced the
-// ambiguous-absence problem that the 0.8 selection discriminants exist to
-// remove: a missing approval could mean "not required" or "not yet given".
+// An earlier draft bundled the whole operation into one record with an optional
+// approval field. That shape could not represent a request nobody has answered
+// yet, which is the single most important state in the flow, and it
+// reintroduced the ambiguous-absence problem the 0.8 selection discriminants
+// exist to remove.
 //
 // So each event is its own record with its own sequence number and its own
-// predecessor digest. A pending approval is now simply a chain whose last event
-// is a `REQUIRE_APPROVAL` decision, and an interrupted application is a chain
-// whose last event is an approval.
+// predecessor digest. A PENDING request is simply a chain whose last event is a
+// request, and an interrupted application is a chain whose last event is a
+// decision.
+//
+// M 0.9.0 step 10a reduced this from four events to three. The approval record
+// existed to answer a `REQUIRE_APPROVAL` decision, which only a policy source
+// could produce, and that source was unsound. See `DecisionSourceSchema`.
 //
 // =============================================================================
 // Why the request carries a COMPLETE proposed contract
@@ -55,10 +58,14 @@
 
 import { z } from "zod";
 import { nonBlankString, SESSION_ID_REGEX, sha256ObjectRef } from "./atoms.js";
-import { PolicyDecisionSchema, ResolvedRuleProvenanceSchema } from "./policy-decision.js";
+import { PolicyDecisionSchema } from "./policy-decision.js";
 import type { ReasonCode } from "./reason-codes.js";
 import { EXPANSION_OUTCOME_CODES, nonEmptySortedUniqueReasonCodes } from "./reason-codes.js";
-import { persistedFreeText, SessionScopeContractSchema } from "./scope-contract.js";
+import {
+  nonEmptySortedUniqueStringArray,
+  persistedFreeText,
+  SessionScopeContractSchema,
+} from "./scope-contract.js";
 
 /**
  * Independent schema version for the authority-expansion artifact family.
@@ -116,14 +123,41 @@ export type ExpansionRequestSource = z.infer<typeof ExpansionRequestSourceSchema
 // =============================================================================
 
 /**
- * Who decided.
+ * Which CHANNEL captured the decision.
  *
- * A discriminated union rather than an optional rule field, so "no rule" is
- * never ambiguous between "a human decided" and "the rule was not recorded".
+ * ## The `policy_rule` arm is gone, and that closed a real hole
+ *
+ * M 0.9.0 step 10a. It carried a `ResolvedRuleProvenance`, and
+ * `expansion-chain.ts` recorded that step 10 owed it a check that the cited
+ * rule was present in the bound snapshot. That check was necessary and NOT
+ * sufficient, exactly as the initial-scope acceptance arm's was: no predicate
+ * in the project-policy vocabulary describes a PROPOSED CONTRACT. Every one of
+ * them describes a CHANGE, and the natural reading, whether a proposed pattern
+ * falls inside a rule's pattern, needs glob containment, which step 7
+ * established is decidable in principle and deliberately not implemented.
+ * String comparison or sample matching would be unsound.
+ *
+ * A CONFIGURED DEFAULT was considered as a replacement and rejected on the
+ * stronger objection: with no constraints on what a request may propose, an
+ * unconditional `ALLOW` default would authorize whatever contract the requester
+ * wrote, which is a blank cheque. Its only other capability, automatic denial,
+ * is redundant, because an undecided request cannot be applied and the flow
+ * therefore already fails closed.
+ *
+ * ## Why `cli` and not `user`
+ *
+ * It names the channel that captured the decision, not the person. Nothing
+ * authenticates whoever invoked the command, and an agent with shell access can
+ * invoke it, so a `user` arm would claim human provenance the record cannot
+ * support. The same discipline `SessionIntent.channel` already follows.
+ *
+ * The discriminant stays even with one member, so a later authenticated
+ * approval channel, a proposal-policy vocabulary with sound contract
+ * comparison, or a configured default with an EXPLICIT permitted expansion
+ * envelope arrives as an additive arm with the version bump that implies.
  */
 export const DecisionSourceSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("policy_rule"), rule: ResolvedRuleProvenanceSchema }),
-  z.strictObject({ kind: z.literal("user") }),
+  z.strictObject({ kind: z.literal("cli") }),
 ]);
 export type DecisionSource = z.infer<typeof DecisionSourceSchema>;
 
@@ -139,30 +173,27 @@ export interface ExpansionDecisionCell {
 }
 
 /**
- * All eight cells of source times decision, each either permitted with the one
+ * All four cells of source times decision, each either permitted with the one
  * code it requires or explicitly forbidden.
  *
  * Exported so a test can assert exhaustive coverage of the cross product rather
  * than spot-checking the cases someone remembered.
  *
- * A USER may only ALLOW or DENY. A human answering an expansion request either
- * permits it or does not; `WARN` and `REQUIRE_APPROVAL` are policy outcomes,
- * and a human emitting `REQUIRE_APPROVAL` would be requesting approval from
- * themselves.
+ * A CLI-captured decision may only ALLOW or DENY. Whoever answers an expansion
+ * request either permits it or does not. `WARN` and `REQUIRE_APPROVAL` are
+ * outcomes a POLICY produces about a change, and with no sound policy source
+ * for an expansion neither has a producer here: `REQUIRE_APPROVAL` in
+ * particular would mean the answerer requesting approval from themselves, and
+ * the state it was meant to represent is already a request with no decision.
+ *
+ * M 0.9.0 step 10a shrank this from eight cells to four with the `policy_rule`
+ * source. See `DecisionSourceSchema`.
  */
 export const EXPANSION_DECISION_CELLS: readonly ExpansionDecisionCell[] = [
-  { source_kind: "policy_rule", decision: "ALLOW", required_code: "expansion.policy_allowed" },
-  { source_kind: "policy_rule", decision: "WARN", required_code: "expansion.policy_allowed" },
-  {
-    source_kind: "policy_rule",
-    decision: "REQUIRE_APPROVAL",
-    required_code: "expansion.approval_required",
-  },
-  { source_kind: "policy_rule", decision: "DENY", required_code: "expansion.policy_denied" },
-  { source_kind: "user", decision: "ALLOW", required_code: "expansion.user_approved" },
-  { source_kind: "user", decision: "WARN", required_code: null },
-  { source_kind: "user", decision: "REQUIRE_APPROVAL", required_code: null },
-  { source_kind: "user", decision: "DENY", required_code: "expansion.user_refused" },
+  { source_kind: "cli", decision: "ALLOW", required_code: "expansion.cli_allowed" },
+  { source_kind: "cli", decision: "WARN", required_code: null },
+  { source_kind: "cli", decision: "REQUIRE_APPROVAL", required_code: null },
+  { source_kind: "cli", decision: "DENY", required_code: "expansion.cli_denied" },
 ];
 
 /** The code a cell requires, or null when the cell is forbidden entirely. */
@@ -177,7 +208,7 @@ export function requiredExpansionCode(
 }
 
 // =============================================================================
-// The four events
+// The three events
 // =============================================================================
 
 const RequestEventSchema = z.strictObject({
@@ -207,36 +238,71 @@ const DecisionEventSchema = z.strictObject({
   source: DecisionSourceSchema,
 });
 
-const ApprovalEventSchema = z.strictObject({
-  kind: z.literal("approval"),
-  decision_digest: sha256ObjectRef,
-  responded_at: isoTimestamp,
+/**
+ * What a one-time allowance actually permits.
+ *
+ * M 0.9.0 step 10a, and it closes a hole the earlier shape had: `ALLOW_ONCE`
+ * was specified only by what it does NOT do, leave the later effective scope
+ * unchanged, which never said what received the allowance. A reader could not
+ * tell which changes had been waived.
+ *
+ * So it names them: the contribution it was granted against, and the exact
+ * change groups within it. Those identities exist ONLY in a contribution, which
+ * is written at `viberevert end`, so this binding is also what makes
+ * `ALLOW_ONCE` a POST-SESSION waiver rather than a mid-session one. A
+ * mid-session request has no groups to name, and is therefore applicable only
+ * as `EXPAND_SESSION_SCOPE`.
+ *
+ * That is the useful reading rather than a concession. The agent left the
+ * declared scope, the evaluation named exactly which groups did it, and this
+ * waives those groups once without widening the envelope for anything else.
+ */
+export const AllowOnceBindingSchema = z.strictObject({
   /**
-   * The evidence itself. There are deliberately NO reason codes on this event:
-   * `reasonCodesForApproval` derives them, so there is no second stored copy to
-   * disagree with the outcome.
+   * The exact evaluation whoever ran the command reviewed.
+   *
+   * Without it the waiver would name groups without naming the analysis that
+   * identified them, so a reviewer could not reconstruct what they had in front
+   * of them. The operation that writes one verifies that this report belongs to
+   * the same session and the same initial authority, that its contribution
+   * digest matches the one below, and that every named group appears in it.
    */
-  outcome: z.enum(["granted", "refused"]),
+  report_id: nonBlankString,
+  /** The contribution these groups belong to, by its persisted-byte digest. */
+  source_contribution_sha256: z.hash("sha256"),
+  /** The exact change groups the allowance covers. */
+  change_group_ids: nonEmptySortedUniqueStringArray,
 });
+export type AllowOnceBinding = z.infer<typeof AllowOnceBindingSchema>;
 
 const ApplicationEventSchema = z.strictObject({
   kind: z.literal("application"),
   decision_digest: sha256ObjectRef,
-  /**
-   * Present IFF the referenced decision was `REQUIRE_APPROVAL`. That coupling
-   * needs the referenced decision, so it is enforced by the chain validator
-   * rather than here.
-   */
-  approval_digest: sha256ObjectRef.optional(),
   applied_at: isoTimestamp,
   application: ExpansionApplicationSchema,
+  /**
+   * Present IFF `application` is `ALLOW_ONCE`, enforced on the envelope below.
+   *
+   * `EXPAND_SESSION_SCOPE` needs no binding: it moves the effective scope, and
+   * the resulting digest below says what it moved to.
+   */
+  allow_once: AllowOnceBindingSchema.optional(),
   resulting_effective_scope_digest: sha256ObjectRef,
 });
 
+/**
+ * THREE events, not four.
+ *
+ * M 0.9.0 step 10a removed the approval record with the `policy_rule` decision
+ * source that was its only reason to exist. An approval answered a
+ * `REQUIRE_APPROVAL` decision, which only a policy could produce, and with no
+ * sound policy source the state it represented, a decision awaiting a human,
+ * is simply A REQUEST WITH NO DECISION. The chain already represents that, so
+ * keeping a separate record would have been a second spelling of one state.
+ */
 export const ExpansionEventSchema = z.discriminatedUnion("kind", [
   RequestEventSchema,
   DecisionEventSchema,
-  ApprovalEventSchema,
   ApplicationEventSchema,
 ]);
 export type ExpansionEvent = z.infer<typeof ExpansionEventSchema>;
@@ -299,6 +365,29 @@ export const AuthorityExpansionEventSchema = z
       message:
         "reason_codes must contain exactly the one expansion.* code this source and decision require, and no other expansion.* code",
       path: ["event", "reason_codes"],
+    },
+  )
+  .refine(
+    (e) =>
+      e.event.kind !== "application" ||
+      e.event.application !== "ALLOW_ONCE" ||
+      e.event.allow_once !== undefined,
+    {
+      // A one-time allowance that names nothing permits nothing identifiable.
+      message: "an ALLOW_ONCE application must carry its allow_once binding",
+      path: ["event", "allow_once"],
+    },
+  )
+  .refine(
+    (e) =>
+      e.event.kind !== "application" ||
+      e.event.application === "ALLOW_ONCE" ||
+      e.event.allow_once === undefined,
+    {
+      // And the converse, so the binding cannot sit on an application it does not
+      // describe: EXPAND_SESSION_SCOPE moves the envelope for everything.
+      message: "allow_once is permitted only on an ALLOW_ONCE application",
+      path: ["event", "allow_once"],
     },
   );
 export type AuthorityExpansionEvent = z.infer<typeof AuthorityExpansionEventSchema>;

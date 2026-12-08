@@ -378,6 +378,7 @@ export {
 // The expansion request source (M 0.9.0 step 7: moved and renamed out of
 // scope-contract.ts, whose initial-scope proposal no longer exists).
 export type {
+  AllowOnceBinding,
   AuthorityExpansionEvent,
   AuthorityExpansionSchemaVersion,
   DecisionSource,
@@ -387,6 +388,7 @@ export type {
   ExpansionRequestSource,
 } from "./authority-expansion.js";
 export {
+  AllowOnceBindingSchema,
   AUTHORITY_EXPANSION_EVENT_KEYS,
   AUTHORITY_EXPANSION_SCHEMA_VERSION,
   AuthorityExpansionEventSchema,
@@ -404,6 +406,13 @@ export {
   AuthoritySnapshotSchema,
   initialAuthorityDigest,
 } from "./authority-snapshot.js";
+// M 0.9.0 step 10a: the effective scope, derived from the initial contract plus
+// the accepted expansion chain. Never stored.
+export type { EffectiveScopeFold, EffectiveScopeFoldInvalidReason } from "./effective-scope.js";
+export {
+  EFFECTIVE_SCOPE_FOLD_INVALID_REASONS,
+  foldEffectiveScope,
+} from "./effective-scope.js";
 // Chain coherence: the couplings one record cannot enforce.
 export type {
   ExpansionChainInvalidReason,
@@ -454,7 +463,6 @@ export {
   nonEmptySortedUniqueReasonCodes,
   REASON_CODES,
   ReasonCodeSchema,
-  reasonCodesForApproval,
   sortedUniqueReasonCodes,
 } from "./reason-codes.js";
 // The scope contract, its atoms, and the proposal/acceptance split.

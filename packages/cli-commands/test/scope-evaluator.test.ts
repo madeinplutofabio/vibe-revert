@@ -165,7 +165,7 @@ function authority(input: {
             },
             ...(input.scope.limits !== undefined ? { limits: toLimits(input.scope.limits) } : {}),
           },
-          acceptance: { kind: "user_declared" as const, authorized_at: "2026-05-04T10:30:00Z" },
+          acceptance: { kind: "config_declared" as const, authorized_at: "2026-05-04T10:30:00Z" },
         };
   const policy =
     input.rules === undefined

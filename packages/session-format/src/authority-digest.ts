@@ -292,41 +292,34 @@ function expansionEventPayloadParts(event: ExpansionEvent): readonly string[] {
         framedPart("request.reason", event.reason ?? null),
       ];
     case "decision":
+      // M 0.9.0 step 10a removed the four `decision.source.rule_*` parts with
+      // the `policy_rule` source they described. They could only ever be null
+      // once a CLI-captured decision was the single source, and a part that is
+      // provably constant covers nothing.
       return [
         framedPart("decision.request_digest", event.request_digest),
         framedPart("decision.decided_at", event.decided_at),
         framedPart("decision.decision", event.decision),
         framedPart("decision.reason_codes", event.reason_codes),
         framedPart("decision.source.kind", event.source.kind),
-        framedPart(
-          "decision.source.rule_id",
-          event.source.kind === "policy_rule" ? event.source.rule.rule_id : null,
-        ),
-        framedPart(
-          "decision.source.rule_origin",
-          event.source.kind === "policy_rule" ? event.source.rule.origin : null,
-        ),
-        framedPart(
-          "decision.source.rule_layer",
-          event.source.kind === "policy_rule" ? event.source.rule.layer : null,
-        ),
-        framedPart(
-          "decision.source.rule_priority",
-          event.source.kind === "policy_rule" ? event.source.rule.priority : null,
-        ),
-      ];
-    case "approval":
-      return [
-        framedPart("approval.decision_digest", event.decision_digest),
-        framedPart("approval.responded_at", event.responded_at),
-        framedPart("approval.outcome", event.outcome),
       ];
     case "application":
       return [
         framedPart("application.decision_digest", event.decision_digest),
-        framedPart("application.approval_digest", event.approval_digest ?? null),
         framedPart("application.applied_at", event.applied_at),
         framedPart("application.application", event.application),
+        // The one-time allowance is COVERED, because what it permits is
+        // authority: a record whose binding could be edited without moving the
+        // digest would be a waiver anyone could widen.
+        framedPart("application.allow_once.report_id", event.allow_once?.report_id ?? null),
+        framedPart(
+          "application.allow_once.source_contribution_sha256",
+          event.allow_once?.source_contribution_sha256 ?? null,
+        ),
+        framedPart(
+          "application.allow_once.change_group_ids",
+          event.allow_once?.change_group_ids ?? null,
+        ),
         framedPart(
           "application.resulting_effective_scope_digest",
           event.resulting_effective_scope_digest,

@@ -52,7 +52,7 @@ function snapshot(overrides: Record<string, unknown> = {}): Record<string, unkno
   return {
     scope: {
       contract: CONTRACT,
-      acceptance: { kind: "user_declared", authorized_at: AT },
+      acceptance: { kind: "config_declared", authorized_at: AT },
     },
     scope_digest: CONTRACT_DIGEST,
     ...overrides,
@@ -130,7 +130,7 @@ describe("the digests are stored AND reverified on parse", () => {
         contract: SessionScopeContractSchema.parse({
           paths: { allowed: ["**"], denied: [], protected: [] },
         }),
-        acceptance: { kind: "user_declared", authorized_at: AT },
+        acceptance: { kind: "config_declared", authorized_at: AT },
       },
     });
     expect(AuthoritySnapshotSchema.safeParse(tampered).success).toBe(false);
@@ -197,7 +197,7 @@ describe("no acceptance can cite a policy rule (M 0.9.0 step 7)", () => {
     expect(AuthoritySnapshotSchema.safeParse(snapshot()).success).toBe(true);
     expect(
       AuthoritySnapshotSchema.safeParse({
-        scope: { contract: CONTRACT, acceptance: { kind: "user_declared", authorized_at: AT } },
+        scope: { contract: CONTRACT, acceptance: { kind: "config_declared", authorized_at: AT } },
         scope_digest: CONTRACT_DIGEST,
       }).success,
     ).toBe(true);
@@ -239,7 +239,7 @@ describe("the initial authority digest", () => {
       snapshot({
         scope: {
           contract: CONTRACT,
-          acceptance: { kind: "user_declared", authorized_at: "2026-12-01T00:00:00Z" },
+          acceptance: { kind: "config_declared", authorized_at: "2026-12-01T00:00:00Z" },
         },
       }),
     );

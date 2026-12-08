@@ -16,7 +16,9 @@
 // rather than describing it.
 
 import { describe, expect, it } from "vitest";
-
+// Package-internal on purpose: not barrel-exported, so a test reaches it by
+// module path, which is this repository's convention for internals.
+import { initialAuthorityParts } from "../src/authority-snapshot.js";
 import {
   AUTHORITY_EXPANSION_EVENT_KEYS,
   AUTHORITY_SNAPSHOT_COVERAGE,
@@ -95,7 +97,7 @@ const POLICY = ResolvedProjectPolicySchema.parse({
 const SNAPSHOT = AuthoritySnapshotSchema.parse({
   scope: {
     contract: CONTRACT_FULL,
-    acceptance: { kind: "user_declared", authorized_at: AT },
+    acceptance: { kind: "config_declared", authorized_at: AT },
   },
   scope_digest: scopeContractDigest(CONTRACT_FULL),
   policy: POLICY,
@@ -114,6 +116,66 @@ const EVENT_REQUEST = AuthorityExpansionEventSchema.parse({
     base_effective_scope_digest: HEX_B,
     proposed_scope: CONTRACT_FULL,
     reason: "the fix needs a workflow change",
+  },
+});
+
+/**
+ * A DECISION and both APPLICATION shapes.
+ *
+ * M 0.9.0 step 10a added these, and the gap they close is worth recording: the
+ * pinned vector above covers a REQUEST, whose payload parts this step did not
+ * touch, so the decision and application payloads had NO vector at all. Their
+ * parts changed in this very commit and nothing failed, which is exactly how a
+ * digest construction drifts unnoticed.
+ */
+const EVENT_DECISION = AuthorityExpansionEventSchema.parse({
+  schema_version: "1.0",
+  session_id: SESSION_A,
+  sequence: 2,
+  previous_event_digest: HEX_B,
+  initial_authority_digest: HEX_A,
+  event: {
+    kind: "decision",
+    request_digest: HEX_B,
+    decided_at: AT,
+    decision: "ALLOW",
+    reason_codes: ["expansion.cli_allowed"],
+    source: { kind: "cli" },
+  },
+});
+
+const EVENT_APPLICATION_EXPAND = AuthorityExpansionEventSchema.parse({
+  schema_version: "1.0",
+  session_id: SESSION_A,
+  sequence: 3,
+  previous_event_digest: HEX_B,
+  initial_authority_digest: HEX_A,
+  event: {
+    kind: "application",
+    decision_digest: HEX_B,
+    applied_at: AT,
+    application: "EXPAND_SESSION_SCOPE",
+    resulting_effective_scope_digest: HEX_A,
+  },
+});
+
+const EVENT_APPLICATION_ONCE = AuthorityExpansionEventSchema.parse({
+  schema_version: "1.0",
+  session_id: SESSION_A,
+  sequence: 3,
+  previous_event_digest: HEX_B,
+  initial_authority_digest: HEX_A,
+  event: {
+    kind: "application",
+    decision_digest: HEX_B,
+    applied_at: AT,
+    application: "ALLOW_ONCE",
+    allow_once: {
+      report_id: SESSION_A,
+      source_contribution_sha256: "d".repeat(64),
+      change_group_ids: [`cg_${"1".repeat(64)}`],
+    },
+    resulting_effective_scope_digest: HEX_A,
   },
 });
 
@@ -169,25 +231,81 @@ describe("fixed vectors", () => {
   });
 
   it("pins the initial-authority digest", () => {
-    // M 0.9.0 step 7 RECOMPUTED this vector and the two-session one below,
-    // because the CONSTRUCTION changed: `initialAuthorityDigest` went from ten
-    // parts to five when `acceptance.proposal_digest` and the four
-    // `accepting_rule_*` parts stopped being reachable by any acceptance arm.
+    // RECOMPUTED TWICE, for two different reasons, and the distinction is the
+    // point of pinning it at all.
     //
-    // FOUR CONTROLS prove nothing else moved, and all four stayed
-    // byte-identical across this commit: both scope-contract vectors above, the
-    // project-policy vector below, and the expansion-event vector. None of them
-    // reads an acceptance, so a change in any of them would have meant the
-    // narrowing reached further than intended.
+    // M 0.9.0 step 7 moved it because the CONSTRUCTION changed:
+    // `initialAuthorityDigest` went from ten parts to five when
+    // `acceptance.proposal_digest` and the four `accepting_rule_*` parts
+    // stopped being reachable by any acceptance arm.
+    //
+    // M 0.9.0 step 10a moved it again because a COVERED VALUE changed:
+    // `acceptance.kind` is covered, and `user_declared` was renamed
+    // `config_declared`. The construction is untouched, which the part count
+    // asserted below proves, so this movement is attributable to the rename
+    // alone.
+    //
+    // THE CONTROLS prove nothing else moved. Both scope-contract vectors above
+    // and the project-policy vector below stayed byte-identical across step
+    // 10a: none of them reads an acceptance. The expansion-event vectors moved
+    // deliberately and separately, by their own part counts.
     expect(initialAuthorityDigest(SESSION_A, SNAPSHOT)).toBe(
-      "1292a1fc6dbd183affe51480fff1d47efe4eb1eb40f6af2a37087075b2998b78",
+      "c303797a4bdbdac481af7380e7515b8f11338b2cd43991106c0ebae6e2d0e583",
     );
+  });
+
+  it("keeps the initial-authority PART COUNT at five across the rename", () => {
+    // The structural control for the movement above. A renamed value must not
+    // be mistaken for a changed construction, and the only way to tell them
+    // apart after the fact is to assert the shape separately from the bytes.
+    expect(initialAuthorityParts(SESSION_A, SNAPSHOT)).toHaveLength(5);
+    expect(initialAuthorityParts(SESSION_A, SNAPSHOT).join("|")).toContain("config_declared");
   });
 
   it("pins the expansion-event digest", () => {
     expect(expansionEventDigest(EVENT_REQUEST)).toBe(
       "ff3d99e2f312d2586f389122c5348254da8382c6cb3692b8e33ce1db765ae89b",
     );
+  });
+
+  it("pins the DECISION and both APPLICATION digests, which had no vector", () => {
+    // These three moved in M 0.9.0 step 10a: the decision lost four
+    // `source.rule_*` parts with the `policy_rule` source they described, and
+    // the application lost `approval_digest` and gained the two `allow_once`
+    // parts. A one-time allowance is authority, so what it permits is covered:
+    // a binding that could be edited without moving the digest would be a
+    // waiver anyone could widen.
+    expect(expansionEventDigest(EVENT_DECISION)).toBe(
+      "45f5b1db371f8d8cc4534b8e9ede75698509d69ecec6ff72a2d06414de9a8e5f",
+    );
+    expect(expansionEventDigest(EVENT_APPLICATION_EXPAND)).toBe(
+      "804091e750497d2b98f42fa89dd201c68a510b564fa66e42e4192e2fb4c1be13",
+    );
+    expect(expansionEventDigest(EVENT_APPLICATION_ONCE)).toBe(
+      "f35ef35ef4b566faa82cf34e4afc1f281cd6c0cbc543a43b7b44c5bce747ddb5",
+    );
+    // And the two application modes are distinguishable, which the binding is
+    // what guarantees.
+    expect(expansionEventDigest(EVENT_APPLICATION_ONCE)).not.toBe(
+      expansionEventDigest(EVENT_APPLICATION_EXPAND),
+    );
+  });
+
+  it("pins the PART COUNT per event kind, so a digest move is attributable", () => {
+    // The structural control, and the one that survives a vector
+    // recomputation. Six envelope parts in every case, plus the payload's.
+    expect(expansionEventParts(EVENT_REQUEST)).toHaveLength(12);
+    expect(expansionEventParts(EVENT_DECISION)).toHaveLength(11);
+    expect(expansionEventParts(EVENT_APPLICATION_EXPAND)).toHaveLength(13);
+    expect(expansionEventParts(EVENT_APPLICATION_ONCE)).toHaveLength(13);
+    // No part names a rule or an approval any more.
+    for (const part of [
+      ...expansionEventParts(EVENT_DECISION),
+      ...expansionEventParts(EVENT_APPLICATION_ONCE),
+    ]) {
+      expect(part).not.toContain("rule_");
+      expect(part).not.toContain("approval");
+    }
   });
 });
 
@@ -221,7 +339,7 @@ describe("domain separation", () => {
     const a = initialAuthorityDigest(SESSION_A, SNAPSHOT);
     const b = initialAuthorityDigest(SESSION_B, SNAPSHOT);
     expect(a).not.toBe(b);
-    expect(b).toBe("bb25d0ab579f42d939ac9b08ea9d62f8f6b06db28884ca24a504d39f6fd7069a");
+    expect(b).toBe("3134a8a2d079c1a7c61677ac1db0f14704924ea3b2b132745704a8d4dc8c0360");
   });
 });
 

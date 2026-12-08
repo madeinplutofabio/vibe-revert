@@ -21,7 +21,7 @@
 // session": what is per session is the BINDING, not the authoring.
 //
 // =============================================================================
-// What `user_declared` claims, and what it does not
+// What `config_declared` claims, and what it does not
 // =============================================================================
 //
 // Arriving through this key records that the contract came through the

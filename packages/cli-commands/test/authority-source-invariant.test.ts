@@ -267,7 +267,7 @@ describe("without a bound authority, none is manufactured from live config", () 
       "scope_digest",
       "policy_digest",
       "acceptance",
-      "user_declared",
+      "config_declared",
     ]) {
       expect(raw, forbidden).not.toContain(forbidden);
     }

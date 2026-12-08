@@ -41,7 +41,7 @@
 //
 // M 0.9.0 step 7 made the argument STRONGER by deleting the proposal type.
 // An agent-proposed scope is not representable in the 0.9 vocabulary at all,
-// and the only acceptance that exists is `user_declared`. So locked decision 1
+// and the only acceptance that exists is `config_declared`. So locked decision 1
 // is not merely unreachable through a code path: there is no value to route.
 // `ScopeAcceptanceSchema` carries the full reasoning, including why leaving the
 // unsafe arm unproduced was insufficient given that `core.startSession` is a
@@ -476,7 +476,15 @@ export const SESSION_SCOPE_CONTRACT_KEYS: readonly string[] = Object.keys(
  * identically and a future arm turns this back into a union. That is a schema
  * change and it carries the version bump it needs.
  *
- * ## What `user_declared` claims, and what it does not
+ * ## What `config_declared` claims, and what it does not
+ *
+ * M 0.9.0 step 10a RENAMED this from `user_declared`. The header already said
+ * it was not proof of human authorship, and that was the problem: persisted
+ * machine vocabulary should not need a caveat to undo its ordinary meaning. A
+ * reader who sees `user_declared` and never reads this paragraph concludes
+ * something the record cannot support. `config_declared` says what is actually
+ * known. The authority-bearing `1.1` session shape has not shipped, so this was
+ * the last cheap point to correct it.
  *
  * It records that the contract arrived through the project's own configuration
  * rather than as an agent proposal. It is NOT proof a human authored it: an
@@ -490,7 +498,7 @@ export const SESSION_SCOPE_CONTRACT_KEYS: readonly string[] = Object.keys(
  * configuration-supplied timestamp could backdate the binding.
  */
 export const ScopeAcceptanceSchema = z.strictObject({
-  kind: z.literal("user_declared"),
+  kind: z.literal("config_declared"),
   authorized_at: z.iso.datetime({ offset: true, precision: 0 }),
 });
 export type ScopeAcceptance = z.infer<typeof ScopeAcceptanceSchema>;

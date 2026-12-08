@@ -244,7 +244,7 @@ Two records:
 | Route | Surface | Acceptance recorded |
 |---|---|---|
 | Zero configuration | nothing declared | none; the session records no scope |
-| User provided | `session_scope` in `.viberevert.yml` | `user_declared` |
+| User provided | `session_scope` in `.viberevert.yml` | `config_declared` |
 
 **Integration-proposed scope is not in 0.9.** An earlier design had a project
 policy rule accept an agent's proposal. That was removed because it was unsound,
@@ -274,13 +274,19 @@ language semantics and an automata-style inclusion algorithm. String comparison
 or sample matching would be unsound. Either route adds new schema arms and a
 version bump.
 
-### What `user_declared` claims, and what it does not
+### What `config_declared` claims, and what it does not
 
 It records that the contract arrived **through the project's own configuration
 rather than as an agent proposal**. It is **not proof a human authored it**: an
 agent with write access can edit `.viberevert.yml` before `start`. The same
 limit as the capture channel on session intent, for the same reason, and 1.0's
 trust anchor owns the difference.
+
+> **Renamed from `user_declared`** in 0.9 development. The caveat above was
+> always documented, which is exactly why the name had to go: persisted machine
+> vocabulary should not need a paragraph to undo its ordinary meaning. The
+> authority-bearing session shape has not shipped, so nothing on disk carries
+> the old spelling.
 
 `authorized_at` is **the time this configuration was bound for the session**,
 not the time anything was authored. It comes from the starting operation's
@@ -329,11 +335,25 @@ field or a contribution facet, plus the artifact version bumps that implies.
 Expansion is a **recorded operation evaluated through the normal policy
 decision model**, not a grant. Requesting it is not authorization.
 
-It is persisted as four separate chained records: a **request**, a **decision**,
-an **approval** where one was required, and an **application**. They are separate
-so that a decision awaiting a human answer is representable, and so that an
-approval's absence is never ambiguous between "not required" and "not yet
-given".
+It is persisted as three separate chained records: a **request**, a
+**decision**, and an **application**. They are separate so that a request
+nobody has answered yet is representable, which is the state that matters most.
+
+**A decision is captured through the CLI, and only the CLI.** The source is
+recorded as `cli`, which names the channel rather than a person: nothing
+authenticates whoever ran the command, so the record does not claim human
+authorship. A **project policy cannot decide an expansion**, and that is a
+soundness limit rather than an omission. Every predicate in the
+[policy vocabulary](project-policy-contract.md) describes a **change**; a
+request proposes a **contract**; and deciding whether a proposed pattern falls
+inside a rule's pattern needs glob containment, which this product deliberately
+does not implement. See [ADR 0011](adr/0011-no-policy-decided-expansion.md).
+
+**A pending request fails closed.** An application must reference a decision,
+so a request nobody answered cannot move anything. That is why no automatic
+denial is needed, and it is why a blanket automatic approval was rejected: with
+nothing constraining what a request may propose, it would have authorized
+whatever contract the requester wrote.
 
 A request carries the **complete proposed contract** plus the effective scope it
 was computed against, not a list of paths. Two reasons: a path list cannot
@@ -344,13 +364,32 @@ An application is either:
 
 | Application | Effect |
 |---|---|
-| `ALLOW_ONCE` | Authorizes that one bound request. Later effective scope is unchanged |
+| `ALLOW_ONCE` | Waives exactly the change groups it names, in the contribution it names. The effective scope is unchanged |
 | `EXPAND_SESSION_SCOPE` | Moves the effective scope for the rest of the session |
+
+**`ALLOW_ONCE` names what it permits**, as a contribution digest plus the exact
+change groups. Saying only that it leaves the effective scope unchanged would
+describe what it does not do and never say which changes were waived.
+
+Those identities exist only in a contribution, which `viberevert end` writes, so
+`ALLOW_ONCE` is a **post-session waiver**: the agent left the declared scope, the
+evaluation named exactly which groups did it, and this waives those groups once
+without widening the envelope for anything else. A request made mid-session has
+no groups to name and can only be applied as `EXPAND_SESSION_SCOPE`.
 
 **The effective scope is derived, never stored.** It is recomputed from the
 application-frozen initial scope plus the accepted `EXPAND_SESSION_SCOPE`
 applications. A stored effective scope would be a second freely rewritable
 authority, which is the failure this design exists to prevent.
+
+Three rules are enforced on **every read**, not only when a record is written,
+so a record that slipped past a writer is still refused:
+
+| Rule | Why |
+|---|---|
+| A request's recorded base must be the effective scope that was actually in force when it applied | Two requests built against the same base cannot both apply: the second one went stale the moment the first moved the envelope, and applying both would silently discard the first expansion |
+| `EXPAND_SESSION_SCOPE` must record the digest of the verified proposed scope | The record states its own result, so a disagreement is detectable rather than assumed |
+| `ALLOW_ONCE` must record the digest of the scope it did not move | Makes "the envelope is unchanged" a checked property rather than a comment |
 
 **Timestamps are descriptive. Sequence numbers and record digests establish
 order.** A chain whose clock moved backward between two records is still valid;

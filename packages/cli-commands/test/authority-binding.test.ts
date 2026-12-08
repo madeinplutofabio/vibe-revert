@@ -201,11 +201,11 @@ describe("authorized_at comes from the ONE operation clock", () => {
     expect(state.started_at).toBe(FIXED_NOW);
   });
 
-  it("records user_declared and nothing else", async () => {
+  it("records config_declared and nothing else", async () => {
     await writeConfig(SCOPE_YAML);
     await run(StartCommand, "start");
     const { state } = await readSession();
-    expect(state.authority_snapshot?.scope?.acceptance.kind).toBe("user_declared");
+    expect(state.authority_snapshot?.scope?.acceptance.kind).toBe("config_declared");
     expect(Object.keys(state.authority_snapshot?.scope?.acceptance ?? {}).sort()).toEqual([
       "authorized_at",
       "kind",

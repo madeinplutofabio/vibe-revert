@@ -26,7 +26,6 @@ import {
   REASON_CODES,
   type ReasonCode,
   ReasonCodeSchema,
-  reasonCodesForApproval,
   SCOPE_CONSTRAINT_FIELDS,
 } from "../src/index.js";
 
@@ -172,28 +171,34 @@ describe("expansion outcome codes", () => {
     );
   });
 
-  it("cover the five outcomes a decision or an approval can express", () => {
+  it("cover the two outcomes a decision can express", () => {
+    // CORRECTED in M 0.9.0 step 10a, from five. Three codes required a
+    // POLICY-decided expansion, and that source was unsound: no predicate in
+    // the vocabulary describes a proposed contract, and the natural reading
+    // needs glob containment, which this project has deliberately not
+    // implemented. `expansion.approval_required` went with them, because the
+    // state it named is now simply a request with no decision.
+    //
+    // The two survivors are named for the CHANNEL that captured the decision
+    // rather than for a person: nothing authenticates whoever ran the command.
     expect([...EXPANSION_OUTCOME_CODES].sort()).toEqual([
-      "expansion.approval_required",
-      "expansion.policy_allowed",
-      "expansion.policy_denied",
-      "expansion.user_approved",
-      "expansion.user_refused",
+      "expansion.cli_allowed",
+      "expansion.cli_denied",
     ]);
   });
-});
 
-describe("approval evidence is derived, not stored", () => {
-  it("maps each outcome to the corresponding user code", () => {
-    expect(reasonCodesForApproval("granted")).toEqual(["expansion.user_approved"]);
-    expect(reasonCodesForApproval("refused")).toEqual(["expansion.user_refused"]);
-  });
-
-  it("returns registered codes", () => {
-    for (const outcome of ["granted", "refused"] as const) {
-      for (const code of reasonCodesForApproval(outcome)) {
-        expect(CODES).toContain(code);
-      }
+  it("have no code for an outcome nothing can produce", () => {
+    // The anti-rot direction. A reinstated `policy_*` or `approval_required`
+    // code would be vocabulary with no producer, which this release has now
+    // deleted four times.
+    for (const absent of [
+      "expansion.policy_allowed",
+      "expansion.policy_denied",
+      "expansion.approval_required",
+      "expansion.user_approved",
+      "expansion.user_refused",
+    ]) {
+      expect(CODES, absent).not.toContain(absent);
     }
   });
 });

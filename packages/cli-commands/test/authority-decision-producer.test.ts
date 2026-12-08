@@ -70,7 +70,7 @@ const AUTHORITY_DIGEST = initialAuthorityDigest(SESSION_ID, SNAPSHOT);
 const SCOPE_ONLY_SNAPSHOT = AuthoritySnapshotSchema.parse({
   scope: {
     contract: SCOPE_CONTRACT,
-    acceptance: { kind: "user_declared", authorized_at: NOW },
+    acceptance: { kind: "config_declared", authorized_at: NOW },
   },
   scope_digest: SCOPE_DIGEST,
 });

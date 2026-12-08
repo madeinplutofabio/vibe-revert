@@ -299,7 +299,7 @@ describe("an agent-proposed scope is NOT REPRESENTABLE (M 0.9.0 step 7)", () => 
     expect(
       AuthoritativeScopeSchema.safeParse({
         contract: CONTRACT,
-        acceptance: { kind: "user_declared", authorized_at: AT },
+        acceptance: { kind: "config_declared", authorized_at: AT },
         source: { kind: "agent", id: "claude" },
       }).success,
     ).toBe(false);
@@ -309,16 +309,16 @@ describe("an agent-proposed scope is NOT REPRESENTABLE (M 0.9.0 step 7)", () => 
     expect(
       AuthoritativeScopeSchema.safeParse({
         contract: CONTRACT,
-        acceptance: { kind: "user_declared", authorized_at: AT },
+        acceptance: { kind: "config_declared", authorized_at: AT },
       }).success,
     ).toBe(true);
   });
 });
 
 describe("ScopeAcceptance is narrowed to one arm (M 0.9.0 step 7)", () => {
-  it("accepts user_declared", () => {
+  it("accepts config_declared", () => {
     expect(
-      ScopeAcceptanceSchema.safeParse({ kind: "user_declared", authorized_at: AT }).success,
+      ScopeAcceptanceSchema.safeParse({ kind: "config_declared", authorized_at: AT }).success,
     ).toBe(true);
   });
 
@@ -358,7 +358,7 @@ describe("ScopeAcceptance is narrowed to one arm (M 0.9.0 step 7)", () => {
     ).toBe(false);
     expect(
       ScopeAcceptanceSchema.safeParse({
-        kind: "user_declared",
+        kind: "config_declared",
         authorized_at: AT,
         proposal_digest: "a".repeat(64),
       }).success,
@@ -366,15 +366,15 @@ describe("ScopeAcceptance is narrowed to one arm (M 0.9.0 step 7)", () => {
   });
 
   it("still records authorized_at, because the acceptance is an EVENT", () => {
-    expect(ScopeAcceptanceSchema.safeParse({ kind: "user_declared" }).success).toBe(false);
+    expect(ScopeAcceptanceSchema.safeParse({ kind: "config_declared" }).success).toBe(false);
   });
 
   it("keeps the kind discriminant so a future arm is a union again", () => {
     // Not cosmetic. A reader switches on `kind` today exactly as it will when a
     // pre-start acceptance mechanism adds an arm, and that addition is a schema
     // change carrying its own version bump.
-    const parsed = ScopeAcceptanceSchema.parse({ kind: "user_declared", authorized_at: AT });
-    expect(parsed.kind).toBe("user_declared");
+    const parsed = ScopeAcceptanceSchema.parse({ kind: "config_declared", authorized_at: AT });
+    expect(parsed.kind).toBe("config_declared");
     expect(Object.keys(parsed).sort()).toEqual(["authorized_at", "kind"]);
   });
 });

@@ -47,7 +47,7 @@ describe("the four-row absence matrix", () => {
     const snapshot = resolveAuthoritySnapshot(config({ session_scope: SCOPE }), AT);
     expect(snapshot).toBeDefined();
     expect(Object.keys(snapshot ?? {}).sort()).toEqual(["scope", "scope_digest"]);
-    expect(snapshot?.scope?.acceptance).toEqual({ kind: "user_declared", authorized_at: AT });
+    expect(snapshot?.scope?.acceptance).toEqual({ kind: "config_declared", authorized_at: AT });
   });
 
   it("writes policy only", () => {
@@ -186,7 +186,7 @@ describe("authorized_at comes from the operation clock, never from config", () =
     expect(
       ConfigSchema.safeParse({
         version: 1,
-        session_scope: { ...SCOPE, acceptance: { kind: "user_declared", authorized_at: AT } },
+        session_scope: { ...SCOPE, acceptance: { kind: "config_declared", authorized_at: AT } },
       }).success,
     ).toBe(false);
   });
@@ -201,9 +201,9 @@ describe("authorized_at comes from the operation clock, never from config", () =
 });
 
 describe("the only acceptance that exists", () => {
-  it("is user_declared, and the resolver emits nothing else", () => {
+  it("is config_declared, and the resolver emits nothing else", () => {
     const snapshot = resolveAuthoritySnapshot(config({ session_scope: SCOPE }), AT);
-    expect(snapshot?.scope?.acceptance.kind).toBe("user_declared");
+    expect(snapshot?.scope?.acceptance.kind).toBe("config_declared");
     expect(Object.keys(snapshot?.scope?.acceptance ?? {}).sort()).toEqual([
       "authorized_at",
       "kind",
@@ -215,7 +215,7 @@ describe("the only acceptance that exists", () => {
     // form for a proposal or for a policy acceptance, and the schema refuses an
     // attempt rather than relying on the resolver not to produce one.
     expect(
-      ScopeAcceptanceSchema.safeParse({ kind: "user_declared", authorized_at: AT }).success,
+      ScopeAcceptanceSchema.safeParse({ kind: "config_declared", authorized_at: AT }).success,
     ).toBe(true);
     expect(
       ScopeAcceptanceSchema.safeParse({

@@ -151,11 +151,11 @@ export const AUTHORITY_SNAPSHOT_KEYS: readonly string[] =
  * events.
  *
  * `acceptance.kind` is covered although it is provably constant while
- * `user_declared` is the only arm, and that is a forward-compatibility choice
+ * `config_declared` is the only arm, and that is a forward-compatibility choice
  * rather than a placeholder. Covering the discriminant now means a digest
  * computed today stays valid when a second arm lands; dropping it would mean
  * re-adding the part later, which would move EVERY existing digest including
- * the `user_declared` ones. A digest covering a field that is written is not a
+ * the `config_declared` ones. A digest covering a field that is written is not a
  * placeholder. Vocabulary with no producer is, which is what step 7 removed.
  *
  * ## Five parts, down from ten
@@ -164,13 +164,42 @@ export const AUTHORITY_SNAPSHOT_KEYS: readonly string[] =
  * `accepting_rule_*` parts: no remaining acceptance arm can carry either, so
  * they were five parts that could only ever be `null`.
  */
-export function initialAuthorityDigest(sessionId: string, snapshot: AuthoritySnapshot): string {
+/**
+ * The parts the initial-authority digest covers.
+ *
+ * PACKAGE-INTERNAL and deliberately NOT barrel-exported, though it is exported
+ * from this module so a direct package test can reach it. A test-support helper
+ * must not become a permanent consumer API by accident: `initialAuthorityDigest`
+ * is the authority a consumer binds to, and exposing its parts would invite
+ * someone to rebuild the digest themselves.
+ */
+export function initialAuthorityParts(
+  sessionId: string,
+  snapshot: AuthoritySnapshot,
+): readonly string[] {
   const acceptance = snapshot.scope?.acceptance;
-  return domainSeparatedDigest(AUTHORITY_SNAPSHOT_DOMAIN, [
+  return [
     framedPart("session_id", sessionId),
     framedPart("scope_digest", snapshot.scope_digest ?? null),
     framedPart("acceptance.kind", acceptance?.kind ?? null),
     framedPart("acceptance.authorized_at", acceptance?.authorized_at ?? null),
     framedPart("policy_digest", snapshot.policy_digest ?? null),
-  ]);
+  ];
+}
+
+/**
+ * The digest over those parts.
+ *
+ * Split from the parts in M 0.9.0 step 10a, mirroring
+ * `scopeContractParts` / `scopeContractDigest`, so a test can assert the SHAPE
+ * separately from the bytes. That mattered immediately: renaming
+ * `acceptance.kind` from `user_declared` to `config_declared` moved this digest
+ * without changing its construction, and the only way to tell a renamed VALUE
+ * from a changed CONSTRUCTION after the fact is to pin both.
+ */
+export function initialAuthorityDigest(sessionId: string, snapshot: AuthoritySnapshot): string {
+  return domainSeparatedDigest(
+    AUTHORITY_SNAPSHOT_DOMAIN,
+    initialAuthorityParts(sessionId, snapshot),
+  );
 }

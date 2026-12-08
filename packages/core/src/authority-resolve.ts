@@ -90,7 +90,7 @@ import { resolveSessionScopeContract } from "./session-scope-input.js";
  *
  * Its meaning is THE TIME THIS CONFIGURATION WAS BOUND FOR THE SESSION. It is
  * not the time a human authored anything, and the acceptance it lands in,
- * `user_declared`, makes the same narrower claim: the contract arrived through
+ * `config_declared`, makes the same narrower claim: the contract arrived through
  * the project's own configuration rather than as an agent proposal.
  */
 export function resolveAuthoritySnapshot(
@@ -108,7 +108,7 @@ export function resolveAuthoritySnapshot(
       ? undefined
       : {
           contract: resolveSessionScopeContract(scopeInput),
-          acceptance: { kind: "user_declared" as const, authorized_at: authorizedAt },
+          acceptance: { kind: "config_declared" as const, authorized_at: authorizedAt },
         };
   const policy = policyInput === undefined ? undefined : resolveProjectPolicy(policyInput);
 

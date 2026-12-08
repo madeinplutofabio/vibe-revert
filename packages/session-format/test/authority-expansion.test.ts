@@ -16,6 +16,7 @@ import {
   AuthorityExpansionEventSchema,
   EXPANSION_DECISION_CELLS,
   ExpansionApplicationSchema,
+  ExpansionEventSchema,
   PolicyDecisionSchema,
   requiredExpansionCode,
 } from "../src/index.js";
@@ -29,13 +30,6 @@ const SESSION = "sess_01HZZZZZZZZZZZZZZZZZZZZZZZ";
 const CONTRACT = {
   paths: { allowed: ["src/**"], denied: [], protected: [] },
 };
-
-const PROVENANCE = {
-  rule_id: "ci.protect",
-  origin: "local_project",
-  layer: "project",
-  priority: 0,
-} as const;
 
 function envelope(event: Record<string, unknown>, overrides: Record<string, unknown> = {}) {
   return {
@@ -57,7 +51,7 @@ const REQUEST = {
 };
 
 function decisionEvent(
-  sourceKind: "policy_rule" | "user",
+  sourceKind: "cli",
   decision: string,
   reasonCodes: readonly string[],
 ): Record<string, unknown> {
@@ -67,8 +61,7 @@ function decisionEvent(
     decided_at: AT,
     decision,
     reason_codes: reasonCodes,
-    source:
-      sourceKind === "policy_rule" ? { kind: "policy_rule", rule: PROVENANCE } : { kind: "user" },
+    source: { kind: sourceKind },
   };
 }
 
@@ -182,8 +175,15 @@ describe("the request event", () => {
   });
 });
 
-describe("the eight decision cells, exhaustively", () => {
-  const SOURCES = ["policy_rule", "user"] as const;
+describe("the four decision cells, exhaustively", () => {
+  // CORRECTED in M 0.9.0 step 10a, from eight. The `policy_rule` source was
+  // UNSOUND: no predicate in the project-policy vocabulary describes a proposed
+  // CONTRACT, and the natural reading needs glob containment, which this
+  // project deliberately does not implement. A configured default was
+  // considered and rejected on the stronger objection: with nothing
+  // constraining what a request may propose, an unconditional ALLOW would
+  // authorize whatever contract the requester wrote.
+  const SOURCES = ["cli"] as const;
   const DECISIONS = PolicyDecisionSchema.options;
 
   it("declares exactly the cross product, with no cell unspecified", () => {
@@ -197,13 +197,15 @@ describe("the eight decision cells, exhaustively", () => {
     expect(keys.length).toBe(new Set(keys).size);
   });
 
-  it("forbids exactly the two user cells that are policy outcomes", () => {
-    // A human answering a request either permits it or does not. A human
-    // emitting REQUIRE_APPROVAL would be requesting approval from themselves.
+  it("forbids exactly the two cells that are policy outcomes", () => {
+    // Whoever answers a request either permits it or does not. `WARN` and
+    // `REQUIRE_APPROVAL` are outcomes a POLICY produces about a change, and
+    // with no sound policy source for an expansion neither has a producer. The
+    // state REQUIRE_APPROVAL named is now simply a request with no decision.
     const forbidden = EXPANSION_DECISION_CELLS.filter((c) => c.required_code === null).map(
       (c) => `${c.source_kind}/${c.decision}`,
     );
-    expect(forbidden.sort()).toEqual(["user/REQUIRE_APPROVAL", "user/WARN"]);
+    expect(forbidden.sort()).toEqual(["cli/REQUIRE_APPROVAL", "cli/WARN"]);
   });
 
   it.each(EXPANSION_DECISION_CELLS)("enforces $source_kind / $decision", ({
@@ -229,7 +231,7 @@ describe("the decision event carries EXACTLY one expansion outcome code", () => 
   it("accepts the required code alone", () => {
     expect(
       AuthorityExpansionEventSchema.safeParse(
-        envelope(decisionEvent("policy_rule", "DENY", ["expansion.policy_denied"])),
+        envelope(decisionEvent("cli", "DENY", ["expansion.cli_denied"])),
       ).success,
     ).toBe(true);
   });
@@ -239,9 +241,7 @@ describe("the decision event carries EXACTLY one expansion outcome code", () => 
     // as it evaluated.
     expect(
       AuthorityExpansionEventSchema.safeParse(
-        envelope(
-          decisionEvent("policy_rule", "DENY", ["expansion.policy_denied", "scope.path_protected"]),
-        ),
+        envelope(decisionEvent("cli", "DENY", ["expansion.cli_denied", "scope.path_protected"])),
       ).success,
     ).toBe(true);
   });
@@ -252,12 +252,7 @@ describe("the decision event carries EXACTLY one expansion outcome code", () => 
     // about one decision.
     expect(
       AuthorityExpansionEventSchema.safeParse(
-        envelope(
-          decisionEvent("policy_rule", "ALLOW", [
-            "expansion.policy_allowed",
-            "expansion.policy_denied",
-          ]),
-        ),
+        envelope(decisionEvent("cli", "ALLOW", ["expansion.cli_allowed", "expansion.cli_denied"])),
       ).success,
     ).toBe(false);
   });
@@ -265,12 +260,12 @@ describe("the decision event carries EXACTLY one expansion outcome code", () => 
   it("refuses the wrong expansion code for the cell", () => {
     expect(
       AuthorityExpansionEventSchema.safeParse(
-        envelope(decisionEvent("policy_rule", "DENY", ["expansion.policy_allowed"])),
+        envelope(decisionEvent("cli", "DENY", ["expansion.cli_allowed"])),
       ).success,
     ).toBe(false);
     expect(
       AuthorityExpansionEventSchema.safeParse(
-        envelope(decisionEvent("user", "ALLOW", ["expansion.policy_allowed"])),
+        envelope(decisionEvent("cli", "ALLOW", ["expansion.cli_denied"])),
       ).success,
     ).toBe(false);
   });
@@ -278,53 +273,49 @@ describe("the decision event carries EXACTLY one expansion outcome code", () => 
   it("refuses no expansion code at all", () => {
     expect(
       AuthorityExpansionEventSchema.safeParse(
-        envelope(decisionEvent("policy_rule", "ALLOW", ["policy.rule_matched"])),
+        envelope(decisionEvent("cli", "ALLOW", ["policy.rule_matched"])),
       ).success,
     ).toBe(false);
   });
 
-  it("requires approval_required for a REQUIRE_APPROVAL decision", () => {
-    expect(
-      AuthorityExpansionEventSchema.safeParse(
-        envelope(decisionEvent("policy_rule", "REQUIRE_APPROVAL", ["expansion.approval_required"])),
-      ).success,
-    ).toBe(true);
+  it("REFUSES a REQUIRE_APPROVAL decision outright", () => {
+    // It has no producer: the cell is forbidden, so no code can satisfy it.
+    for (const codes of [["expansion.cli_allowed"], ["policy.rule_matched"]]) {
+      expect(
+        AuthorityExpansionEventSchema.safeParse(
+          envelope(decisionEvent("cli", "REQUIRE_APPROVAL", codes)),
+        ).success,
+      ).toBe(false);
+    }
   });
 });
 
-describe("the approval event", () => {
-  const APPROVAL = {
-    kind: "approval",
-    decision_digest: HEX_B,
-    responded_at: AT,
-    outcome: "granted",
-  };
-
-  it("accepts granted and refused", () => {
-    expect(AuthorityExpansionEventSchema.safeParse(envelope(APPROVAL)).success).toBe(true);
-    expect(
-      AuthorityExpansionEventSchema.safeParse(envelope({ ...APPROVAL, outcome: "refused" }))
-        .success,
-    ).toBe(true);
-  });
-
-  it("stores NO reason codes", () => {
-    // `reasonCodesForApproval` derives them. A stored copy is a second
-    // serialization of one fact that could disagree with the outcome.
+describe("there is no approval record", () => {
+  it("REFUSES one", () => {
+    // REMOVED in M 0.9.0 step 10a with the policy source that was its only
+    // reason to exist. An approval answered a `REQUIRE_APPROVAL` decision,
+    // which only a policy could produce.
     expect(
       AuthorityExpansionEventSchema.safeParse(
-        envelope({ ...APPROVAL, reason_codes: ["expansion.user_approved"] }),
+        envelope({
+          kind: "approval",
+          decision_digest: HEX_B,
+          responded_at: AT,
+          outcome: "granted",
+        }),
       ).success,
     ).toBe(false);
   });
 
-  it("is its own record, so a pending approval is representable", () => {
-    // A REQUIRE_APPROVAL decision with no approval event after it is exactly
-    // "awaiting the human", and the bundled design could not express it.
-    const pending = AuthorityExpansionEventSchema.safeParse(
-      envelope(decisionEvent("policy_rule", "REQUIRE_APPROVAL", ["expansion.approval_required"])),
-    );
+  it("and a PENDING request is still representable, which is what it was for", () => {
+    // The state the approval record existed to express is now simply a chain
+    // whose last event is a request. Nothing was lost by deleting the record.
+    const pending = AuthorityExpansionEventSchema.safeParse(envelope(REQUEST));
     expect(pending.success).toBe(true);
+  });
+
+  it("exposes exactly three event kinds", () => {
+    expect(ExpansionEventSchema.options.length).toBe(3);
   });
 });
 
@@ -337,24 +328,64 @@ describe("the application event", () => {
     resulting_effective_scope_digest: HEX_A,
   };
 
+  const ALLOW_ONCE = {
+    report_id: SESSION,
+    source_contribution_sha256: "d".repeat(64),
+    change_group_ids: [`cg_${"1".repeat(64)}`],
+  };
+
   it("accepts both application modes", () => {
     expect(AuthorityExpansionEventSchema.safeParse(envelope(APPLICATION)).success).toBe(true);
     expect(
       AuthorityExpansionEventSchema.safeParse(
-        envelope({ ...APPLICATION, application: "ALLOW_ONCE" }),
+        envelope({ ...APPLICATION, application: "ALLOW_ONCE", allow_once: ALLOW_ONCE }),
       ).success,
     ).toBe(true);
     expect(ExpansionApplicationSchema.options).toEqual(["ALLOW_ONCE", "EXPAND_SESSION_SCOPE"]);
   });
 
-  it("allows an approval reference, whose PRESENCE rule is the chain's to enforce", () => {
-    // The record cannot see the decision it references, so "present iff
-    // REQUIRE_APPROVAL" lives in `validateExpansionChain`. Asserted here so the
-    // division of labour is explicit rather than assumed.
+  it("REFUSES an approval reference, which no longer exists", () => {
     expect(
       AuthorityExpansionEventSchema.safeParse(envelope({ ...APPLICATION, approval_digest: HEX_A }))
         .success,
+    ).toBe(false);
+  });
+
+  it("requires ALLOW_ONCE to name what it permits", () => {
+    // The hole this closes: ALLOW_ONCE used to be specified only by what it
+    // does NOT do, leave the effective scope unchanged, which never said which
+    // changes were waived.
+    expect(
+      AuthorityExpansionEventSchema.safeParse(
+        envelope({ ...APPLICATION, application: "ALLOW_ONCE" }),
+      ).success,
+    ).toBe(false);
+    expect(
+      AuthorityExpansionEventSchema.safeParse(
+        envelope({ ...APPLICATION, application: "ALLOW_ONCE", allow_once: ALLOW_ONCE }),
+      ).success,
     ).toBe(true);
+  });
+
+  it("REFUSES the binding on an EXPAND_SESSION_SCOPE application", () => {
+    // The converse, so a binding cannot sit on an application it does not
+    // describe: expanding the envelope applies to everything, not to a list.
+    expect(
+      AuthorityExpansionEventSchema.safeParse(envelope({ ...APPLICATION, allow_once: ALLOW_ONCE }))
+        .success,
+    ).toBe(false);
+  });
+
+  it("requires the binding to name at least one change group", () => {
+    expect(
+      AuthorityExpansionEventSchema.safeParse(
+        envelope({
+          ...APPLICATION,
+          application: "ALLOW_ONCE",
+          allow_once: { ...ALLOW_ONCE, change_group_ids: [] },
+        }),
+      ).success,
+    ).toBe(false);
   });
 
   it("requires the resulting effective-scope digest", () => {
@@ -370,7 +401,7 @@ describe("timestamps are descriptive", () => {
     const backwards = AuthorityExpansionEventSchema.safeParse(
       envelope(
         {
-          ...decisionEvent("policy_rule", "ALLOW", ["expansion.policy_allowed"]),
+          ...decisionEvent("cli", "ALLOW", ["expansion.cli_allowed"]),
           decided_at: "2020-01-01T00:00:00Z",
         },
         { sequence: 2, previous_event_digest: HEX_B },

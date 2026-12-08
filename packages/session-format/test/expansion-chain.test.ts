@@ -36,13 +36,6 @@ const OTHER_SESSION = "sess_01HZZZZZZZZZZZZZZZZZZZZZZY";
 
 const CONTRACT = { paths: { allowed: ["db/**", "src/**"], denied: [], protected: [] } };
 
-const PROVENANCE = {
-  rule_id: "scope.expand",
-  origin: "local_project",
-  layer: "project",
-  priority: 0,
-} as const;
-
 /** A payload built from the digests of the events already in the chain. */
 type PayloadFactory = (digests: readonly string[]) => Record<string, unknown>;
 
@@ -93,46 +86,39 @@ const request: PayloadFactory = () => ({
   proposed_scope: CONTRACT,
 });
 
-function decision(
-  requestIndex: number,
-  value: "ALLOW" | "WARN" | "REQUIRE_APPROVAL" | "DENY",
-): PayloadFactory {
-  const code =
-    value === "DENY"
-      ? "expansion.policy_denied"
-      : value === "REQUIRE_APPROVAL"
-        ? "expansion.approval_required"
-        : "expansion.policy_allowed";
+/**
+ * A decision, always CLI-captured.
+ *
+ * M 0.9.0 step 10a: `WARN` and `REQUIRE_APPROVAL` are no longer producible, so
+ * only ALLOW and DENY appear here. The schema refuses the other two outright.
+ */
+function decision(requestIndex: number, value: "ALLOW" | "DENY"): PayloadFactory {
   return (digests) => ({
     kind: "decision",
     request_digest: digests[requestIndex] ?? HEX_A,
     decided_at: AT,
     decision: value,
-    reason_codes: [code],
-    source: { kind: "policy_rule", rule: PROVENANCE },
+    reason_codes: [value === "DENY" ? "expansion.cli_denied" : "expansion.cli_allowed"],
+    source: { kind: "cli" },
   });
 }
 
-function approval(decisionIndex: number, outcome: "granted" | "refused"): PayloadFactory {
-  return (digests) => ({
-    kind: "approval",
-    decision_digest: digests[decisionIndex] ?? HEX_A,
-    responded_at: AT,
-    outcome,
-  });
-}
+const ALLOW_ONCE_BINDING = {
+  report_id: SESSION,
+  source_contribution_sha256: "d".repeat(64),
+  change_group_ids: [`cg_${"1".repeat(64)}`],
+};
 
 function application(
   decisionIndex: number,
-  approvalIndex?: number,
   mode: "ALLOW_ONCE" | "EXPAND_SESSION_SCOPE" = "EXPAND_SESSION_SCOPE",
 ): PayloadFactory {
   return (digests) => ({
     kind: "application",
     decision_digest: digests[decisionIndex] ?? HEX_A,
-    ...(approvalIndex === undefined ? {} : { approval_digest: digests[approvalIndex] ?? HEX_A }),
     applied_at: AT,
     application: mode,
+    ...(mode === "ALLOW_ONCE" ? { allow_once: ALLOW_ONCE_BINDING } : {}),
     resulting_effective_scope_digest: HEX_A,
   });
 }
@@ -166,8 +152,8 @@ function expectInvalid(
   exercised.add(reason);
 }
 
-describe("the two valid shapes", () => {
-  it("accepts request, ALLOW decision, application with no approval", () => {
+describe("the valid shapes", () => {
+  it("accepts request, ALLOW decision, application", () => {
     const chain = build([request, decision(0, "ALLOW"), application(1)]);
     const result = validateExpansionChain(chain);
     expect(result.kind).toBe("valid");
@@ -176,29 +162,17 @@ describe("the two valid shapes", () => {
     }
   });
 
-  it("accepts request, REQUIRE_APPROVAL, granted approval, application", () => {
-    const chain = build([
-      request,
-      decision(0, "REQUIRE_APPROVAL"),
-      approval(1, "granted"),
-      application(1, 2),
-    ]);
-    expect(validateExpansionChain(chain).kind).toBe("valid");
-  });
-
-  it("accepts a chain that STOPS at a pending approval", () => {
-    // The state the bundled single-record design could not represent at all.
-    const chain = build([request, decision(0, "REQUIRE_APPROVAL")]);
-    expect(validateExpansionChain(chain).kind).toBe("valid");
-  });
-
-  it("accepts a WARN decision proceeding to application", () => {
-    const chain = build([request, decision(0, "WARN"), application(1)]);
+  it("accepts a chain that STOPS at a PENDING REQUEST", () => {
+    // The state the approval record used to express. M 0.9.0 step 10a removed
+    // that record, and nothing was lost: a request nobody has answered is a
+    // chain whose last event is a request, and it cannot be applied because an
+    // application must reference a decision.
+    const chain = build([request]);
     expect(validateExpansionChain(chain).kind).toBe("valid");
   });
 
   it("accepts ALLOW_ONCE, which the fold later skips", () => {
-    const chain = build([request, decision(0, "ALLOW"), application(1, undefined, "ALLOW_ONCE")]);
+    const chain = build([request, decision(0, "ALLOW"), application(1, "ALLOW_ONCE")]);
     expect(validateExpansionChain(chain).kind).toBe("valid");
   });
 
@@ -210,12 +184,9 @@ describe("the two valid shapes", () => {
 
 describe("input order is irrelevant", () => {
   it("validates a four-event chain identically under all 24 permutations", () => {
-    const chain = build([
-      request,
-      decision(0, "REQUIRE_APPROVAL"),
-      approval(1, "granted"),
-      application(1, 2),
-    ]);
+    // Two complete operations rather than one, so the permutation space still
+    // has four events after M 0.9.0 step 10a removed the approval record.
+    const chain = build([request, decision(0, "ALLOW"), application(1, "ALLOW_ONCE"), request]);
     const orders = permutations(chain);
     expect(orders.length).toBe(24);
     for (const order of orders) {
@@ -322,70 +293,17 @@ describe("decision couplings", () => {
     expectInvalid(chain, "APPLICATION_AFTER_DENY", 3);
   });
 
-  it("refuses an application with no approval when one was required", () => {
-    const chain = build([request, decision(0, "REQUIRE_APPROVAL"), application(1)]);
-    expectInvalid(chain, "MISSING_APPROVAL_FOR_APPLICATION", 3);
-  });
-
-  it("refuses an approval reference when the decision asked for none", () => {
-    const chain = build([request, decision(0, "ALLOW"), approval(1, "granted"), application(1, 2)]);
-    // The approval itself is refused first, at sequence 3, because answering a
-    // decision that asked for nothing is the earlier incoherence.
-    expectInvalid(chain, "APPROVAL_FOR_NON_APPROVAL_DECISION", 3);
-  });
-
-  it("refuses an approval reference on an ALLOW application", () => {
-    // Built so the approval answers a REQUIRE_APPROVAL decision, while the
-    // application points at a different, ALLOW decision and still carries the
-    // approval digest.
-    const chain = build([
-      request,
-      decision(0, "REQUIRE_APPROVAL"),
-      approval(1, "granted"),
-      request,
-      decision(3, "ALLOW"),
-      application(4, 2),
-    ]);
-    expectInvalid(chain, "UNEXPECTED_APPROVAL_FOR_APPLICATION", 6);
-  });
-
-  it("refuses an application after a REFUSED approval", () => {
-    const chain = build([
-      request,
-      decision(0, "REQUIRE_APPROVAL"),
-      approval(1, "refused"),
-      application(1, 2),
-    ]);
-    expectInvalid(chain, "APPLICATION_AFTER_REFUSED_APPROVAL", 4);
-  });
-
-  it("refuses an approval granted for a DIFFERENT decision", () => {
-    // Without this, one granted approval could authorize an application of an
-    // unrelated decision.
-    const chain = build([
-      request,
-      decision(0, "REQUIRE_APPROVAL"),
-      approval(1, "granted"),
-      request,
-      decision(3, "REQUIRE_APPROVAL"),
-      application(4, 2),
-    ]);
-    expectInvalid(chain, "APPROVAL_DIGEST_DECISION_MISMATCH", 6);
-  });
-
   it("refuses a second decision for one request", () => {
     const chain = build([request, decision(0, "ALLOW"), decision(0, "DENY")]);
     expectInvalid(chain, "DUPLICATE_DECISION_FOR_REQUEST", 3);
   });
 
-  it("refuses a second approval for one decision", () => {
-    const chain = build([
-      request,
-      decision(0, "REQUIRE_APPROVAL"),
-      approval(1, "granted"),
-      approval(1, "refused"),
-    ]);
-    expectInvalid(chain, "DUPLICATE_APPROVAL_FOR_DECISION", 4);
+  it("accepts an application after an ALLOW with NO approval record", () => {
+    // M 0.9.0 step 10a removed six approval-specific refusals with the record
+    // they guarded. A permitting decision is itself the answer, so nothing
+    // stands between a non-DENY decision and its application.
+    const chain = build([request, decision(0, "ALLOW"), application(1)]);
+    expect(validateExpansionChain(chain).kind).toBe("valid");
   });
 
   it("refuses a second application for one decision", () => {
@@ -404,8 +322,8 @@ describe("timestamps are not consulted", () => {
       request_digest: digests[0] ?? HEX_A,
       decided_at: "2020-01-01T00:00:00Z",
       decision: "ALLOW",
-      reason_codes: ["expansion.policy_allowed"],
-      source: { kind: "policy_rule", rule: PROVENANCE },
+      reason_codes: ["expansion.cli_allowed"],
+      source: { kind: "cli" },
     });
     const chain = build([request, backwards, application(1)]);
     expect(validateExpansionChain(chain).kind).toBe("valid");

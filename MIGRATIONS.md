@@ -496,7 +496,7 @@ An **empty `paths.allowed`** is not the same as omitting the scope: it declares
 that no positive envelope was given, so a path matching nothing is
 `unclassified` rather than `outside_scope`.
 
-The acceptance records `user_declared`, which claims only that the contract
+The acceptance records `config_declared`, which claims only that the contract
 arrived **through your project's own configuration rather than as an agent
 proposal**. It is **not proof a human authored it**: an agent with write access
 can edit `.viberevert.yml` before `start`. `authorized_at` is the time the
@@ -625,6 +625,81 @@ control digest to compare against. The substitute control is asserted in
 `authority-digest.test.ts`: `scopeContractParts` went from 9 parts to 7,
 `projectPolicyParts` from 30 to 28 over two rules, and no remaining part names a
 dependency. This affects no persisted artifact, because none exists.
+
+---
+
+## 0.9.0: a scope expansion is decided through the CLI, and is three records
+
+If you read the 0.9 expansion vocabulary before 2026-12-08, four things changed.
+The artifact family is **unreleased**, so nothing on disk is affected:
+`AUTHORITY_EXPANSION_SCHEMA_VERSION` stays at `1.0`, live `latest` and `beta`
+are both `0.8.0-beta.2`, and no release has ever written one of these records.
+
+| Was | Now |
+|---|---|
+| Four records: request, decision, approval, application | **Three**: request, decision, application |
+| A decision source of `policy_rule` or `user` | **`cli` only**, naming the channel that captured it |
+| `REQUIRE_APPROVAL` and `WARN` as expansion decisions | Forbidden: neither has a producer |
+| `ALLOW_ONCE` specified only as leaving the scope unchanged | Carries the contribution and the exact change groups it waives |
+
+Removed with them: the `expansion.policy_allowed`, `expansion.policy_denied` and
+`expansion.approval_required` reason codes, `reasonCodesForApproval`, the
+`approval_digest` field, and six of the nineteen chain refusal reasons. The two
+surviving codes are renamed `expansion.cli_allowed` and
+`expansion.cli_denied`: they name the channel rather than a person, and they say
+allowed and denied rather than approved and refused, because approval
+terminology belonged to the record being removed.
+
+**Developer-only break.** An unreleased `1.0` expansion record built from `main`
+that carries an approval, a `policy_rule` source, or an `ALLOW_ONCE` without its
+binding no longer parses. There is no public migration because there is no
+public artifact.
+
+### Why a policy cannot decide an expansion
+
+Every predicate in the policy vocabulary describes a **change**; a request
+proposes a **contract**. Deciding whether a proposed pattern falls inside a
+rule's pattern needs glob containment, which is decidable in principle for this
+grammar and deliberately not implemented, so checking that a cited rule exists
+and permits is necessary and not sufficient. The full reasoning, including the
+three things that would restore it, is in
+[ADR 0011](docs/adr/0011-no-policy-decided-expansion.md).
+
+**`REQUIRE_APPROVAL` still works for ordinary change evaluation.** Only the
+automatic approval of a scope expansion is deferred.
+
+### What you can still do
+
+Request an expansion, leave it pending, approve or deny an exact request, apply
+it once against named change groups, expand the session scope, and read a
+deterministic audit chain. A pending request **fails closed**: an application
+must reference a decision, so a request nobody answered cannot move anything.
+
+### The scope acceptance is `config_declared`, renamed from `user_declared`
+
+The session record's `authority_snapshot.scope.acceptance.kind` is
+`config_declared`. The old name claimed something the record cannot establish,
+that a human authored the contract, and its own documentation always said so.
+Persisted machine vocabulary should not need a caveat to undo its ordinary
+meaning, and the authority-bearing `1.1` session shape has not shipped, so this
+was the last cheap point to correct it.
+
+**Developer-only.** An unreleased `1.1` session built from `main` whose
+acceptance reads `user_declared` no longer parses. Delete the session directory
+or start a new session. The initial-authority digest moves with it, because
+`acceptance.kind` is covered: the construction is unchanged at five parts, which
+the test pins separately from the bytes so a renamed VALUE cannot be mistaken
+for a changed construction.
+
+### Programmatic API change, for consumers of `@viberevert/session-format`
+
+`foldEffectiveScope(initial, events)` is new: the effective scope, derived from
+the application-frozen initial contract plus the accepted
+`EXPAND_SESSION_SCOPE` applications. It is the only way to answer what a session
+may change now, because the effective scope is **never stored**. It enforces
+three rules on every read rather than only at write time: a request's recorded
+base must be the scope that was in force when it applied, and each application's
+recorded result must be what it actually produced.
 
 ---
 

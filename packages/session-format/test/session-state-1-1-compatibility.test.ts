@@ -80,7 +80,7 @@ const CONTRACT = SessionScopeContractSchema.parse({
 const AUTHORITY = AuthoritySnapshotSchema.parse({
   scope: {
     contract: CONTRACT,
-    acceptance: { kind: "user_declared", authorized_at: "2026-12-01T12:30:29Z" },
+    acceptance: { kind: "config_declared", authorized_at: "2026-12-01T12:30:29Z" },
   },
   scope_digest: scopeContractDigest(CONTRACT),
 });

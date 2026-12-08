@@ -197,7 +197,7 @@ describe("the gates pass on a healthy start", () => {
     const authority = AuthoritySnapshotSchema.parse({
       scope: {
         contract,
-        acceptance: { kind: "user_declared", authorized_at: STARTED_AT },
+        acceptance: { kind: "config_declared", authorized_at: STARTED_AT },
       },
       scope_digest: scopeContractDigest(contract),
     });

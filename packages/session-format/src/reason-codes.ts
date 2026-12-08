@@ -60,11 +60,8 @@ import { SCOPE_CONSTRAINT_FIELDS } from "./scope-contract.js";
  * coverage partition below is built on.
  */
 export const REASON_CODES = [
-  "expansion.approval_required",
-  "expansion.policy_allowed",
-  "expansion.policy_denied",
-  "expansion.user_approved",
-  "expansion.user_refused",
+  "expansion.cli_allowed",
+  "expansion.cli_denied",
   "policy.not_evaluable_without_scope",
   "policy.rule_matched",
   "scope.budget_change_groups_exceeded",
@@ -124,28 +121,25 @@ export const sortedUniqueReasonCodes = z.array(ReasonCodeSchema).refine(isSorted
 export const NOT_EVALUABLE_WITHOUT_SCOPE: ReasonCode = "policy.not_evaluable_without_scope";
 
 /**
- * The five codes that describe how an EXPANSION came out.
+ * The codes that describe how an EXPANSION came out.
  *
  * A decision event must carry EXACTLY ONE of these, the one its
  * source-and-decision cell requires. Carrying two would be contradictory
  * evidence inside one record, so "includes the required code" is not enough.
  * Codes from other namespaces may coexist freely, because they explain WHY.
+ *
+ * M 0.9.0 step 10a removed three of the five with their producers:
+ * `expansion.policy_allowed`, `expansion.policy_denied` and
+ * `expansion.approval_required` all required a policy-decided expansion, and
+ * that source was unsound. The two survivors are renamed for the CHANNEL that
+ * captured the decision rather than for a person, because nothing
+ * authenticates whoever invoked the command, and they say ALLOWED and DENIED
+ * rather than approved and refused: approval terminology belonged to the record
+ * that was removed. See `DecisionSourceSchema`.
  */
 export const EXPANSION_OUTCOME_CODES: readonly ReasonCode[] = REASON_CODES.filter((code) =>
   code.startsWith("expansion."),
 );
-
-/**
- * The evidence an approval event implies, DERIVED rather than stored.
- *
- * The approval event records `outcome` and no reason codes. Storing the code
- * too would be two serializations of one fact that could disagree, which is a
- * defect shape this project has already paid for. A reader that wants the code
- * calls this.
- */
-export function reasonCodesForApproval(outcome: "granted" | "refused"): readonly ReasonCode[] {
-  return outcome === "granted" ? ["expansion.user_approved"] : ["expansion.user_refused"];
-}
 
 // =============================================================================
 // Coverage, WITHOUT claiming a one-to-one mapping
@@ -200,11 +194,8 @@ export const CONSTRAINT_MODIFIERS: Readonly<Record<string, string>> = {};
  * written as a weaker check.
  */
 export const NON_CONSTRAINT_CODES: readonly ReasonCode[] = [
-  "expansion.approval_required",
-  "expansion.policy_allowed",
-  "expansion.policy_denied",
-  "expansion.user_approved",
-  "expansion.user_refused",
+  "expansion.cli_allowed",
+  "expansion.cli_denied",
   "policy.not_evaluable_without_scope",
   "policy.rule_matched",
 ];

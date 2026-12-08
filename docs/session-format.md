@@ -253,6 +253,13 @@ reviewable ahead of the command that will write it, which is why the directory
 layout and the file inventory above do not list it. The other seven all have
 producers today.
 
+It is **three records**, a request, a decision and an application. A decision is
+captured through the CLI and records its channel rather than a person, and a
+project policy cannot decide an expansion at all: see
+[the scope contract](scope-contract.md#expanding-scope-mid-session). An
+`ALLOW_ONCE` application names the contribution and the exact change groups it
+waives, so it is a post-session waiver rather than a mid-session one.
+
 > A previous revision of this section said "the last three axes are declared,
 > not yet produced". That was true when the 0.8.0 schemas landed and stopped
 > being true when 0.8.0 shipped their producers: the session contribution is

@@ -155,7 +155,7 @@ the record resistant to configuration drift. A per-invocation flag would be
 retyped at every `start`.
 
 **What it records, and what it does not.** A scope arriving through this key is
-recorded as `user_declared`, which claims only that the contract came through
+recorded as `config_declared`, which claims only that the contract came through
 your project's own configuration rather than as an agent proposal. It is **not
 proof a human authored it**: an agent with write access can edit this file
 before `start`. There is deliberately no agent-proposal surface at all.

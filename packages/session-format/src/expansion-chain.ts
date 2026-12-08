@@ -45,23 +45,34 @@
 // which is worse than a confusing timeline.
 //
 // =============================================================================
-// What step 10 still owes, recorded so it cannot be lost
+// What step 10 owed, and where each item landed
 // =============================================================================
 //
-//   1. A `policy_rule` decision source must reference a rule present in the
-//      BOUND authority snapshot, not merely a well-formed provenance.
-//   2. A request's `base_effective_scope_digest` must equal the CURRENT
-//      effective-scope digest at the moment of application, which is what makes
-//      a stale request unusable after another expansion landed.
-//   3. `proposed_scope` must be an allowed EXPLICIT RELAXATION of the bound
-//      base: not a no-op, and not an unrelated rewrite.
-//   4. `ALLOW_ONCE` must leave the later effective-scope digest UNCHANGED.
-//   5. `EXPAND_SESSION_SCOPE` must produce the digest of the verified proposed
-//      scope.
-//   6. Every reason code in a stored decision must be verified against
-//      EVALUATOR OUTPUT. Codes are produced by VibeRevert, never accepted from
-//      configuration or from the request, and the stored set must EQUAL the
-//      evaluated evidence plus the derived expansion-outcome code.
+// Updated by M 0.9.0 step 10a, which settled four of the six. The two left are
+// step 10b's, and they are named rather than implied.
+//
+//   1. DISCHARGED BY REMOVAL. A `policy_rule` decision source had to reference
+//      a rule present in the bound snapshot. That check was necessary and not
+//      sufficient, because no predicate describes a proposed contract, so the
+//      arm was removed instead. See `DecisionSourceSchema` and ADR 0011.
+//   2. DONE, in `effective-scope.ts`. A request's `base_effective_scope_digest`
+//      must equal the effective scope in force when it applied, which is what
+//      makes a stale request unusable after another expansion landed. It is
+//      enforced by the FOLD, so it holds on every read rather than only at
+//      write time.
+//   3. STEP 10B. `proposed_scope` must be an allowed relaxation of the base:
+//      not a no-op, and not an unrelated rewrite. Without glob containment this
+//      can prove exact pattern additions and numeric limit widening, and must
+//      NOT claim that a newly added pattern is semantically non-redundant.
+//      It belongs with the operation that CREATES a request, where a refusal
+//      can be reported to whoever wrote it.
+//   4. DONE, in the fold. `ALLOW_ONCE` must record the digest of the scope it
+//      did not move.
+//   5. DONE, in the fold. `EXPAND_SESSION_SCOPE` must record the digest of the
+//      verified proposed scope.
+//   6. STEP 10B. Every reason code in a stored decision must be verified
+//      against EVALUATOR OUTPUT. Codes are produced by VibeRevert, never
+//      accepted from configuration or from the request.
 
 import { expansionEventDigest } from "./authority-digest.js";
 import type { AuthorityExpansionEvent } from "./authority-expansion.js";
@@ -75,22 +86,16 @@ import type { AuthorityExpansionEvent } from "./authority-expansion.js";
  */
 export const EXPANSION_CHAIN_INVALID_REASONS = [
   "APPLICATION_AFTER_DENY",
-  "APPLICATION_AFTER_REFUSED_APPROVAL",
-  "APPROVAL_DIGEST_DECISION_MISMATCH",
-  "APPROVAL_FOR_NON_APPROVAL_DECISION",
   "AUTHORITY_MISMATCH",
   "BROKEN_PREDECESSOR",
   "DUPLICATE_APPLICATION_FOR_DECISION",
-  "DUPLICATE_APPROVAL_FOR_DECISION",
   "DUPLICATE_DECISION_FOR_REQUEST",
   "DUPLICATE_SEQUENCE",
   "EMPTY_CHAIN",
-  "MISSING_APPROVAL_FOR_APPLICATION",
   "MISSING_FIRST_SEQUENCE",
   "REFERENCE_NOT_EARLIER",
   "SEQUENCE_GAP",
   "SESSION_MISMATCH",
-  "UNEXPECTED_APPROVAL_FOR_APPLICATION",
   "UNKNOWN_REFERENCE",
   "WRONG_REFERENCE_KIND",
 ] as const;
@@ -252,7 +257,6 @@ export function validateExpansionChain(
   }
 
   const decisionsPerRequest = new Map<string, number>();
-  const approvalsPerDecision = new Map<string, number>();
   const applicationsPerDecision = new Map<string, number>();
 
   for (const entry of indexed) {
@@ -273,26 +277,6 @@ export function validateExpansionChain(
       continue;
     }
 
-    if (payload.kind === "approval") {
-      const resolved = resolveReference(byDigest, payload.decision_digest, at);
-      if (!resolved.ok) {
-        return invalid(resolved.reason, at);
-      }
-      const decision = resolved.entry.event.event;
-      if (decision.kind !== "decision") {
-        return invalid("WRONG_REFERENCE_KIND", at);
-      }
-      if (decision.decision !== "REQUIRE_APPROVAL") {
-        // An approval answering a decision that asked for none is incoherent:
-        // the human was never the deciding authority there.
-        return invalid("APPROVAL_FOR_NON_APPROVAL_DECISION", at);
-      }
-      if (countIsDuplicate(approvalsPerDecision, payload.decision_digest)) {
-        return invalid("DUPLICATE_APPROVAL_FOR_DECISION", at);
-      }
-      continue;
-    }
-
     if (payload.kind === "application") {
       const resolved = resolveReference(byDigest, payload.decision_digest, at);
       if (!resolved.ok) {
@@ -305,32 +289,12 @@ export function validateExpansionChain(
       if (decision.decision === "DENY") {
         return invalid("APPLICATION_AFTER_DENY", at);
       }
-
-      if (decision.decision === "REQUIRE_APPROVAL") {
-        if (payload.approval_digest === undefined) {
-          return invalid("MISSING_APPROVAL_FOR_APPLICATION", at);
-        }
-        const approvalRef = resolveReference(byDigest, payload.approval_digest, at);
-        if (!approvalRef.ok) {
-          return invalid(approvalRef.reason, at);
-        }
-        const approval = approvalRef.entry.event.event;
-        if (approval.kind !== "approval") {
-          return invalid("WRONG_REFERENCE_KIND", at);
-        }
-        if (approval.decision_digest !== payload.decision_digest) {
-          // Without this, one granted approval could authorize an application
-          // of a completely different decision.
-          return invalid("APPROVAL_DIGEST_DECISION_MISMATCH", at);
-        }
-        if (approval.outcome !== "granted") {
-          return invalid("APPLICATION_AFTER_REFUSED_APPROVAL", at);
-        }
-      } else if (payload.approval_digest !== undefined) {
-        // ALLOW and WARN proceed without approval, so an approval reference here
-        // claims something about a decision that never asked for one.
-        return invalid("UNEXPECTED_APPROVAL_FOR_APPLICATION", at);
-      }
+      // M 0.9.0 step 10a: no approval coupling remains, because the approval
+      // record is gone with the policy source that required it. A permitting
+      // decision is itself the answer, so an application may follow any
+      // decision that is not a DENY. `WARN` and `REQUIRE_APPROVAL` have no
+      // producer for an expansion, which `EXPANSION_DECISION_CELLS` enforces on
+      // the record itself rather than here.
 
       if (countIsDuplicate(applicationsPerDecision, payload.decision_digest)) {
         return invalid("DUPLICATE_APPLICATION_FOR_DECISION", at);

@@ -70,7 +70,7 @@ const CONTRACT = SessionScopeContractSchema.parse({
 const AUTHORITY = AuthoritySnapshotSchema.parse({
   scope: {
     contract: CONTRACT,
-    acceptance: { kind: "user_declared", authorized_at: STARTED_AT },
+    acceptance: { kind: "config_declared", authorized_at: STARTED_AT },
   },
   scope_digest: scopeContractDigest(CONTRACT),
 });
@@ -169,7 +169,7 @@ describe("intent is CONTEXT, never authority", () => {
     const withPolicy = AuthoritySnapshotSchema.parse({
       scope: {
         contract: CONTRACT,
-        acceptance: { kind: "user_declared", authorized_at: STARTED_AT },
+        acceptance: { kind: "config_declared", authorized_at: STARTED_AT },
       },
       scope_digest: scopeContractDigest(CONTRACT),
       policy,

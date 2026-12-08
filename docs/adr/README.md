@@ -15,6 +15,7 @@ Accepted decisions:
 - [ADR 0007: Session-start evaluation snapshot](0007-session-start-evaluation-snapshot.md)
 - [ADR 0009: Authority digest construction](0009-authority-digest-construction.md)
 - [ADR 0010: The written project-policy surface, its glob grammar, and its limits](0010-project-policy-input-and-limits.md)
+- [ADR 0011: A project policy cannot decide a scope expansion in 0.9.0](0011-no-policy-decided-expansion.md)
 
 Open decisions:
 
@@ -35,3 +36,10 @@ ADR 0010 records an accepted decision for 0.9.0. The written `project_policy`
 surface, its glob grammar and its limits all ship and are enforced by
 `loadConfig`; nothing evaluates a resolved policy yet, so a policy declared
 today is validated and explainable and alters no command's outcome.
+
+ADR 0011 records an accepted decision for 0.9.0. A project policy cannot decide
+a scope expansion, because no predicate in the policy vocabulary describes a
+proposed contract and the natural reading needs glob containment, which is
+deliberately not implemented. A decision is captured through the CLI, the
+approval record goes with the policy source that required it, and the three
+sources that could restore automatic approval are named.

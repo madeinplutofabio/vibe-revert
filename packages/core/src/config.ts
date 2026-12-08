@@ -85,7 +85,7 @@ const nonBlankString = z.string().refine((s) => s.trim().length > 0, {
 //     freezes the envelope, so an edit during the session cannot change what
 //     that session is judged against.
 //
-//     Arriving through this key records `user_declared`, which claims only
+//     Arriving through this key records `config_declared`, which claims only
 //     that the contract came through the project's own configuration rather
 //     than as an agent proposal. It is NOT proof a human authored it, because
 //     an agent with write access can edit this file before `start`. There is

@@ -214,17 +214,34 @@ Two consequences are recorded here rather than left to be rediscovered:
 
 **Initial scope.** Both proposal acceptance arms are refused by the schema, not
 merely unproduced, because `core.startSession` is a public API that accepts an
-authority snapshot. The only acceptance that exists is `user_declared`. See
+authority snapshot. The only acceptance that exists is `config_declared`. See
 [the scope contract](scope-contract.md#how-a-contract-becomes-authoritative).
 
-**Expansion decisions, which are not built yet.** The expansion vocabulary's
-decision source has a `policy_rule` arm carrying a rule provenance, so it
-inherits exactly the same problem: a rule written about changes cannot soundly
-decide a scope request. It differs in one way that decided what to do about it
-now, rather than being an inconsistency: **nothing public accepts an expansion
-event**, so unlike the acceptance arm it is genuinely unreachable rather than
-merely unproduced. **That arm must be resolved or removed before any expansion
-producer is built**, not after.
+**Expansion decisions: the arm was REMOVED, in M 0.9.0 step 10a.** The
+expansion vocabulary's decision source had a `policy_rule` arm carrying a rule
+provenance, and it inherited exactly the same problem: a rule written about
+changes cannot soundly decide a scope request. The rule stated here was that it
+must be resolved or removed before any expansion producer was built, and
+removal is what happened.
+
+An expansion decision is now captured through the CLI and nothing else, with
+the source recorded as `cli` because nothing authenticates whoever ran the
+command. Three things went with the arm, each for the same reason, no producer:
+the approval record, `REQUIRE_APPROVAL` as an expansion decision, and the
+`expansion.policy_allowed`, `expansion.policy_denied` and
+`expansion.approval_required` reason codes.
+
+A **configured default** was considered as a replacement and rejected on a
+stronger objection than unsoundness. Its only unique capabilities would have
+been automatic denial, which is redundant because an unanswered request cannot
+be applied, and automatic approval, which with nothing constraining what a
+request may propose would have authorized whatever contract the requester
+wrote.
+
+`REQUIRE_APPROVAL` is **unaffected for ordinary change evaluation**. Only the
+automatic approval of a scope expansion is deferred, and the three sources that
+could restore it are named in
+[ADR 0011](adr/0011-no-policy-decided-expansion.md).
 
 ## The three evaluation modes
 
