@@ -173,7 +173,7 @@ async function loadSessionAuthority(repoRoot: string, sessionId: string): Promis
     return refuse("no_declared_scope");
   }
 
-  const chain = await readExpansionChain(repoRoot, sessionId, authority);
+  const chain = await readExpansionChain(repoRoot, sessionId);
   if (chain.kind === "refused") {
     // The store's own `detail` is a zod or I/O message and is not carried: the
     // reason and the path are what an operator acts on, and the command's copy
@@ -318,7 +318,6 @@ export async function requestExpansion(
       const appended = await appendExpansionEvent(token, {
         repoRoot: opts.repoRoot,
         sessionId: opts.sessionId,
-        authority: ctx.authority,
         event,
       });
       if (appended.kind === "refused") {
@@ -841,7 +840,6 @@ async function decideLocked(
     const denial = await appendExpansionEvent(token, {
       repoRoot: opts.repoRoot,
       sessionId: opts.sessionId,
-      authority: live.authority,
       event: {
         kind: "decision",
         request_digest: opts.requestDigest,
@@ -945,7 +943,6 @@ async function decideLocked(
     const written = await appendExpansionEvent(token, {
       repoRoot: opts.repoRoot,
       sessionId: opts.sessionId,
-      authority: live.authority,
       event: {
         kind: "decision",
         request_digest: opts.requestDigest,
@@ -976,7 +973,6 @@ async function decideLocked(
   const application = await appendExpansionEvent(token, {
     repoRoot: opts.repoRoot,
     sessionId: opts.sessionId,
-    authority: live.authority,
     event: {
       kind: "application",
       decision_digest: decisionDigest,
@@ -1196,7 +1192,7 @@ export async function showScope(opts: {
   const contract = authority.scope?.contract;
   if (contract === undefined) return refuse("no_declared_scope");
 
-  const first = await readExpansionChain(opts.repoRoot, opts.sessionId, authority);
+  const first = await readExpansionChain(opts.repoRoot, opts.sessionId);
   if (first.kind === "refused") {
     return refuse("chain_unreadable", { detail: first.reason, at_path: first.at_path });
   }
@@ -1210,7 +1206,7 @@ export async function showScope(opts: {
     fold,
   );
 
-  const second = await readExpansionChain(opts.repoRoot, opts.sessionId, authority);
+  const second = await readExpansionChain(opts.repoRoot, opts.sessionId);
   if (second.kind === "refused") {
     return refuse("chain_unreadable", { detail: second.reason, at_path: second.at_path });
   }

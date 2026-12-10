@@ -271,26 +271,28 @@ async function resolveAuthorityView(
   const project_policy = authority.policy ?? null;
   const initial_scope = authority.scope?.contract ?? null;
 
-  const chain = await readExpansionChain(repoRoot, sessionId, authority);
-  if (chain.kind === "refused") {
-    return {
-      status: "unusable",
-      project_policy,
-      initial_scope,
-      reason: `${chain.reason} at ${chain.at_path}`,
-    };
-  }
-
+  // The scope check comes BEFORE the read, and the order is load-bearing.
+  // `readExpansionChain` refuses `NO_DECLARED_SCOPE` on a policy-only session,
+  // because a record there could not be folded against anything. Reading first
+  // would send every policy-only session down the `unusable` path, which would
+  // report a broken chain where there is simply no envelope.
   if (initial_scope === null) {
-    // A policy-only authority has no envelope to fold, and an expansion needs
-    // one, so an empty chain here is the only coherent state. `valid` with a
-    // null effective scope says that without inventing an envelope.
     return {
       status: "valid",
       project_policy,
       initial_scope: null,
       effective_scope: null,
       effective_scope_sequences: [],
+    };
+  }
+
+  const chain = await readExpansionChain(repoRoot, sessionId);
+  if (chain.kind === "refused") {
+    return {
+      status: "unusable",
+      project_policy,
+      initial_scope,
+      reason: `${chain.reason} at ${chain.at_path}`,
     };
   }
 

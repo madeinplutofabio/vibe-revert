@@ -514,6 +514,28 @@ marker exists because worktree mutation cannot be made atomic; authority append
 can, so a marker would mark a state that cannot exist. See
 [ADR 0013](adr/0013-no-expansion-attempt-marker.md).
 
+### The binding is derived, never supplied
+
+The authority a record binds to is **loaded from the session record**, by the
+store, on every read and every append. No caller supplies it.
+
+That distinction is the difference between a check and an assertion. A
+caller-supplied snapshot would make `FOREIGN_AUTHORITY` read as "this record
+binds to the session's session-start authority" while actually meaning "this
+record binds to whatever you said the authority was", and on the write side it
+would stamp the caller's digest onto the record, producing a chain that is
+internally consistent and bound to nothing on disk.
+
+Two refusals follow from it, on reads as much as on writes:
+
+| Refusal | Why |
+|---|---|
+| no bound authority | with no stored snapshot there is no digest to compare, so the binding cannot be checked at all. An empty answer would imply records on disk had been validated |
+| no declared scope | every request carries a base digest and a proposed contract, so a record on a session with no envelope is incoherent by construction |
+
+A caller that knows there is no envelope does not read the chain. One that reads
+anyway gets a typed refusal rather than a misleading empty answer.
+
 Every append takes the **session-lifecycle lock**, the same one `start` and
 `end` take. A separate lock would let an `end` and an expansion application
 interleave on one session's authority. A session-bound `check` that carries an

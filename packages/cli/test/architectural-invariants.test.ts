@@ -3638,6 +3638,52 @@ describe("Architectural invariants -- M G1a Step 2 D99.M @viberevert/mcp boundar
     expect(/resolvePolicyIntrospection\(/.test(source)).toBe(true);
   });
 
+  it("M 0.9.0 step 10b correction: the expansion store derives its authority and never accepts one", () => {
+    // The defect this closes: both public entry points took an
+    // `AuthoritySnapshot` parameter, so `FOREIGN_AUTHORITY` compared records
+    // against whatever the CALLER said the authority was. A disk-binding check
+    // had become a caller assertion, and the append path stamped the caller's
+    // digest onto the record.
+    //
+    // Asserted on the SOURCE rather than only by types, because the public
+    // surface is reachable from JavaScript where a signature proves nothing.
+    const store = stripTsComments(readSource("packages/core/src/expansion-store.ts"));
+
+    // It loads the session itself.
+    expect(/loadSession\(/.test(store)).toBe(true);
+
+    // The public signatures take no authority. Matched on the declaration, so
+    // a re-added parameter fails here rather than in review.
+    expect(
+      /export async function readExpansionChain\(\s*repoRoot: string,\s*sessionId: string,\s*\)/.test(
+        store,
+      ),
+      "readExpansionChain must take exactly (repoRoot, sessionId): the authority is derived from the session record, never supplied.",
+    ).toBe(true);
+    expect(
+      /readonly authority:/.test(
+        store.slice(
+          store.indexOf("export interface ExpansionAppendCandidate"),
+          store.indexOf("export type ExpansionAppendResult"),
+        ),
+      ),
+      "ExpansionAppendCandidate must not carry an authority: every binding field is the store's to derive.",
+    ).toBe(false);
+
+    // The helper that DOES take a parsed snapshot stays package-internal.
+    const coreBarrel = stripTsComments(readSource("packages/core/src/index.ts"));
+    for (const internal of ["readChainWithAuthority", "loadStoredAuthority"]) {
+      expect(
+        coreBarrel.includes(internal),
+        `@viberevert/core must NOT export ${internal}: exporting it would reintroduce the caller-supplied binding this correction removes.`,
+      ).toBe(false);
+      expect(
+        new RegExp(`export\\s+(?:async\\s+)?function\\s+${internal}\\b`).test(store),
+        `${internal} must not be exported from its module either.`,
+      ).toBe(false);
+    }
+  });
+
   it("M 0.9.0 step 11: the classification-precedence reduce has exactly ONE implementation", () => {
     // It had TWO before this step, in `evaluateScope` and in
     // `classifyChangeGroups`, and the hypothetical-subject builder would have

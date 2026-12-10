@@ -974,6 +974,35 @@ is no collector today.
 
 ---
 
+## 0.9.0: the expansion store derives its authority instead of accepting one
+
+**Public signature change in `@viberevert/core`, and 0.9 is unreleased**, so
+there is nothing to migrate and no shipped version is affected.
+
+```
+readExpansionChain(repoRoot, sessionId)                      // was (…, authority)
+appendExpansionEvent(token, { repoRoot, sessionId, event })  // was { …, authority }
+```
+
+Both entry points now load the session and derive the binding from its stored
+`authority_snapshot`. The parameter was removed rather than validated: keeping
+it and asserting agreement would have left the weaker signature in the public
+API and raised the question of what to do when the two disagree.
+
+**What it fixes.** With a caller-supplied snapshot, the read-time
+`FOREIGN_AUTHORITY` refusal compared each record against whatever the caller
+passed, so a record belonging to no session could validate cleanly, and an
+append stamped the caller's digest onto the record. Every internal caller passed
+the correct value, which is why nothing was broken and why no test caught it:
+every fixture was self-consistent.
+
+**Two new typed refusals**, returned by reads as well as appends: no bound
+authority, and no declared scope. A caller that knows a session has no envelope
+does not read its chain; one that reads anyway now gets a refusal instead of an
+empty answer it could mistake for a validated one.
+
+---
+
 ## Format-version reference
 
 Each persisted artifact carries its own independent schema version, so one

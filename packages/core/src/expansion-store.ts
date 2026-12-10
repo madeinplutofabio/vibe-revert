@@ -60,7 +60,7 @@ import {
 import { publishFileNoReplace } from "./atomic.js";
 import { type AuthorityLockToken, runUnderAuthorityLock } from "./authority-lock.js";
 import { sessionDir } from "./paths.js";
-import { SESSION_DIR_NAME_RE } from "./session.js";
+import { loadSession, SESSION_DIR_NAME_RE } from "./session.js";
 
 /** `expansions/` within a session directory. */
 const EXPANSIONS_DIR_NAME = "expansions";
@@ -102,6 +102,25 @@ export const EXPANSION_STORE_REFUSALS = [
   "MALFORMED_RECORD",
   /** The chain is full. */
   "SEQUENCE_OVERFLOW",
+  /**
+   * The session recorded no authority at start.
+   *
+   * A READ refusal as much as a write one, and that is the point. Without a
+   * stored snapshot there is no digest to compare, so `FOREIGN_AUTHORITY`
+   * cannot be evaluated at all. Returning an empty chain here would hide
+   * records that exist on disk and imply they had been validated.
+   */
+  "NO_BOUND_AUTHORITY",
+  /**
+   * The session's authority declares a policy but no scope.
+   *
+   * Every request carries a `base_effective_scope_digest` and a
+   * `proposed_scope`. With no envelope there is no base, so a record present on
+   * such a session is incoherent by construction and cannot be folded against
+   * anything. A caller that knows there is no envelope does not read the chain;
+   * one that reads it anyway gets this rather than a misleading empty answer.
+   */
+  "NO_DECLARED_SCOPE",
 ] as const;
 export type ExpansionStoreRefusal = (typeof EXPANSION_STORE_REFUSALS)[number];
 
@@ -124,17 +143,94 @@ function relPath(sessionId: string, filename: string): string {
   return `.viberevert/sessions/${sessionId}/${EXPANSIONS_DIR_NAME}/${filename}`;
 }
 
+/** The record whose missing authority caused a binding refusal. */
+function sessionRecordRelPath(sessionId: string): string {
+  return `.viberevert/sessions/${sessionId}/session.json`;
+}
+
+/**
+ * The session's own stored authority, or the refusal that stands in its place.
+ *
+ * THE WHOLE POINT OF THIS FUNCTION, and of the correction that introduced it:
+ * the binding is DERIVED from disk and never accepted from a caller.
+ *
+ * Before this, both public entry points took an `AuthoritySnapshot` parameter.
+ * `FOREIGN_AUTHORITY` read as "this record binds to the session's session-start
+ * authority" and actually meant "this record binds to whatever you told me the
+ * authority was", which turned a disk-binding check into a caller assertion.
+ * The append path was worse: it STAMPED the caller's digest onto the record, so
+ * a wrong snapshot produced a chain that was internally consistent and bound to
+ * nothing on disk.
+ *
+ * Removing the parameter rather than validating it is deliberate. Keeping it
+ * and asserting agreement would leave the weaker signature in the public API
+ * and raise the question of what to do when the two disagree.
+ */
+type ExpansionRefusal = Extract<ExpansionChainRead, { readonly kind: "refused" }>;
+
+type StoredAuthority =
+  | { readonly ok: true; readonly authority: AuthoritySnapshot }
+  | { readonly ok: false; readonly refusal: ExpansionRefusal };
+
+async function loadStoredAuthority(repoRoot: string, sessionId: string): Promise<StoredAuthority> {
+  // `loadSession` parses and verifies, and its `SessionNotFoundError`
+  // propagates: "you named a session that does not exist" is not the same
+  // answer as any refusal below, and collapsing them would be an ambiguous
+  // absence.
+  const state = await loadSession(sessionId, repoRoot);
+  const authority = state.authority_snapshot;
+  if (authority === undefined) {
+    return {
+      ok: false,
+      refusal: {
+        kind: "refused",
+        reason: "NO_BOUND_AUTHORITY",
+        at_path: sessionRecordRelPath(sessionId),
+      },
+    };
+  }
+  if (authority.scope === undefined) {
+    return {
+      ok: false,
+      refusal: {
+        kind: "refused",
+        reason: "NO_DECLARED_SCOPE",
+        at_path: sessionRecordRelPath(sessionId),
+      },
+    };
+  }
+  return { ok: true, authority };
+}
+
 /**
  * Read a session's expansion chain.
  *
- * `authority` is the session's own `authority_snapshot`, supplied by the caller
- * because core does not decide which session record is current. It is what
- * `FOREIGN_AUTHORITY` compares against.
+ * The authority it validates against is LOADED FROM THE SESSION RECORD, never
+ * supplied. See `loadStoredAuthority` for why that distinction is the whole
+ * correction.
  *
  * A missing `expansions/` directory reads as an EMPTY chain, not an error: a
  * session that never requested an expansion has none, which is the common case.
  */
 export async function readExpansionChain(
+  repoRoot: string,
+  sessionId: string,
+): Promise<ExpansionChainRead> {
+  const stored = await loadStoredAuthority(repoRoot, sessionId);
+  if (!stored.ok) return stored.refusal;
+  return readChainWithAuthority(repoRoot, sessionId, stored.authority);
+}
+
+/**
+ * The read, against an ALREADY-PARSED snapshot.
+ *
+ * PACKAGE-INTERNAL and named in the barrel-absence assertion. It exists because
+ * one append needs the chain three times, for the candidate check, the
+ * read-back verification and the fold, and re-loading the session for each
+ * would be wasteful and would open a window between reads. Exporting it would
+ * reintroduce exactly the caller-supplied binding this correction removes.
+ */
+async function readChainWithAuthority(
   repoRoot: string,
   sessionId: string,
   authority: AuthoritySnapshot,
@@ -257,11 +353,19 @@ export function expansionChainHead(
     : { sequence: head.sequence, digest: expansionEventDigest(head) };
 }
 
-/** What an append needs beyond the envelope the store fills in. */
+/**
+ * What an append needs beyond what the store derives.
+ *
+ * ONLY the payload. Every envelope field that BINDS the record is the store's:
+ * `session_id`, `sequence`, `previous_event_digest` and
+ * `initial_authority_digest` are all derived from the session and the current
+ * chain, and a caller-supplied value never becomes authoritative merely because
+ * it happens to match. `sessionId` here selects WHICH session to append to, so
+ * core can derive the directory; it is not a binding claim the record inherits.
+ */
 export interface ExpansionAppendCandidate {
   readonly repoRoot: string;
   readonly sessionId: string;
-  readonly authority: AuthoritySnapshot;
   /** The payload. Sequence, predecessor and bindings are the store's to fill. */
   readonly event: AuthorityExpansionEvent["event"];
 }
@@ -353,9 +457,22 @@ function candidateChainFault(
 }
 
 async function appendLocked(candidate: ExpansionAppendCandidate): Promise<ExpansionAppendResult> {
-  const { repoRoot, sessionId, authority } = candidate;
+  const { repoRoot, sessionId } = candidate;
 
-  const existing = await readExpansionChain(repoRoot, sessionId, authority);
+  // Loaded INSIDE the lock and inside the token's serial queue, so the snapshot
+  // this record is stamped with and the chain it is validated against come from
+  // one protected read.
+  const stored = await loadStoredAuthority(repoRoot, sessionId);
+  if (!stored.ok) {
+    return {
+      kind: "refused",
+      reason: stored.refusal.reason,
+      at_path: stored.refusal.at_path,
+    };
+  }
+  const authority = stored.authority;
+
+  const existing = await readChainWithAuthority(repoRoot, sessionId, authority);
   if (existing.kind === "refused") {
     return {
       kind: "refused",

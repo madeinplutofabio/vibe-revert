@@ -1563,3 +1563,81 @@ describe("a resumed waiver is re-verified against its preserved object", () => {
     expect(refused.stderr).toContain("preserved report object");
   });
 });
+
+// =============================================================================
+// M 0.9.0 step 10b correction: policy-only sessions are not regressed
+// =============================================================================
+
+describe("a session with a policy and no declared scope", () => {
+  it("still publishes its check report", async () => {
+    // THE GUARD on the riskiest part of the authority-derivation correction.
+    //
+    // `readExpansionChain` now refuses `NO_DECLARED_SCOPE`, because a record on
+    // a scopeless session could not be folded against anything. `check` reads
+    // the chain for every session that has an authority snapshot, so without
+    // checking the scope FIRST this correction would have aborted the report of
+    // every session that declares a policy and no envelope. Such a session
+    // cannot have a chain at all, which is why skipping the read is correct.
+    await writeFile(
+      join(tmpRoot, ".viberevert.yml"),
+      [
+        "version: 1",
+        "",
+        "project_policy:",
+        "  rules:",
+        "    - id: baseline",
+        "      when:",
+        "        match_all: true",
+        "      decision: ALLOW",
+        "",
+      ].join("\n"),
+    );
+
+    await run(StartCommand, "start");
+    const sessionId = await onlySessionId();
+    await writeFile(join(tmpRoot, "src", "a.ts"), "export const a = 2;\n");
+    await run(EndCommand, "end");
+    await attempt(CheckCommand, "check", "--since", sessionId);
+
+    // The report exists and records an authority evaluation, which is what a
+    // policy-only session is entitled to.
+    const report = await readReport(sessionId);
+    expect(report.integrity_events).toBeDefined();
+    const binding = report.authority_evaluation_binding;
+    expect(binding).toBeDefined();
+    // No envelope, so no governing scope and nothing applied.
+    expect(binding?.governing_scope_digest).toBeUndefined();
+    expect(binding?.applied_authority_events).toEqual([]);
+  });
+
+  it("refuses an expansion request, because there is no envelope to widen", async () => {
+    await writeFile(
+      join(tmpRoot, ".viberevert.yml"),
+      [
+        "version: 1",
+        "",
+        "project_policy:",
+        "  rules:",
+        "    - id: baseline",
+        "      when:",
+        "        match_all: true",
+        "      decision: ALLOW",
+        "",
+      ].join("\n"),
+    );
+    await run(StartCommand, "start");
+    const sessionId = await onlySessionId();
+    const refused = await attempt(
+      ScopeRequestCommand,
+      "scope",
+      "request",
+      "--session",
+      sessionId,
+      "--allow",
+      "docs/**",
+    );
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain("declares no scope");
+    await run(EndCommand, "end");
+  });
+});

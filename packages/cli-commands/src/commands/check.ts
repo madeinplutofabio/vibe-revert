@@ -531,7 +531,16 @@ async function commitReportUnderAuthorityLock(args: {
       host: hostname(),
     },
     async () => {
-      const now = await readExpansionChain(args.repoRoot, args.sessionId, args.authority);
+      // A session with no declared envelope cannot have a chain, so there is no
+      // head that could have moved and nothing to re-read. Reading anyway would
+      // take the `NO_DECLARED_SCOPE` refusal and report "authority changed"
+      // about a session whose authority cannot change, which would abort the
+      // report of every policy-only session.
+      if (args.authority.scope === undefined) {
+        await persistReportFile(args.repoRoot, args.base, args.file);
+        return { published: true, detail: "" };
+      }
+      const now = await readExpansionChain(args.repoRoot, args.sessionId);
       if (now.kind === "refused") {
         return { published: false, detail: `${now.reason} at ${now.at_path}` };
       }
@@ -943,7 +952,18 @@ Exit codes:
         // `EXPAND_SESSION_SCOPE` would change nothing anybody can observe,
         // which is the "declared but unevaluable" shape this milestone has
         // refused to ship four times.
-        const chain = await readExpansionChain(repoRoot, sessionBase.sessionId, authoritySnapshot);
+        // The scope check comes BEFORE the read. `readExpansionChain` refuses
+        // `NO_DECLARED_SCOPE` on a policy-only session, because a record there
+        // could not be folded against anything, so reading first would abort
+        // the report of every session that declares a policy and no envelope.
+        // Such a session cannot have a chain, which is why skipping the read
+        // and treating it as empty is the correct answer rather than a
+        // concession.
+        const initialContract = authoritySnapshot.scope?.contract;
+        const chain =
+          initialContract === undefined
+            ? ({ kind: "read", events: [] } as const)
+            : await readExpansionChain(repoRoot, sessionBase.sessionId);
         if (chain.kind === "refused") {
           throw new AuthorityEvaluationFailedError(
             `Authority chain unreadable: ${chain.reason} at ${chain.at_path}. No report was written. Inspect the record, then re-run; \`viberevert scope show --session ${sessionBase.sessionId}\` reports what is readable.`,
@@ -951,7 +971,6 @@ Exit codes:
         }
         chainHeadBeforeEvaluation = expansionChainHead(chain.events);
 
-        const initialContract = authoritySnapshot.scope?.contract;
         let governingScope: { contract: SessionScopeContract; digest: string } | undefined;
         if (initialContract !== undefined) {
           const fold = foldEffectiveScope(initialContract, chain.events);
