@@ -916,12 +916,50 @@ representative):
           "auth": true, "payments": true, "infra": true,
           "tests": true, "scope_expansion": true
         },
-        "rollback_exclude": []
+        "rollback_exclude": [],
+        "current_project_policy": { "applies_to": "future_sessions", "value": null },
+        "active_session": null
       }
     }
   }
 }
 ```
+
+**The four fields above `current_project_policy` are byte-identical to every
+earlier version.** M 0.9.0 added the two below them, additively.
+
+`applies_to` is what a client switches on, so the values are a contract rather
+than prose:
+
+| Value | Meaning |
+|---|---|
+| `ad_hoc_checks_and_future_sessions` | the live check policy, which governs ad-hoc checks now and any session started later |
+| `future_sessions` | the live project policy, which governs any session started later |
+| `session` | the named session's own sections |
+
+`active_session` is **explicitly `null`** when no session is active, never
+omitted: an absent key would make "no session" indistinguishable from "this
+version does not report it". When present it carries both halves of what
+governs that session, because a session-bound `check` consumes both:
+
+- `check_policy`, the snapshot stored at `start`, or `null` for a session that records none. The live values are never presented as a session's own.
+- `authority`, a discriminated union on `status`:
+
+| `status` | Carries |
+|---|---|
+| `none` | nothing. The session recorded no authority, which is the zero-configuration path |
+| `valid` | the bound project policy, the initial declared scope, the current effective scope, its digest, and the sequences of the expansions that moved it |
+| `unusable` | the bound project policy, the initial declared scope, a reason and an optional `at_sequence`. **No effective scope in any form** |
+
+The `unusable` arm keeps the policy and the initial declaration because an
+invalid expansion chain says nothing about them: the session record's digests
+are re-verified on parse, so both remain verified facts. What it never does is
+claim a current scope over a chain that does not fold.
+
+A client should read the effective scope rather than the initial one when asking
+what the session may change now. They differ exactly when an expansion has been
+applied, and reporting the initial scope as current would be wrong in precisely
+the case the expansion flow exists for.
 
 Failure response (no `.viberevert.yml` at boot repo root; locked
 `error.code`):

@@ -275,6 +275,79 @@ is `not_evaluable` while one field is unknown rather than matched.
   identically to no policy, so it is not representable twice.
 - A malformed policy **fails closed** rather than permitting.
 
+## Introspection
+
+Two commands answer two different questions, and conflating them would answer
+neither.
+
+### `viberevert policy explain`
+
+What applies, labelled by what it applies to. Live configuration gives the
+current check policy, which governs ad-hoc checks now and any later session, and
+the current project policy, which governs any later session. With `--session` it
+also shows that session's own sections.
+
+**Live configuration cannot change any session section.** Only a recorded
+expansion can change a session's effective scope, and only within that session's
+own chain. The sections are therefore **config-isolated** rather than frozen,
+and the distinction matters: the effective scope is expected to move when an
+expansion is applied.
+
+A session's check policy is the snapshot stored at `start`, which is what a
+session-bound `check` consumes. A session that records none says so, and the
+live values are never presented as that session's own.
+
+A session's **initial declared scope** and its **current effective scope** are
+shown separately, because an applied expansion moves the second and never the
+first. Asking "what may this session change now" is the second question.
+
+An expansion chain that does not fold makes only the effective scope unusable.
+The bound project policy and the initial declaration are still verified facts,
+because the session record's digests are re-verified on parse, so both are still
+shown. The command exits non-zero and changes nothing.
+
+### Strict introspection, and what it does not claim
+
+`--strict` rejects a project-policy section containing:
+
+- a **conflicting** rule, two rules with the same predicate and different decisions;
+- an **unreachable** rule, one placed after a catch-all that matches everything before it.
+
+A **redundant** rule, the same predicate with the same decision, is reported as
+a note and passes. Temporary shadowing and kill-switch configurations are
+legitimate, and failing them would make the gate hostile to real use.
+
+**The parser itself stays lenient.** `--strict` is an opt-in introspection gate,
+not a change to what `.viberevert.yml` accepts, and it applies per section so a
+clean live policy and a conflicting bound one are distinguishable.
+
+### `viberevert policy test`
+
+What the **current** policy would decide about a hypothetical change. It answers
+for a session started now, never for an existing one.
+
+It runs the same rule evaluator that decides real sessions, so it cannot drift
+into a second approximation. The scope classification and any protected-group
+membership are **derived** from your configuration and the given paths; no flag
+can assert them. `--path` is repeatable because a real change group holds every
+alias of a renamed file, and the worst alias governs.
+
+Risk has **three** states, and the middle one needs saying out loud:
+
+| Input | Meaning |
+|---|---|
+| `--risk` omitted | **unknown**. Risk predicates report `not_evaluable` |
+| `--risk none` | the eligible finding stream is **known and empty**, a definite answer |
+| `--risk high` | at or above that level |
+
+Omission is not emptiness. A rule reported as definitively not matching because
+the operator was silent would answer a question they did not ask.
+
+The result names the **first matched rule** and its decision. When a
+higher-precedence rule could not be evaluated, the output says that **no
+governing rule is proven** rather than presenting the first match as a winner,
+which is the same discipline the evaluator itself follows.
+
 ## Explicit-only relaxation
 
 No amount of use makes policy more permissive. There is no learning, no

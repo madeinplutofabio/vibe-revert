@@ -257,6 +257,52 @@ Allow or deny a recorded request, and apply it when permitted.
 - Re-running an identical completed decision reports that it is already applied and exits 0. A completed application with different binding data is a conflict and exits non-zero.
 - A crash between the decision and its application leaves a valid partial state. Re-running resumes it from the decision record, without rereading the report and without asking for the groups again.
 
+## Policy
+
+### `viberevert policy explain`
+
+Show the policy that applies now, and what a session is judged by.
+
+**Options**
+
+- `--session <id>`: also show the policy and scope this session is bound to.
+- `--strict`: exit non-zero when a project policy has a conflicting or unreachable rule.
+- `--json`: emit machine-readable JSON to stdout.
+
+**Behavior and constraints**
+
+- The output is labelled by what each part applies to: the current check policy applies to ad-hoc checks now and to future sessions; the current project policy applies to future sessions; a session's own sections apply to that session.
+- **Live configuration cannot change any session section.** Only a recorded expansion can change a session's effective scope, and only within that session's own chain. The session sections are therefore config-isolated rather than frozen.
+- A session's check policy is the snapshot stored at `start`, which is what a session-bound `check` consumes. A session that records none says so; the live values are never presented as that session's own.
+- A session's declared scope and its current effective scope are shown separately, because an applied expansion moves the second and not the first.
+- An expansion chain that does not fold makes only the effective scope unusable. The bound project policy and the initial declaration are still verified facts and are still shown, and the command exits non-zero without changing or deleting anything.
+- `--strict` applies per project-policy section and names which one failed. It rejects a conflicting rule, two rules with the same predicate and different decisions, and an unreachable rule, one placed after a catch-all. A redundant rule, same predicate and same decision, is reported as a note and passes: temporary shadowing and kill-switch configurations are legitimate.
+- The parser itself stays lenient. `--strict` is an opt-in introspection gate, not a change to what `.viberevert.yml` accepts.
+- Naming a session that does not exist refuses. Omitting `--session` shows only the live sections.
+
+### `viberevert policy test`
+
+Ask what the current project policy would decide about a hypothetical change.
+
+**Options**
+
+- `--path <path>`: a path of the hypothetical change group; repeatable for rename aliases.
+- `--change-type <type>`: `added`, `deleted`, `modified` or `renamed`; repeatable _(default: modified)_.
+- `--risk <value>`: `none`, `low`, `medium`, `high` or `critical`; omitted means the risk is unknown.
+- `--json`: emit machine-readable JSON to stdout.
+
+**Behavior and constraints**
+
+- This evaluates against **live** configuration, so it answers what a session started now would be judged by. It says nothing about any existing session; use `policy explain --session` for that.
+- It runs the same rule evaluator that decides real sessions. It is not a separate approximation.
+- `--path` is repeatable because a real change group holds every alias of a renamed file. A rule matching any one path matches the group.
+- Paths are normalised and validated as repository-relative, exactly as a contribution records them. A duplicate path or change type is refused rather than silently ignored.
+- Risk has three states. Omitted means **unknown**, and the risk predicates report `not_evaluable` rather than claiming nothing matched. `--risk none` means the finding stream is known and empty. A level means at-or-above.
+- The scope classification and any protected-group membership are **derived** from your configuration and the paths. No flag can assert them.
+- The result names the **first matched rule** and its decision. When a higher-precedence rule could not be evaluated, the output says that no governing rule is proven rather than presenting the first match as the winner.
+- A `not_evaluable` result is a successful answer and exits 0. The decision is never encoded in the exit code; `viberevert check` is what gates.
+- With no `project_policy` configured it refuses rather than inventing a decision.
+
 ## Git hook
 
 ### `viberevert hook install`

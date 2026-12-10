@@ -2692,6 +2692,15 @@ describe("Architectural invariants -- M G1a D99.M @viberevert/cli-commands bound
       // Atomic-IO helpers -- package-private per D17c.
       "writeFileAtomic",
       "renameDirAtomic",
+      // Evaluator internals (M 0.9.0 step 11). A PUBLIC predicate-evaluation
+      // API would invite a second caller to build a subject the real evaluator
+      // would never produce, and then two answers to "which rule governs".
+      // `operations/policy-test.ts` imports these relatively from inside the
+      // package, so none of them needs barrel exposure.
+      "GroupFacts",
+      "evaluateRule",
+      "evaluateHypothetical",
+      "HypotheticalSubject",
       // locks.ts internals -- only ConcurrentOperationError is exported;
       // LockInfo + withExclusiveLock stay package-internal.
       "LockInfo",
@@ -3489,6 +3498,12 @@ describe("Architectural invariants -- M G1a Step 2 D99.M @viberevert/mcp boundar
     //     resolution per D99.M.6 carve-out.
     //   - loadConfig + mergeChecksConfig (in tools/get-policy.ts)
     //     added in M G1a Step 3.5 for the get_policy tool.
+    //   - resolvePolicyIntrospection + PolicyIntrospection (in
+    //     tools/get-policy.ts) added in M 0.9.0 step 11. They are the
+    //     SHARED model the CLI also renders, and importing them is what
+    //     keeps session discovery, chain folding, snapshot extraction and
+    //     applicability labelling out of this package entirely. The
+    //     companion assertion below enforces that absence directly.
     //
     // Step 4 will add `resolveRepoRoot` (in server.ts). That name is
     // INTENTIONALLY NOT in ALLOWED yet -- each new name must be
@@ -3507,8 +3522,10 @@ describe("Architectural invariants -- M G1a Step 2 D99.M @viberevert/mcp boundar
       "RepoRootNotFoundError",
       "SessionAlreadyActiveError",
       "SessionRecordVerificationFailedError",
+      "PolicyIntrospection",
       "loadConfig",
       "mergeChecksConfig",
+      "resolvePolicyIntrospection",
       "resolveRepoRoot",
       "viberevertDir",
     ]);
@@ -3587,6 +3604,51 @@ describe("Architectural invariants -- M G1a Step 2 D99.M @viberevert/mcp boundar
         `D99.M.6 allowed name "${name}" is NOT actually imported anywhere in packages/mcp/src/** (pre-authorization gap). Remove from ALLOWED or add the real import.`,
       ).toBe(true);
     }
+  });
+
+  it("M 0.9.0 step 11: get_policy composes the SHARED introspection model and derives none of it", () => {
+    // The single-resolver rule, machine-checked rather than remembered.
+    //
+    // `get_policy` and `viberevert policy explain` answer the same question.
+    // Four parts of the answer are easy to get subtly wrong: the session's
+    // STORED check snapshot rather than a fresh merge, the BOUND project
+    // policy, the FOLDED effective scope, and the applicability labels. A
+    // second implementation of any of them would be a second authority over one
+    // contract, so this asserts the tool composes the core model and computes
+    // none of it.
+    const source = stripTsComments(readSource("packages/mcp/src/tools/get-policy.ts"));
+    const FORBIDDEN: ReadonlyArray<{ name: string; pattern: RegExp }> = [
+      { name: "chain fold", pattern: /foldEffectiveScope|readExpansionChain/ },
+      { name: "session discovery", pattern: /loadActiveSessionLock|loadSession\b/ },
+      { name: "snapshot extraction", pattern: /evaluation_snapshot|authority_snapshot/ },
+      // The labels are FIELDS on the shared model, so what is forbidden is
+      // ASSIGNING one here. Matching bare quoted labels would have caught
+      // `PolicyIntrospection["session"]`, a type index that DERIVES from the
+      // shared model and is the opposite of inventing a label.
+      { name: "assigned applicability label", pattern: /applies_to\s*[:=]\s*["']/ },
+    ];
+    for (const { name, pattern } of FORBIDDEN) {
+      expect(
+        pattern.test(source),
+        `packages/mcp/src/tools/get-policy.ts must not contain its own ${name} (M 0.9.0 step 11 single-resolver rule). Compose resolvePolicyIntrospection instead.`,
+      ).toBe(false);
+    }
+    // And it really does compose the shared resolver, so the absences above
+    // cannot be satisfied by the tool simply not answering the question.
+    expect(/resolvePolicyIntrospection\(/.test(source)).toBe(true);
+  });
+
+  it("M 0.9.0 step 11: the classification-precedence reduce has exactly ONE implementation", () => {
+    // It had TWO before this step, in `evaluateScope` and in
+    // `classifyChangeGroups`, and the hypothetical-subject builder would have
+    // been a third. Three implementations of a precedence rule is three chances
+    // to disagree about which classification governs a rename group.
+    const source = stripTsComments(readSource("packages/cli-commands/src/scope-evaluator.ts"));
+    const occurrences = source.match(/CLASSIFICATION_SEVERITY\[/g) ?? [];
+    expect(
+      occurrences.length,
+      "the protected-beats-outside precedence must live only in `worstClassification` (M 0.9.0 step 11). Route the new call site through it instead of adding a copy.",
+    ).toBe(2);
   });
 
   // ===========================================================================

@@ -5,7 +5,7 @@
 //
 // Two consumers:
 //   1. `viberevert` CLI binary (packages/cli/src/index.ts) — imports
-//      the 21 Command classes for register(). The binary is a thin
+//      the 23 Command classes for register(). The binary is a thin
 //      wrapper that does `new Cli + register + runExit`.
 //   2. @viberevert/mcp (M G1a Step 3+) — imports:
 //        - 4 operation functions for the typed-operation backend surface
@@ -36,6 +36,9 @@ export { HookInstallCommand } from "./commands/hook-install.js";
 export { HookUninstallCommand } from "./commands/hook-uninstall.js";
 export { InitCommand } from "./commands/init.js";
 export { InstallCommand } from "./commands/install.js";
+// M 0.9.0 step 11: policy introspection. `explain` renders the core model;
+// `test` runs the real evaluator over a hypothetical subject.
+export { PolicyExplainCommand, PolicyTestCommand } from "./commands/policy.js";
 export { PromptFixCommand } from "./commands/prompt-fix.js";
 export { ReportCommand } from "./commands/report.js";
 export { RollbackCommand } from "./commands/rollback.js";

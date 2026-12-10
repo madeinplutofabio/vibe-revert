@@ -224,6 +224,18 @@ export {
   viberevertDir,
   viberevertObjectsDir,
 } from "./paths.js";
+// M 0.9.0 step 11: the ONE policy-introspection model, rendered by
+// `viberevert policy explain` and serialised by the `get_policy` MCP tool.
+// Neither re-implements chain folding, snapshot extraction or applicability
+// labels; an architectural invariant asserts that.
+export type {
+  PolicyApplicability,
+  PolicyIntrospection,
+  PolicyIntrospectionOptions,
+  PolicyIntrospectionSelector,
+  SessionAuthorityView,
+} from "./policy-introspection.js";
+export { POLICY_APPLICABILITY, resolvePolicyIntrospection } from "./policy-introspection.js";
 // Policy resolution (M G1a Step 3.5a -- promoted from cli-commands).
 export type { ChecksToggleKey, ResolvedChecksConfig } from "./policy-resolve.js";
 export {

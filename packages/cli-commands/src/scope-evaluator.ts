@@ -74,6 +74,7 @@ import {
   type PolicyDecision,
   type ProjectPolicyRule,
   type ReasonCode,
+  type ResolvedProjectPolicy,
   type RiskLevel,
   type ScopeClassification,
   type SessionContributionFile,
@@ -464,6 +465,26 @@ function andVerdicts(verdicts: readonly PredicateVerdict[]): PredicateVerdict {
  * `unclassified` is deliberately NOT a candidate: no envelope was declared, so
  * nothing was crossed.
  */
+/**
+ * The per-group classification, as the WORST of its aliases.
+ *
+ * ONE owner of the protected-beats-outside-beats-unclassified-beats-inside
+ * reduce. It had two copies before M 0.9.0 step 11, in `evaluateScope` and in
+ * `classifyChangeGroups`, and the hypothetical-subject builder would have been
+ * a third. Three implementations of a precedence rule is three chances for them
+ * to disagree about which classification governs a rename group.
+ *
+ * A group with no alias cannot exist, because a group exists because an entry
+ * names it, so the `within_scope` seed is never the answer on its own.
+ */
+function worstClassification(classifications: readonly ScopeClassification[]): ScopeClassification {
+  return classifications.reduce<ScopeClassification>(
+    (worst, current) =>
+      CLASSIFICATION_SEVERITY[current] > CLASSIFICATION_SEVERITY[worst] ? current : worst,
+    "within_scope",
+  );
+}
+
 export function violationCandidacyFrom(
   classification: ScopeClassification | undefined,
   anyDeletionDenied: boolean,
@@ -725,11 +746,32 @@ function attributeFindings(
 // Predicate evaluation
 // =============================================================================
 
+/**
+ * One subject for rule evaluation.
+ *
+ * PACKAGE-INTERNAL and deliberately not barrel-exported, with its name in
+ * `D99.M.19b`'s forbidden list so a later commit cannot quietly publish it. A
+ * public predicate-evaluation API would invite a second caller to build a
+ * subject the real evaluator would never produce.
+ *
+ * ## `risk: undefined` means UNKNOWN, not empty
+ *
+ * M 0.9.0 step 11. The real evaluator ALWAYS supplies a concrete `GroupRisk`,
+ * including the known-empty case, so its behaviour is unchanged by
+ * construction. Only the hypothetical subject behind `viberevert policy test`
+ * passes `undefined`, and only when the operator did not say what the risk was.
+ *
+ * The distinction is not pedantry. `risk_at_or_above` treats an empty eligible
+ * set as a DEFINITE `not_matched`, which is correct when the finding stream
+ * exists and is empty, and wrong when nobody looked. Reporting a rule as
+ * definitively not matching because the operator was silent would answer a
+ * question they did not ask.
+ */
 interface GroupFacts {
   readonly aliases: readonly string[];
   readonly classification: ScopeClassification | undefined;
   readonly changeTypes: readonly ContributionOperation[];
-  readonly risk: GroupRisk;
+  readonly risk: GroupRisk | undefined;
   readonly protectedGroupMatches: readonly string[];
 }
 
@@ -791,13 +833,18 @@ function evaluateRule(
   }
 
   if (predicate.risk_categories !== undefined) {
-    const present = new Set(facts.risk.categories);
-    const hits = matchedValues(predicate.risk_categories, (value) => present.has(value));
-    fields.push({
-      field: "risk_categories",
-      verdict: hits.length > 0 ? "matched" : "not_matched",
-      matched_values: hits,
-    });
+    if (facts.risk === undefined) {
+      // Unknown risk, not empty risk. See `GroupFacts`.
+      fields.push({ field: "risk_categories", verdict: "not_evaluable", matched_values: [] });
+    } else {
+      const present = new Set(facts.risk.categories);
+      const hits = matchedValues(predicate.risk_categories, (value) => present.has(value));
+      fields.push({
+        field: "risk_categories",
+        verdict: hits.length > 0 ? "matched" : "not_matched",
+        matched_values: hits,
+      });
+    }
   }
 
   if (predicate.risk_at_or_above !== undefined) {
@@ -805,13 +852,18 @@ function evaluateRule(
     // stream exists and contains nothing at or above the threshold, which is a
     // definite answer. The threshold reuses `compareLevel`, the one severity
     // ordering, so the evaluator cannot disagree with the gate or a selector.
-    const level = facts.risk.level;
-    const met = level !== undefined && compareLevel(level, predicate.risk_at_or_above) >= 0;
-    fields.push({
-      field: "risk_at_or_above",
-      verdict: met ? "matched" : "not_matched",
-      matched_values: met ? [predicate.risk_at_or_above] : [],
-    });
+    if (facts.risk === undefined) {
+      // Unknown risk, not empty risk. See `GroupFacts`.
+      fields.push({ field: "risk_at_or_above", verdict: "not_evaluable", matched_values: [] });
+    } else {
+      const level = facts.risk.level;
+      const met = level !== undefined && compareLevel(level, predicate.risk_at_or_above) >= 0;
+      fields.push({
+        field: "risk_at_or_above",
+        verdict: met ? "matched" : "not_matched",
+        matched_values: met ? [predicate.risk_at_or_above] : [],
+      });
+    }
   }
 
   if (predicate.protected_groups !== undefined) {
@@ -1005,12 +1057,7 @@ export function evaluateScope(input: ScopeEvaluationInput): ScopeEvaluation {
     const classification =
       matchers === undefined
         ? undefined
-        : paths.reduce<ScopeClassification>((worst, p) => {
-            const current = p.classification ?? "within_scope";
-            return CLASSIFICATION_SEVERITY[current] > CLASSIFICATION_SEVERITY[worst]
-              ? current
-              : worst;
-          }, "within_scope");
+        : worstClassification(paths.map((p) => p.classification ?? "within_scope"));
 
     const eligible = eligibleByGroup.get(groupId) ?? [];
     const level = eligible.reduce<RiskLevel | undefined>(
@@ -1195,10 +1242,7 @@ export function classifyChangeGroups(
   for (const groupId of relations.universe) {
     const aliases = [...(relations.aliasesByGroup.get(groupId) ?? [])].sort();
     const deleted = deletedByGroup.get(groupId) ?? new Set<string>();
-    const worst = aliases.reduce<ScopeClassification>((acc, path) => {
-      const current = classifyPath(path, matchers);
-      return CLASSIFICATION_SEVERITY[current] > CLASSIFICATION_SEVERITY[acc] ? current : acc;
-    }, "within_scope");
+    const worst = worstClassification(aliases.map((path) => classifyPath(path, matchers)));
     const anyDeletionDenied = aliases.some(
       (path) => deleted.has(path) && matchers.deletionDenied(path),
     );
@@ -1206,4 +1250,161 @@ export function classifyChangeGroups(
   }
 
   return { ok: true, candidacy };
+}
+
+// =============================================================================
+// A hypothetical subject
+// =============================================================================
+
+/**
+ * What `viberevert policy test` asks about: a subject that is not a session.
+ *
+ * PACKAGE-INTERNAL, like `GroupFacts` and `evaluateRule`, and named in
+ * `D99.M.19b`'s forbidden list. The operation that renders this imports it
+ * relatively from inside this package, so nothing needs barrel exposure.
+ */
+export interface HypotheticalSubject {
+  /** Every path of the hypothetical group. Sorted, deduped, non-empty. */
+  readonly paths: readonly string[];
+  readonly changeTypes: readonly ContributionOperation[];
+  /** `undefined` means UNKNOWN. See `GroupFacts`. */
+  readonly risk: GroupRisk | undefined;
+}
+
+export interface HypotheticalVerdict {
+  /** Absent when nothing matched. The JSON surface renders absence as `null`. */
+  readonly first_matched_rule_id?: string;
+  /**
+   * The decision of the first matched rule, and PROVISIONAL on purpose.
+   *
+   * With a non-empty `undetermined_by` a higher-precedence rule could not be
+   * evaluated, so this rule is not proven to govern. Nothing here is called a
+   * winner, which is the same discipline `ChangeGroupEvaluation` follows.
+   */
+  readonly provisional_decision?: PolicyDecision;
+  /** Rules that could not be evaluated and could have governed, sorted. */
+  readonly undetermined_by: readonly string[];
+  /** Every rule in precedence order, each with its field verdicts. */
+  readonly rules: readonly RuleVerdict[];
+  /** The worst classification across the subject's paths, when a scope exists. */
+  readonly classification?: ScopeClassification;
+  /** Protected path groups the subject's paths matched, sorted. */
+  readonly matched_protected_groups: readonly string[];
+}
+
+export type HypotheticalOutcome =
+  | { readonly outcome: "evaluated"; readonly verdict: HypotheticalVerdict }
+  | { readonly outcome: "failed"; readonly failure: ScopeEvaluationFailure };
+
+/**
+ * Evaluate a hypothetical subject against a resolved policy and optional scope.
+ *
+ * Runs `evaluateRule` ITSELF over `rulesInPrecedenceOrder`, which is the whole
+ * point: a second predicate evaluator that could disagree with the one deciding
+ * real sessions would be worse than no command at all. A parity test pins the
+ * two to the same `first_matched_rule_id`, provisional decision,
+ * `undetermined_by` and field verdicts for an equivalent real contribution.
+ *
+ * `classification` and `matched_protected_groups` are DERIVED from the contract
+ * and the policy against the subject's paths. No caller can assert them, so a
+ * user cannot ask "assume this is outside scope" and get an answer their own
+ * configuration contradicts.
+ */
+export function evaluateHypothetical(input: {
+  readonly subject: HypotheticalSubject;
+  readonly policy: ResolvedProjectPolicy;
+  readonly contract: SessionScopeContract | undefined;
+}): HypotheticalOutcome {
+  const { subject, policy, contract } = input;
+
+  let matchers: CompiledMatchers | undefined;
+  if (contract !== undefined) {
+    const compiled = compileContract(contract);
+    if (!compiled.ok) return { outcome: "failed", failure: compiled.failure };
+    matchers = compiled.matchers;
+  }
+
+  const protectedGroupMatches: string[] = [];
+  for (const group of policy.protected_path_groups) {
+    const compiled = compileScopePatterns(group.patterns);
+    if (!compiled.ok) {
+      return {
+        outcome: "failed",
+        failure: {
+          code: "invalid_scope_pattern",
+          field: `protected_path_groups.${group.group_id}`,
+          invalid: compiled.invalid,
+        },
+      };
+    }
+    if (subject.paths.some((path) => compiled.match(path))) {
+      protectedGroupMatches.push(group.group_id);
+    }
+  }
+
+  const rules = rulesInPrecedenceOrder(policy);
+  const patternMatchers = new Map<string, (path: string) => boolean>();
+  for (const rule of rules) {
+    for (const pattern of rule.predicate.paths ?? []) {
+      const key = `${rule.provenance.rule_id}:${pattern}`;
+      if (patternMatchers.has(key)) continue;
+      const compiled = compileScopePatterns([pattern]);
+      if (!compiled.ok) {
+        return {
+          outcome: "failed",
+          failure: {
+            code: "invalid_scope_pattern",
+            field: `rules.${rule.provenance.rule_id}.when.paths`,
+            invalid: compiled.invalid,
+          },
+        };
+      }
+      patternMatchers.set(key, compiled.match);
+    }
+  }
+
+  // The SAME aggregation the real evaluator uses, through the one owner.
+  const classification =
+    matchers === undefined
+      ? undefined
+      : worstClassification(subject.paths.map((path) => classifyPath(path, matchers)));
+
+  const facts: GroupFacts = {
+    aliases: subject.paths,
+    classification,
+    changeTypes: subject.changeTypes,
+    risk: subject.risk,
+    protectedGroupMatches: sortedUnique(protectedGroupMatches),
+  };
+
+  const verdicts = rules.map((rule) => evaluateRule(rule, facts, patternMatchers));
+  const firstMatchedIndex = verdicts.findIndex((v) => v.verdict === "matched");
+  const notEvaluable = verdicts.filter((v) => v.verdict === "not_evaluable");
+  // Identical rule to the real evaluator's: with a first match, only the
+  // not-evaluable rules of HIGHER precedence could have governed; with no
+  // match, any of them could have been the one that matched.
+  const undeterminedBy =
+    firstMatchedIndex === -1
+      ? notEvaluable.map((v) => v.rule_id)
+      : verdicts
+          .slice(0, firstMatchedIndex)
+          .filter((v) => v.verdict === "not_evaluable")
+          .map((v) => v.rule_id);
+  const firstMatched = verdicts[firstMatchedIndex];
+
+  return {
+    outcome: "evaluated",
+    verdict: {
+      ...(firstMatched !== undefined
+        ? {
+            first_matched_rule_id: firstMatched.rule_id,
+            provisional_decision: firstMatched.decision,
+          }
+        : {}),
+      undetermined_by: [...undeterminedBy].sort(),
+      rules: verdicts,
+      ...(classification !== undefined ? { classification } : {}),
+      matched_protected_groups: sortedUnique(protectedGroupMatches),
+    },
+  };
 }

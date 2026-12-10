@@ -31,6 +31,10 @@ vi.mock("@viberevert/core", async () => {
     ...actual,
     loadConfig: vi.fn(),
     mergeChecksConfig: vi.fn(),
+    // M 0.9.0 step 11. The handler composes the SHARED introspection resolver,
+    // so it is part of the core boundary this file mocks. Leaving it real would
+    // have sent every success-path test to the filesystem at `/abs/repo`.
+    resolvePolicyIntrospection: vi.fn(),
   };
 });
 
@@ -38,6 +42,7 @@ const { handler, definition } = await import("../src/tools/get-policy.js");
 const core = await import("@viberevert/core");
 const mockedLoadConfig = vi.mocked(core.loadConfig);
 const mockedMergeChecksConfig = vi.mocked(core.mergeChecksConfig);
+const mockedIntrospection = vi.mocked(core.resolvePolicyIntrospection);
 
 const ABS_REPO_ROOT = "/abs/repo";
 
@@ -60,9 +65,23 @@ const DEFAULT_RESOLVED = {
   rollbackExclude: ["vendor/**"] as readonly string[],
 };
 
+/** No project policy, no active session: the common shape. */
+const EMPTY_INTROSPECTION = {
+  live: {
+    check_policy: {
+      applies_to: "ad_hoc_checks_and_future_sessions" as const,
+      value: DEFAULT_RESOLVED,
+    },
+    project_policy: { applies_to: "future_sessions" as const, value: null },
+  },
+  session: null,
+};
+
 beforeEach(() => {
   mockedLoadConfig.mockReset();
   mockedMergeChecksConfig.mockReset();
+  mockedIntrospection.mockReset();
+  mockedIntrospection.mockResolvedValue(EMPTY_INTROSPECTION);
 });
 
 // ============================================================================
@@ -93,7 +112,7 @@ describe("get_policy handler: input validation", () => {
 // ============================================================================
 
 describe("get_policy handler: success projection", () => {
-  it("projects ResolvedPolicy camelCase to MCP snake_case shape", async () => {
+  it("projects ResolvedPolicy camelCase to MCP snake_case shape, with the step 11 sections", async () => {
     mockedLoadConfig.mockResolvedValueOnce(MINIMAL_CONFIG);
     mockedMergeChecksConfig.mockResolvedValueOnce({
       riskBlockOn: "high",
@@ -119,6 +138,14 @@ describe("get_policy handler: success projection", () => {
           scope_expansion: true,
         },
         rollback_exclude: ["vendor/**", "node_modules/**"],
+        // M 0.9.0 step 11, ADDITIVE. The four fields above are unchanged; the
+        // two below are new and each carries its own applicability so an agent
+        // can tell what governs the next session from what governs a running
+        // one, from the response alone.
+        current_project_policy: { applies_to: "future_sessions", value: null },
+        // EXPLICITLY null, never omitted: an absent key would make "no session"
+        // indistinguishable from "this version does not report it".
+        active_session: null,
       });
     }
   });
@@ -261,5 +288,128 @@ describe("get_policy definition export", () => {
 
   it("inputSchema rejects additional properties at the JSON-schema layer", () => {
     expect(definition.inputSchema.additionalProperties).toBe(false);
+  });
+});
+
+// ============================================================================
+// F. M 0.9.0 step 11: the additive sections
+// ============================================================================
+
+describe("get_policy: the step 11 sections", () => {
+  const BOUND_POLICY = {
+    protected_path_groups: [],
+    rules: [
+      {
+        predicate: { match_all: true as const },
+        decision: "ALLOW" as const,
+        provenance: {
+          rule_id: "project.baseline",
+          origin: "local_project" as const,
+          layer: "project" as const,
+          priority: 100,
+        },
+      },
+    ],
+  };
+  const SCOPE = { paths: { allowed: ["src/**"], denied: [], protected: [] } };
+  const SNAPSHOT = {
+    risk_block_on: "high" as const,
+    risk_warn_on: "medium" as const,
+    checks: DEFAULT_RESOLVED.checks,
+    frameworks: { mode: "auto" as const, detected_at_start: [] },
+    rollback_exclude: [],
+    verify_commands: [],
+  };
+
+  beforeEach(() => {
+    mockedLoadConfig.mockResolvedValue(MINIMAL_CONFIG);
+    mockedMergeChecksConfig.mockResolvedValue(DEFAULT_RESOLVED);
+  });
+
+  it("asks the shared resolver for the ACTIVE session, performing no discovery itself", async () => {
+    await handler({}, { repoRoot: ABS_REPO_ROOT });
+    expect(mockedIntrospection).toHaveBeenCalledWith({
+      repoRoot: ABS_REPO_ROOT,
+      selector: { kind: "active" },
+    });
+  });
+
+  it("carries the session's STORED check snapshot beside its authority", async () => {
+    // An authority-only section would describe half of what governs the
+    // session: a session-bound `check` consumes the stored snapshot too.
+    mockedIntrospection.mockResolvedValueOnce({
+      live: EMPTY_INTROSPECTION.live,
+      session: {
+        applies_to: "session",
+        session_id: "sess_01JV8Y7W2M7AABCDEFGHJKMNPQ",
+        check_policy: SNAPSHOT,
+        authority: {
+          status: "valid",
+          project_policy: BOUND_POLICY,
+          initial_scope: SCOPE,
+          effective_scope: SCOPE,
+          effective_scope_digest: "a".repeat(64),
+          effective_scope_sequences: [],
+        },
+      },
+    });
+    const env = await handler({}, { repoRoot: ABS_REPO_ROOT });
+    expect(env.ok).toBe(true);
+    if (env.ok !== true) return;
+    expect(env.data.active_session?.applies_to).toBe("session");
+    expect(env.data.active_session?.check_policy).toEqual(SNAPSHOT);
+    expect(env.data.active_session?.authority.status).toBe("valid");
+  });
+
+  it("shows the bound policy and initial declaration when the chain is UNUSABLE, with no effective scope", async () => {
+    // An invalid chain says nothing about the session snapshot, so discarding
+    // the verified facts would throw away evidence. What must not appear is a
+    // fabricated current scope.
+    mockedIntrospection.mockResolvedValueOnce({
+      live: EMPTY_INTROSPECTION.live,
+      session: {
+        applies_to: "session",
+        session_id: "sess_01JV8Y7W2M7AABCDEFGHJKMNPQ",
+        check_policy: SNAPSHOT,
+        authority: {
+          status: "unusable",
+          project_policy: BOUND_POLICY,
+          initial_scope: SCOPE,
+          reason: "SEQUENCE_GAP",
+          at_sequence: 2,
+        },
+      },
+    });
+    const env = await handler({}, { repoRoot: ABS_REPO_ROOT });
+    expect(env.ok).toBe(true);
+    if (env.ok !== true) return;
+    const authority = env.data.active_session?.authority;
+    expect(authority?.status).toBe("unusable");
+    if (authority?.status !== "unusable") return;
+    expect(authority.project_policy).toEqual(BOUND_POLICY);
+    expect(authority.initial_scope).toEqual(SCOPE);
+    const keys = Object.keys(authority);
+    expect(keys).not.toContain("effective_scope");
+    expect(keys).not.toContain("effective_scope_digest");
+    expect(keys).not.toContain("effective_scope_sequences");
+  });
+
+  it("reports a zero-authority session as status none rather than omitting the arm", async () => {
+    mockedIntrospection.mockResolvedValueOnce({
+      live: EMPTY_INTROSPECTION.live,
+      session: {
+        applies_to: "session",
+        session_id: "sess_01JV8Y7W2M7AABCDEFGHJKMNPQ",
+        check_policy: null,
+        authority: { status: "none" },
+      },
+    });
+    const env = await handler({}, { repoRoot: ABS_REPO_ROOT });
+    expect(env.ok).toBe(true);
+    if (env.ok !== true) return;
+    expect(env.data.active_session?.authority.status).toBe("none");
+    // And a session with no stored snapshot says so explicitly rather than
+    // borrowing the live values.
+    expect(env.data.active_session?.check_policy).toBeNull();
   });
 });
