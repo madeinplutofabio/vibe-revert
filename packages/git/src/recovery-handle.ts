@@ -98,6 +98,67 @@
 // `removedPaths`, which is the correct verdict: E genuinely cannot reproduce it.
 //
 // =============================================================================
+// A directory the checkpoint format cannot carry is not a reproduction failure
+// =============================================================================
+//
+// `protectedStates` contains DIRECTORIES. Buckets 3 and 4 of
+// `captureProtectedStateMap` add every topology dependency and every
+// immediate-watch parent, because a live transaction must not let an external
+// process replace a load-bearing parent between planning and mutation.
+//
+// A checkpoint has no representation for a directory. Its manifest records file
+// paths and hashes, its untracked archive carries regular files only, and the
+// oracle materializes it by checking out the captured HEAD and replaying the
+// captured patches. A directory therefore exists in a materialized checkpoint
+// only as a side effect of a file beneath it, and `git apply` of a pure
+// deletion removes the emptied parent along with the file:
+//
+//     live    src/schema  directory   (the agent deleted its only file)
+//     oracle  src/schema  absent      (git apply removed the emptied parent)
+//
+// Reported as a reproduction failure, that refuses the recovery handle for the
+// whole class of rollback this product exists for: restoring a file an agent
+// deleted. `docs/rollback-limitations.md` already states the same fact in the
+// other direction, that rollback restores recorded file content and the Git
+// index rather than the exact directory tree, because Git does not track empty
+// directories.
+//
+// So exactly ONE difference shape is filtered out of `changedPaths`, in this
+// phase only:
+//
+//     frozen  worktree directory  +  index absent
+//     oracle  worktree absent     +  index absent
+//
+// It is sound WITHOUT proving the directory was empty, which a state comparison
+// cannot do. The directory is treated as checkpoint-omittable because every
+// VISIBLE protected child is compared independently: bucket 5 makes each
+// tracked and each non-excluded untracked path its own `states` key, so a lost
+// child still reports its own mismatch and the directory entry carries no
+// information the comparison does not already hold. Ignored and
+// `rollback.exclude` children are not `states` keys at all, and they stay under
+// the disclaimer stated above, which is why E is never asked to reproduce
+// `node_modules/`.
+//
+// Both index axes are named deliberately. An index entry at a path means Git
+// tracks a FILE there, which the oracle materializes as a regular file, so the
+// tolerated pair is unreachable with either index axis populated. Naming them
+// keeps an index difference, a directory/file collision included, from being
+// swallowed.
+//
+// The other two arrays need no filter and get none. `removedPaths` has no
+// oracle state to inspect, and a bucket 1 to 4 key cannot be missing from the
+// oracle side because those buckets are pure plan projections evaluated
+// identically on both. `addedPaths` cannot hold a directory because bucket 5
+// reads index entries and `ls-files --others`, which lists files. Both are
+// asserted by test rather than assumed.
+//
+// The filter is PHASE-SPECIFIC, which is why it lives here and not in
+// `restore-mutation-domain.ts`. That module's phase neutrality is load-bearing:
+// plan stabilization and the final fence compare the live repository against
+// itself, where the directory is present on both sides and genuinely must not
+// move.
+//
+// =============================================================================
 // Reading the differences (locked, so the caller need not reverse-engineer it)
 // =============================================================================
 //
@@ -110,6 +171,10 @@
 //     removedPaths   S protects the path; E could not reproduce it
 //     addedPaths     the oracle materialized a protected-state member S lacks
 //     changedPaths   both hold it, and the full PathState differs on some axis
+//
+// `changedPaths` is then filtered by the checkpoint-omittable-directory rule
+// above. The filter derives a new difference and never modifies either input
+// map, so `protectedStates` remains exactly what the transaction froze.
 //
 // Both axes are reported together when both fail. They are independent facts
 // about the same artifact, and neither derives from the other. We deliberately
@@ -153,6 +218,31 @@ export interface RecoveryHandleValidationOptions {
    * for a different repository state than the one this transaction froze.
    */
   readonly expectedHeadSha: string;
+}
+
+/**
+ * Whether a `changedPaths` entry is a directory the checkpoint format cannot
+ * carry, rather than evidence that E is a stale recovery handle.
+ *
+ * Exactly one pair qualifies, and both axes of both sides are named. See this
+ * file's header for why that is sound without proving the directory empty, and
+ * for why an index entry on either side disqualifies the pair.
+ *
+ * `undefined` on either side is not tolerated: a key the comparison reported as
+ * CHANGED is present in both maps by construction, so a missing one is a
+ * contradiction rather than an omittable directory.
+ */
+function isCheckpointOmittableDirectory(
+  frozen: PathState | undefined,
+  oracle: PathState | undefined,
+): boolean {
+  if (frozen === undefined || oracle === undefined) return false;
+  return (
+    frozen.worktree.kind === "directory" &&
+    frozen.index.kind === "absent" &&
+    oracle.worktree.kind === "absent" &&
+    oracle.index.kind === "absent"
+  );
 }
 
 /** Independent machine facts, never collapsed into one another. */
@@ -211,7 +301,18 @@ export async function validateRecoveryHandle(
           plan,
           rollbackExcludePatterns,
         });
-        const difference = compareProtectedStateMaps(protectedStates, oracleStates);
+        // The comparison is unchanged and still bidirectional; only the derived
+        // `changedPaths` is narrowed, and only by the one shape the checkpoint
+        // format cannot represent.
+        const observed = compareProtectedStateMaps(protectedStates, oracleStates);
+        const difference: ProtectedStateDifference = {
+          addedPaths: observed.addedPaths,
+          removedPaths: observed.removedPaths,
+          changedPaths: observed.changedPaths.filter(
+            (path) =>
+              !isCheckpointOmittableDirectory(protectedStates.get(path), oracleStates.get(path)),
+          ),
+        };
         if (!protectedStatesUnchanged(difference)) {
           found.push({ kind: "protected_states", difference });
         }
@@ -236,3 +337,17 @@ export async function validateRecoveryHandle(
     ? { outcome: "valid", cleanupWarnings }
     : { outcome: "mismatch", differences, cleanupWarnings };
 }
+
+// =============================================================================
+// Test-only exports (`_*ForTests` convention; this module is not barrel-exported)
+// =============================================================================
+
+/**
+ * The checkpoint-omittable-directory predicate, so the boundary cases can be
+ * covered exhaustively over the `PathState` vocabulary.
+ *
+ * The live cases prove the behavior through a real oracle. A pure table is what
+ * proves the NEGATIVE boundaries for every kind pair, including ones no real
+ * checkpoint can produce, such as a symlink at a watched parent.
+ */
+export const _isCheckpointOmittableDirectoryForTests = isCheckpointOmittableDirectory;

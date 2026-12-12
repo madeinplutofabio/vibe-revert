@@ -65,6 +65,17 @@ Even within Case 1, a few properties shape the result:
   Git-visible baseline does not record that directory because Git does not
   track empty directories. Your files and index still match the pre-session
   baseline; remove any leftover empty directories manually if desired.
+- **A directory alone is never evidence against a checkpoint.** The same fact
+  applies in the other direction. The emergency checkpoint written before
+  `--apply` also records file content and the Git index rather than the
+  directory tree, so it cannot reproduce a directory that holds no recorded
+  file. When a rollback restores a file into a directory the session had
+  emptied, VibeRevert does not treat that missing directory as a reason to
+  distrust the checkpoint. It can say the directory is omittable rather than
+  lost because every file the checkpoint is responsible for is compared on its
+  own, so a file that really did go missing is still reported and the rollback
+  still refuses. Content Git ignores, and anything matching `rollback.exclude`,
+  is outside what a checkpoint records in either direction, as above.
 
 ## Limitations specific to selective rollback
 

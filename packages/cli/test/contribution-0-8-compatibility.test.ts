@@ -72,24 +72,19 @@ const cli = (repoRoot: string, args: readonly string[]): ReturnType<typeof runCl
 
 const execFileAsync = promisify(execFile);
 
-/** The deleted path, and the scope that forbids deleting it. */
+/**
+ * The deleted path, and the scope that forbids deleting it.
+ *
+ * It is the ONLY file in `src/schema`, so deleting it leaves that directory
+ * empty on disk and the emergency checkpoint cannot reproduce the directory.
+ * This scenario therefore also exercises the omittable-directory rule in
+ * `recovery-handle.ts` through the real CLI. An earlier revision kept an
+ * untouched sibling here specifically to avoid that path, which refused the
+ * recovery handle before that rule existed.
+ */
 const DOOMED = "src/schema/0001-initial.sql";
 const KEPT = "src/app.ts";
-/**
- * A SIBLING in the same directory that the session never touches.
- *
- * Load-bearing, and not for realism. Selective rollback cannot currently
- * restore a deleted file when the deletion left its directory EMPTY: a matched
- * pair differing only in whether a sibling survived showed one restoring and
- * the other refusing with "before any mutation was authorized", with no scope
- * configured, a production-like environment and no artifact rewrite. That is a
- * pre-existing defect unrelated to the compatibility repair, recorded
- * separately, and these cases must not sit on top of it or they would fail for
- * a reason they are not about.
- */
-const SIBLING = "src/schema/0002-accounts-index.sql";
 const DOOMED_BYTES = "CREATE TABLE accounts (id INTEGER PRIMARY KEY);\n";
-const SIBLING_BYTES = "CREATE INDEX accounts_id ON accounts (id);\n";
 
 /** Both deletion constraints, so one session proves both reason codes fire. */
 const CONFIG = [
@@ -176,7 +171,6 @@ async function prepareSession(opts: { readonly downgrade: boolean }): Promise<Pr
   await mkdir(join(repoRoot, "src", "schema"), { recursive: true });
   await writeFile(join(repoRoot, ...KEPT.split("/")), 'export const app = "before";\n');
   await writeFile(join(repoRoot, ...DOOMED.split("/")), DOOMED_BYTES);
-  await writeFile(join(repoRoot, ...SIBLING.split("/")), SIBLING_BYTES);
 
   await git(repoRoot, ["init", "-q", "-b", "main"]);
   await git(repoRoot, ["config", "user.email", "test@example.com"]);
@@ -324,9 +318,6 @@ describe("a 0.8-written contribution with an unstaged deletion", () => {
         // Nothing else moved.
         expect(await readFile(join(prepared.repoRoot, ...KEPT.split("/")), "utf8")).toBe(
           'export const app = "before";\n',
-        );
-        expect(await readFile(join(prepared.repoRoot, ...SIBLING.split("/")), "utf8")).toBe(
-          SIBLING_BYTES,
         );
 
         // The repair is in MEMORY. The persisted artifact is byte-identical and
