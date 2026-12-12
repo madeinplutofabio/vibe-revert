@@ -312,7 +312,10 @@ import {
   resolveProductVersionForReport,
 } from "../runtime-env.js";
 import type { SelectionSelectors } from "../selection-resolver.js";
-import type { SelectiveApplyOutcome } from "../selective-apply-result.js";
+import type {
+  AfterRecoveryNoMarkerTransaction,
+  SelectiveApplyOutcome,
+} from "../selective-apply-result.js";
 import type { VerifyCommandsResult } from "../verify-commands.js";
 
 // =============================================================================
@@ -422,6 +425,257 @@ function writeCleanupWarnings(
 
 const messageOf = (cause: unknown): string =>
   cause instanceof Error ? cause.message : String(cause);
+
+// =============================================================================
+// Terminal-safe, bounded, deterministic evidence
+// =============================================================================
+//
+// A refusal interpolates paths and thrown messages, and neither is trusted
+// input: a path may carry an ESC byte or a bidi override, and a thrown message
+// may carry anything at all. So every dynamic value routes through
+// `escapeForTerminal` before it reaches stderr.
+//
+// ESCAPE, never delete. Deleting control characters would make two DIFFERENT
+// paths render identically, and a reader deciding whether to recover from a
+// refusal must see the path the machine actually holds. Injectivity needs the
+// backslash escaped first, or the literal text `a\nb` and the three-character
+// `a<LF>b` would both render as `a\nb`.
+//
+// It is identity on clean input, which is what lets it be applied to the three
+// arms whose copy is deliberately unchanged without moving a byte of their
+// output.
+//
+// LOCAL on purpose, for now. No control-character escaper exists elsewhere on
+// this tree: `scrubZodIssueMessage` in `@viberevert/mcp` scrubs
+// credential-shaped text, and `normalizePathSeparators` in `@viberevert/checks`
+// handles separators. M 0.9.0 step 12 introduces one in `@viberevert/reporters`
+// for the report renderers, and deduplicating against it is a follow-up once
+// that lands rather than a reason to pre-empt it from here.
+
+/** Characters that are invisible or that reorder what follows them. */
+const INVISIBLE_CODE_POINTS: ReadonlySet<number> = new Set([
+  0x061c, 0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2060,
+  0x2066, 0x2067, 0x2068, 0x2069, 0xfeff,
+]);
+
+const SHORT_ESCAPES: Readonly<Record<string, string>> = {
+  "\n": "\\n",
+  "\r": "\\r",
+  "\t": "\\t",
+};
+
+function needsEscape(codePoint: number): boolean {
+  if (codePoint <= 0x1f) return true; // C0 controls, ESC included
+  if (codePoint === 0x7f) return true; // DEL
+  if (codePoint >= 0x80 && codePoint <= 0x9f) return true; // C1 controls
+  return INVISIBLE_CODE_POINTS.has(codePoint);
+}
+
+/**
+ * Render untrusted text safely, preserving distinctness.
+ *
+ * Iterates CODE POINTS, so a surrogate pair is never split.
+ */
+function escapeForTerminal(text: string): string {
+  let clean = true;
+  for (const character of text) {
+    const codePoint = character.codePointAt(0) ?? 0;
+    if (codePoint === 0x5c || needsEscape(codePoint)) {
+      clean = false;
+      break;
+    }
+  }
+  if (clean) return text;
+
+  let out = "";
+  for (const character of text) {
+    if (character === "\\") {
+      out += "\\\\";
+      continue;
+    }
+    const short = SHORT_ESCAPES[character];
+    if (short !== undefined) {
+      out += short;
+      continue;
+    }
+    const codePoint = character.codePointAt(0) ?? 0;
+    out += needsEscape(codePoint) ? `\\u${codePoint.toString(16).padStart(4, "0")}` : character;
+  }
+  return out;
+}
+
+/**
+ * How many entries any one evidence list prints.
+ *
+ * ONE constant for every list, top level and nested, so there is a single
+ * number rather than two that can drift. A refusal is read at a glance, which
+ * is why it is tighter than a report section's cap: a `--only '**'` selection
+ * can fault thousands of paths and an unreadable refusal informs nobody.
+ */
+const EVIDENCE_LIST_CAP = 10;
+
+/**
+ * One labelled, sorted, bounded, escaped list. Empty lists print nothing.
+ *
+ * Sorted ASCII-ascending, matching every other set in these artifacts, so the
+ * same repository state always produces the same refusal text.
+ */
+function evidenceList(label: string, values: readonly string[]): string {
+  if (values.length === 0) return "";
+  const sorted = [...values].sort();
+  const shown = sorted.slice(0, EVIDENCE_LIST_CAP).map(escapeForTerminal);
+  const hidden = sorted.length - shown.length;
+  const tail = hidden > 0 ? `, and ${String(hidden)} more` : "";
+  return `  ${label}: ${shown.join(", ")}${tail}\n`;
+}
+
+// The difference payloads, declared STRUCTURALLY.
+//
+// `@viberevert/git` does not barrel-export `ProtectedStateDifference`,
+// `TopologyWatchDifference` or `RestoreMutationDomainDifference`;
+// `selective-apply-result.ts` reaches them through the transaction result the
+// same way. Widening that barrel for a renderer would export an evidence shape
+// as a public contract, which is more than this needs. These interfaces name
+// exactly the fields the renderers read, so the real types satisfy them
+// structurally and a field added upstream needs a deliberate addition here to
+// be rendered.
+
+interface StateDifferenceShape {
+  readonly addedPaths: readonly string[];
+  readonly removedPaths: readonly string[];
+  readonly changedPaths: readonly string[];
+}
+
+interface TopologyWatchShape {
+  readonly path: string;
+  readonly reason: string;
+  readonly addedMembers: readonly string[];
+  readonly removedMembers: readonly string[];
+  readonly changedMembers: readonly string[];
+}
+
+interface DomainDifferenceShape extends StateDifferenceShape {
+  readonly topologyWatchDifferences: readonly TopologyWatchShape[];
+}
+
+/** The three state lists a protected-state comparison produces. */
+function describeStateDifference(difference: StateDifferenceShape): string {
+  return (
+    evidenceList("appeared", difference.addedPaths) +
+    evidenceList("disappeared", difference.removedPaths) +
+    evidenceList("changed", difference.changedPaths)
+  );
+}
+
+/** Topology watches, each with its reason and its bounded member lists. */
+function describeTopologyDifferences(differences: readonly TopologyWatchShape[]): string {
+  if (differences.length === 0) return "";
+  const sorted = [...differences].sort((a, b) =>
+    a.path < b.path ? -1 : a.path > b.path ? 1 : a.reason < b.reason ? -1 : 1,
+  );
+  const shown = sorted.slice(0, EVIDENCE_LIST_CAP);
+  let out = "";
+  for (const watch of shown) {
+    out += `  ${escapeForTerminal(watch.path)} (${watch.reason})\n`;
+    out += evidenceList("  gained", watch.addedMembers);
+    out += evidenceList("  lost", watch.removedMembers);
+    out += evidenceList("  changed kind", watch.changedMembers);
+  }
+  const hidden = sorted.length - shown.length;
+  if (hidden > 0) out += `  and ${String(hidden)} more watched path(s)\n`;
+  return out;
+}
+
+function describeDomainDifference(difference: DomainDifferenceShape): string {
+  return (
+    describeStateDifference(difference) +
+    describeTopologyDifferences(difference.topologyWatchDifferences)
+  );
+}
+
+/**
+ * One stabilization difference, per invariant.
+ *
+ * Four invariants with four different payloads, so a single list renderer
+ * cannot serve them: two carry one path plus a reason, two carry path LISTS,
+ * and only one of those has a `changedPaths`. Exhaustive, with a `never`
+ * default, so a fifth invariant fails to compile rather than printing nothing.
+ */
+type StabilizationDifferenceShape =
+  | { readonly invariant: "selected_prestate"; readonly path: string; readonly detail: string }
+  | {
+      readonly invariant: "derived_conflict";
+      readonly path: string;
+      /**
+       * The planner's own structured reason, not a string.
+       * `UNSUPPORTED_STATE` carries a detail the reader needs; `MODIFIED_SINCE`
+       * is the whole fact on its own.
+       */
+      readonly reason:
+        | { readonly code: "MODIFIED_SINCE" }
+        | { readonly code: "UNSUPPORTED_STATE"; readonly detail: string };
+    }
+  | {
+      readonly invariant: "topology_dependency";
+      readonly addedPaths: readonly string[];
+      readonly removedPaths: readonly string[];
+    }
+  | {
+      readonly invariant: "executable_projection";
+      readonly addedPaths: readonly string[];
+      readonly removedPaths: readonly string[];
+      readonly changedPaths: readonly string[];
+    };
+
+function describeStabilizationDifference(difference: StabilizationDifferenceShape): string {
+  switch (difference.invariant) {
+    case "selected_prestate":
+      return `  ${escapeForTerminal(difference.path)}: ${escapeForTerminal(difference.detail)}\n`;
+    case "derived_conflict": {
+      const reason =
+        difference.reason.code === "UNSUPPORTED_STATE"
+          ? `${difference.reason.code}: ${escapeForTerminal(difference.reason.detail)}`
+          : difference.reason.code;
+      return `  ${escapeForTerminal(difference.path)}: ${reason}\n`;
+    }
+    case "topology_dependency":
+      return (
+        "  topology dependencies moved\n" +
+        evidenceList("  appeared", difference.addedPaths) +
+        evidenceList("  disappeared", difference.removedPaths)
+      );
+    case "executable_projection":
+      return (
+        "  executable bits moved\n" +
+        evidenceList("  appeared", difference.addedPaths) +
+        evidenceList("  disappeared", difference.removedPaths) +
+        evidenceList("  changed", difference.changedPaths)
+      );
+    default: {
+      const unhandled: never = difference;
+      return unhandled;
+    }
+  }
+}
+
+/** Every stabilization difference, capped and in a deterministic order. */
+function describeStabilizationDifferences(
+  differences: readonly StabilizationDifferenceShape[],
+): string {
+  const sorted = [...differences].sort((a, b) =>
+    a.invariant < b.invariant ? -1 : a.invariant > b.invariant ? 1 : 0,
+  );
+  const shown = sorted.slice(0, EVIDENCE_LIST_CAP);
+  let out = "";
+  for (const difference of shown) out += describeStabilizationDifference(difference);
+  const hidden = sorted.length - shown.length;
+  if (hidden > 0) out += `  and ${String(hidden)} more difference(s)\n`;
+  return out;
+}
+
+function describeHeadMove(expected: string, observed: string): string {
+  return `  HEAD was ${escapeForTerminal(expected)} and is now ${escapeForTerminal(observed)}\n`;
+}
 
 /**
  * Why the selectors could not be resolved.
@@ -541,6 +795,137 @@ function describePreviewFailure(
  * Collapsing the two would either strand a user beside a half-restored tree or
  * send them recovering from a rollback that never began.
  */
+// =============================================================================
+// Two orthogonal facts, never collapsed
+// =============================================================================
+//
+// `mutation_state` answers "can retry damage anything". `retry_guidance`
+// answers "might retry work". They are INDEPENDENT, and the previous copy
+// conflated them: it said "Retry is safe" for causes that are entirely
+// deterministic, so a reader retried a handle mismatch or a fence difference
+// and met the identical refusal with no new information.
+//
+// A permission failure shows why the two axes have to stay apart: nothing was
+// mutated, so retry is harmless, and the cause is deterministic, so retry
+// repeats until the permission is fixed. One word cannot carry both.
+//
+// `internal_mapping_failure` reports that mutation is UNKNOWN, which is neither
+// value. It maps to `untrusted` deliberately rather than earning a third:
+// unknown and untrusted demand the identical action, and extra vocabulary that
+// changes no decision is cost without benefit.
+
+/** Whether the working tree can still be trusted. */
+type MutationState = "unchanged" | "untrusted";
+
+/** What retrying will do. */
+type RetryGuidance =
+  | "address_reported_cause_then_retry"
+  | "retry_will_repeat_until_state_changes"
+  | "inspect_and_recover";
+
+function describeMutationAndRetry(state: MutationState, guidance: RetryGuidance): string {
+  if (state === "unchanged") {
+    return guidance === "address_reported_cause_then_retry"
+      ? "Nothing was changed. Address the reported failure, then retry.\n"
+      : // "above", not "below": the cause and its evidence are printed before
+        // this sentence, and an instruction pointing the wrong way is the
+        // same class of unactionable copy this change exists to remove.
+        "Nothing was changed. Retrying without changing the state described above will\n" +
+          "repeat this refusal.\n";
+  }
+  // `inspect_and_recover` arms keep their own existing recovery guidance, which
+  // the callers below append verbatim.
+  return "";
+}
+
+/**
+ * Which of the four after-recovery causes fired, and its evidence.
+ *
+ * EXHAUSTIVE, with a `never` default and an `AssertNever` coverage type below,
+ * so a cause added to `AfterRecoveryNoMarkerTransaction` fails to compile here
+ * rather than inheriting generic copy. That inheritance is exactly what made
+ * this message unactionable: four distinct causes printed one sentence naming
+ * none of them.
+ */
+function describeAfterRecoveryCause(
+  transaction: AfterRecoveryNoMarkerTransaction<VerifyCommandsResult>,
+): { readonly cause: string; readonly evidence: string; readonly guidance: RetryGuidance } {
+  switch (transaction.outcome) {
+    case "failed":
+      // TWO arms share this outcome, and keying the copy on the outcome word
+      // alone would collapse them: `AfterRecoveryValidationFailure` is a throw
+      // at `validate_recovery_handle`, while `NotPublishedMarkerFailure` is a
+      // throw at one of the oracle phases whose marker was proven absent. The
+      // PHASE is what both carry and what locates the problem, so it is what
+      // the copy keys on.
+      return {
+        cause:
+          transaction.phase === "validate_recovery_handle"
+            ? "validating the emergency checkpoint handle failed"
+            : `it failed at the ${escapeForTerminal(transaction.phase)} stage`,
+        evidence: `  ${escapeForTerminal(messageOf(transaction.cause))}\n`,
+        guidance: "address_reported_cause_then_retry",
+      };
+
+    case "recovery_handle_mismatch": {
+      let evidence = "";
+      for (const difference of transaction.mismatch.differences) {
+        evidence +=
+          difference.kind === "head_mismatch"
+            ? describeHeadMove(difference.expectedHeadSha, difference.observedHeadSha)
+            : describeStateDifference(difference.difference);
+      }
+      return {
+        cause:
+          "the emergency checkpoint does not reproduce the state this rollback froze,\nso it is not a usable recovery handle for it",
+        evidence,
+        guidance: "retry_will_repeat_until_state_changes",
+      };
+    }
+
+    case "missing_evidence":
+      return {
+        cause: "the session-start checkpoint cannot rebuild a selected path's recorded state",
+        evidence: `  ${escapeForTerminal(transaction.evidence.path)}: ${escapeForTerminal(transaction.evidence.detail)}\n`,
+        guidance: "retry_will_repeat_until_state_changes",
+      };
+
+    case "precondition_changed": {
+      let evidence = "";
+      for (const difference of transaction.fence.differences) {
+        evidence +=
+          difference.kind === "head_moved"
+            ? describeHeadMove(difference.expectedHeadSha, difference.observedHeadSha)
+            : describeDomainDifference(difference.difference);
+      }
+      return {
+        cause: "the repository changed between this rollback's plan and its final check",
+        evidence,
+        guidance: "retry_will_repeat_until_state_changes",
+      };
+    }
+
+    default: {
+      const unhandled: never = transaction;
+      return unhandled;
+    }
+  }
+}
+
+/**
+ * Every after-recovery cause must be claimed by the switch above.
+ *
+ * Mirrors `MarkerStatusCoverage` and `NoMarkerPhaseCoverage` in
+ * `selective-apply-result.ts`. Must stay `never`.
+ */
+export type AfterRecoveryCauseCoverage = AssertNeverLocal<
+  Exclude<
+    AfterRecoveryNoMarkerTransaction<VerifyCommandsResult>["outcome"],
+    "failed" | "recovery_handle_mismatch" | "missing_evidence" | "precondition_changed"
+  >
+>;
+type AssertNeverLocal<T extends never> = T;
+
 function describeUnfinishedApply(outcome: SelectiveApplyOutcome<VerifyCommandsResult>): string {
   const recoveryHint = (checkpointId: string): string =>
     `The pre-rollback emergency checkpoint is ${checkpointId}.\n` +
@@ -548,27 +933,78 @@ function describeUnfinishedApply(outcome: SelectiveApplyOutcome<VerifyCommandsRe
     `a tree whose state is not known.\n`;
 
   switch (outcome.kind) {
-    case "not_attempted":
-      return outcome.stage === "before_recovery_checkpoint"
-        ? `The selective rollback stopped before it began, at the ${outcome.transaction.outcome} stage.\n` +
-            "No emergency checkpoint was created and nothing was mutated. Retry is safe.\n"
-        : `The selective rollback stopped after its emergency checkpoint was created but\n` +
-            `before any mutation was authorized (established by ${outcome.source}).\n` +
-            "Nothing was mutated. Retry is safe; the unused checkpoint " +
-            `${outcome.recovery.checkpointId} can be deleted.\n`;
+    case "not_attempted": {
+      if (outcome.stage === "before_recovery_checkpoint") {
+        // Two causes: a throw at one of two phases, or a stabilization
+        // difference. The first is addressable, the second deterministic.
+        // The STAGE, not the outcome word. `transaction.outcome` is the
+        // literal `failed` for a throw, so the previous copy read "at the
+        // failed stage" and discarded the one fact that located it:
+        // `capture_expected_state` and `stabilize_plan` are different problems
+        // with different fixes.
+        const stabilizing = outcome.transaction.outcome === "precondition_changed";
+        const stage = stabilizing ? "plan stabilization" : outcome.transaction.phase;
+        const evidence = stabilizing
+          ? describeStabilizationDifferences(outcome.transaction.differences)
+          : `  ${escapeForTerminal(messageOf(outcome.transaction.cause))}\n`;
+        const guidance: RetryGuidance = stabilizing
+          ? "retry_will_repeat_until_state_changes"
+          : "address_reported_cause_then_retry";
+        return (
+          `The selective rollback stopped before it began, at the ${escapeForTerminal(stage)} stage.\n` +
+          "No emergency checkpoint was created.\n" +
+          evidence +
+          describeMutationAndRetry("unchanged", guidance)
+        );
+      }
 
-    case "recovery_checkpoint_unavailable":
+      // After the emergency checkpoint, before any mutation. WHO established
+      // that nothing was published and WHY the rollback stopped are different
+      // facts, and the two sources carry different evidence: the `transaction`
+      // source is one of four typed causes, while `inspection` is a thrown
+      // failure whose marker could not be read, resolved by looking.
+      const resolved =
+        outcome.source === "inspection"
+          ? {
+              cause: `it failed at the ${outcome.transaction.phase} stage`,
+              evidence: `  ${escapeForTerminal(messageOf(outcome.transaction.cause))}\n`,
+              guidance: "address_reported_cause_then_retry" as RetryGuidance,
+              establishedBy:
+                "The transaction could not tell whether a marker was published, so the\n" +
+                `invocation directory was INSPECTED: ${escapeForTerminal(outcome.inspection.rollbackDir)}\n` +
+                "held no attempt marker, which establishes that no mutation was authorized.\n",
+            }
+          : {
+              ...describeAfterRecoveryCause(outcome.transaction),
+              establishedBy:
+                "The transaction itself established that no mutation was authorized.\n",
+            };
+      return (
+        `The selective rollback stopped after its emergency checkpoint was created,\n` +
+        `because ${resolved.cause}.\n` +
+        resolved.evidence +
+        resolved.establishedBy +
+        describeMutationAndRetry("unchanged", resolved.guidance) +
+        `The unused checkpoint ${escapeForTerminal(outcome.recovery.checkpointId)} can be deleted.\n`
+      );
+    }
+
+    case "recovery_checkpoint_unavailable": {
+      const stage =
+        outcome.recovery.status === "failed" ? ` at the ${outcome.recovery.stage} stage` : "";
       return (
         "The pre-rollback emergency checkpoint could not be created, so the rollback was\n" +
-        `not authorized to mutate anything (${outcome.recovery.status}).\n` +
-        "Nothing was mutated. Fix the underlying problem and retry.\n"
+        `not authorized to mutate anything (${outcome.recovery.status}${stage}).\n` +
+        `  ${escapeForTerminal(messageOf(outcome.transaction.cause))}\n` +
+        describeMutationAndRetry("unchanged", "address_reported_cause_then_retry")
       );
+    }
 
     case "publication_indeterminate":
       // The one arm where the tree may genuinely be half-restored.
       return (
         "The selective rollback may have started mutating and cannot prove whether it did.\n" +
-        `Inspecting its invocation directory was inconclusive: ${outcome.inspection.detail}\n` +
+        `Inspecting its invocation directory was inconclusive: ${escapeForTerminal(outcome.inspection.detail)}\n` +
         "Treat the working tree as untrusted.\n" +
         recoveryHint(outcome.recovery.checkpointId)
       );
@@ -576,18 +1012,18 @@ function describeUnfinishedApply(outcome: SelectiveApplyOutcome<VerifyCommandsRe
     case "finalization_failed":
       return outcome.failure.phase === "map_receipt"
         ? "The selective rollback ran, and its receipt could not be assembled:\n" +
-            `  ${messageOf(outcome.failure.cause)}\n` +
+            `  ${escapeForTerminal(messageOf(outcome.failure.cause))}\n` +
             "No receipt exists, so the next apply will fail closed on the attempt marker.\n" +
             recoveryHint(outcome.recovery.checkpointId)
         : `The selective rollback ran, and its receipt could not be published ` +
-            `(${outcome.failure.reason}):\n` +
-            `  ${messageOf(outcome.failure.cause)}\n` +
+            `(${escapeForTerminal(outcome.failure.reason)}):\n` +
+            `  ${escapeForTerminal(messageOf(outcome.failure.cause))}\n` +
             "No receipt exists, so the next apply will fail closed on the attempt marker.\n" +
             recoveryHint(outcome.recovery.checkpointId);
 
     case "internal_mapping_failure":
       return (
-        `The rollback reached a state its own bookkeeping cannot describe: ${outcome.detail}\n` +
+        `The rollback reached a state its own bookkeeping cannot describe: ${escapeForTerminal(outcome.detail)}\n` +
         "This is a defect. Whether the tree was mutated is unknown.\n" +
         (outcome.recovery.status === "created"
           ? recoveryHint(outcome.recovery.checkpointId)
@@ -1164,3 +1600,24 @@ ${ROLLBACK_OUT_OF_SCOPE_NOTICE}
     }
   }
 }
+
+// =============================================================================
+// Test-only exports (NOT re-exported from the package barrel)
+// =============================================================================
+
+/**
+ * `describeUnfinishedApply`, exposed for per-arm copy testing.
+ *
+ * The function is module-private and had NO coverage: the existing
+ * `selective-apply-result.test.ts` exercises `classifySelectiveApply`, the
+ * classifier, not the copy. Reaching each of its arms through the command
+ * would mean driving a repository into ten distinct mid-transaction failures,
+ * which is why the refusal copy went unverified long enough for four causes to
+ * collapse into one message naming none of them.
+ *
+ * Mirrors `diff.ts`'s `_parseUnifiedDiffForTests`.
+ */
+export const _describeUnfinishedApplyForTests = describeUnfinishedApply;
+
+/** The evidence-list cap, so a test asserts the `and N more` boundary exactly. */
+export const _EVIDENCE_LIST_CAP_FOR_TESTS = EVIDENCE_LIST_CAP;
