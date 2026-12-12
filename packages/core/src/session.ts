@@ -114,6 +114,7 @@ import {
   isSafeStoredRelativePath,
   SESSION_STATE_SCHEMA_VERSION,
   type SessionContributionFile,
+  SessionContributionFileAnyVersionSchema,
   SessionContributionFileSchema,
   type SessionState,
   SessionStateAnyVersionSchema,
@@ -1164,7 +1165,14 @@ export async function loadVerifiedSessionContribution(
       },
     );
   }
-  const contribution = SessionContributionFileSchema.parse(parsed);
+  // ANY-VERSION, because this is a DISK read. The digest above already proved
+  // these are the recorded bytes; this stage decides what they mean. A session
+  // ended under `0.8.0-beta.2` may hold the released union-predicate defect, an
+  // unstaged deletion recorded as `modified`, and refusing it here would make
+  // `viberevert rollback` throw on the sessions that most need it. The repair
+  // is in memory only and the bytes are untouched, so the digest binding above
+  // still describes exactly what is on disk.
+  const contribution = SessionContributionFileAnyVersionSchema.parse(parsed);
 
   // Identity bindings. The digest already proved these are the recorded
   // bytes, so a mismatch here means the session's record points at an

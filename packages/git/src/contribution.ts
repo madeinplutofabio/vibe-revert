@@ -134,7 +134,9 @@ import type {
 import {
   CONTRIBUTION_FILE_SCHEMA_VERSION,
   deriveChangeGroupId,
+  indexPresent,
   SessionContributionFileSchema,
+  worktreePresent,
 } from "@viberevert/session-format";
 import picomatch from "picomatch";
 
@@ -415,8 +417,57 @@ function indexSnapshotEqual(a: IndexSnapshot, b: IndexSnapshot): boolean {
 // Classification (the locked derivation contract)
 // ============================================================================
 
-/** A path exists in the supported model if EITHER axis has it. */
-function present(state: PathState): boolean {
+// =============================================================================
+// Presence: TWO predicates, because there are two questions
+// =============================================================================
+//
+// There used to be one, `present`, which ORed the worktree and the index. That
+// union is the defect this split exists to prevent, and it was not theoretical:
+// an agent that deletes a file with `rm`, `fs.unlink` or `git apply` removes it
+// from the WORKTREE only, leaving the index holding the HEAD blob. The union
+// therefore reported the path as still present after the deletion, so
+// `classifyOperation` never reached its `deleted` branch and fell through to
+// `modified`.
+//
+// The consequence was not cosmetic. `scope.deletion_denied_path` and
+// `scope.deletion_limit_exceeded` both key on `operation === "deleted"`, so a
+// declared deletion prohibition could not fire against the single most common
+// way an agent deletes a file. Staged deletions were unaffected, which is why
+// this survived: the rarer path was the correct one.
+//
+// THE REPLACEMENT RULE. Its two lifecycle predicates live in
+// `@viberevert/session-format` (see the note below); only the union predicate
+// remains local, because only the rename gate needs it:
+//
+//   - WORKTREE presence determines file lifecycle. `operation` describes what
+//     happened to the file, and the file lives in the worktree.
+//   - INDEX-only transitions are consulted for lifecycle ONLY when both
+//     worktree states are absent, where the index is the sole axis that can
+//     testify at all.
+//   - Index differences OTHERWISE remain facets. `index_changed` already
+//     carries them, and `git rm --cached` on a file still on disk is a
+//     modification of the index, not a deletion of anything.
+
+// `worktreePresent` and `indexPresent` are NOT redefined here. They live in
+// `@viberevert/session-format` beside the states they read, so the producer and
+// the contribution schema's lifecycle refines share one owner. A per-package
+// copy of the corrected rule would be the original mistake with more steps.
+
+/**
+ * Whether EITHER axis has the path.
+ *
+ * NARROWLY SCOPED, and the name says what it does rather than what it is for,
+ * because the previous name said neither. Its one legitimate use is
+ * rename-pair acceptance in `acceptRenameProposals`, where rename identity is
+ * supposed to rest on real git evidence against real trees AND a real index
+ * (locked decision 10). Reading it as lifecycle is what produced the defect
+ * described above.
+ *
+ * MUST NOT decide an operation. `classifyOperation` referencing this, or a
+ * second function calling it, is refused by an AST invariant in
+ * `architectural-invariants.test.ts` rather than left to be remembered.
+ */
+function presentInWorktreeOrIndex(state: PathState): boolean {
   return state.worktree.kind !== "absent" || state.index.kind !== "absent";
 }
 
@@ -442,6 +493,15 @@ function indexTypeClass(state: IndexState): "regular" | "symlink" | "gitlink" | 
   return "regular";
 }
 
+/**
+ * The coarse shape of one change, from its before and after state.
+ *
+ * Lifecycle is decided on the WORKTREE axis, per the replacement rule stated
+ * above `presentInWorktreeOrIndex`. No `modified` fallback survives a
+ * lifecycle transition:
+ * if worktree presence changed, this returns `added` or `deleted` and cannot
+ * reach the bottom of the function.
+ */
 function classifyOperation(
   before: PathState,
   after: PathState,
@@ -449,10 +509,19 @@ function classifyOperation(
 ): ContributionOperation {
   if (isAcceptedRename) return "renamed";
 
-  const beforePresent = present(before);
-  const afterPresent = present(after);
-  if (!beforePresent && afterPresent) return "added";
-  if (beforePresent && !afterPresent) return "deleted";
+  const beforeWorktree = worktreePresent(before);
+  const afterWorktree = worktreePresent(after);
+  if (beforeWorktree !== afterWorktree) return afterWorktree ? "added" : "deleted";
+
+  if (!beforeWorktree && !afterWorktree) {
+    // No file on disk on either side, so the index is the only axis that can
+    // testify. It testifies about a staged RECORD rather than about a file,
+    // which is why this is reached only here and never as a general fallback.
+    // Staging a deletion that predated the session lands in this branch.
+    const beforeIndex = indexPresent(before);
+    const afterIndex = indexPresent(after);
+    if (beforeIndex !== afterIndex) return afterIndex ? "added" : "deleted";
+  }
 
   const beforeClass = worktreeTypeClass(before.worktree);
   const afterClass = worktreeTypeClass(after.worktree);
@@ -653,11 +722,18 @@ function acceptRenameProposals(
       // ordinarily as a deletion.
       continue;
     }
+    // The UNION predicate, deliberately, and this is its only use. Rename
+    // identity rests on real git evidence against real trees and a real index
+    // (locked decision 10), so an unstaged `mv a b` is NOT accepted as a
+    // rename here: the index still carries `a`. Narrowing this to the worktree
+    // axis would newly accept such pairs, which would change alias sets and
+    // therefore change-group ids, so it is left exactly as shipped. An
+    // unstaged move derives ordinarily instead, as a deletion plus an addition.
     if (
-      present(beforeSource) &&
-      !present(beforeDest) &&
-      !present(afterSource) &&
-      present(afterDest)
+      presentInWorktreeOrIndex(beforeSource) &&
+      !presentInWorktreeOrIndex(beforeDest) &&
+      !presentInWorktreeOrIndex(afterSource) &&
+      presentInWorktreeOrIndex(afterDest)
     ) {
       accepted.push(proposal);
     }
@@ -1277,3 +1353,21 @@ export function buildContributionFile(
   }
   return parsed.data;
 }
+
+// ============================================================================
+// Test-only exports (NOT in the barrel; `_*ForTests` convention)
+// ============================================================================
+
+/**
+ * `classifyOperation`, exposed for table-driven property testing.
+ *
+ * The lifecycle rule is a total function of two `PathState` values, so the
+ * honest way to prove it is an exhaustive table over those values rather than
+ * a handful of end-to-end sessions that happen to reach some of the cells.
+ * The end-to-end cases still exist, and they prove something different: that
+ * real git produces the states this table reasons about.
+ *
+ * Mirrors `diff.ts`'s `_parseUnifiedDiffForTests`. Not barrel-exported, so no
+ * consumer can reach it.
+ */
+export const _classifyOperationForTests = classifyOperation;

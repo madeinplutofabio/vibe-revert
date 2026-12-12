@@ -223,3 +223,44 @@ export const PathStateSchema = z.strictObject({
   index: IndexStateSchema,
 });
 export type PathState = z.infer<typeof PathStateSchema>;
+
+// =============================================================================
+// Presence, as TWO separate questions with ONE owner each
+// =============================================================================
+//
+// These live here, beside the states they read, and are shared by the producer
+// in `@viberevert/git` and by the contribution schema's lifecycle refines. One
+// owner across both packages is the whole point: the defect these replace was a
+// single predicate that ORed the two axes, and a per-package copy of the
+// corrected rule would be the same mistake with more steps.
+//
+// There is deliberately NO union helper here. A caller that wants "either axis"
+// is almost certainly asking a lifecycle question and should be asking
+// `worktreePresent`; the one legitimate union use is rename-pair acceptance,
+// which keeps its own private predicate inside the producer.
+
+/**
+ * Whether the FILE exists on disk.
+ *
+ * The LIFECYCLE predicate. An `operation` of `added` or `deleted` describes
+ * what happened to a file, and a file lives in the worktree, so this is the
+ * axis that decides it. The index records what is staged, not what is present.
+ */
+export function worktreePresent(state: PathState): boolean {
+  return state.worktree.kind !== "absent";
+}
+
+/**
+ * Whether the index carries an entry for the path.
+ *
+ * Consulted for lifecycle ONLY when both worktree states are absent, where it
+ * is the sole axis that can testify. Everywhere else an index difference is a
+ * FACET (`index_changed`), not a lifecycle event: `git rm --cached` on a file
+ * that is still on disk changes the index and deletes nothing.
+ *
+ * `unmerged` counts as present. A conflicted path has entries, and treating it
+ * as absent would read a merge conflict as a staged deletion.
+ */
+export function indexPresent(state: PathState): boolean {
+  return state.index.kind !== "absent";
+}

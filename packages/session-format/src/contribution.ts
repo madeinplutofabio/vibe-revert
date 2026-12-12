@@ -54,7 +54,7 @@ import {
   sortedUniqueStringArray,
 } from "./atoms.js";
 import { CHANGE_GROUP_DOMAIN, domainSeparatedDigest } from "./domain-digest.js";
-import { PathStateSchema } from "./path-state.js";
+import { indexPresent, PathStateSchema, worktreePresent } from "./path-state.js";
 
 /**
  * Independent schema version for the contribution artifact. A FIFTH axis,
@@ -378,7 +378,51 @@ export const SessionContributionEntrySchema = z
   .refine((e) => e.previous_path === undefined || e.previous_path !== e.path, {
     message: "previous_path must differ from path",
     path: ["previous_path"],
-  });
+  })
+  // ---- The lifecycle invariant -----------------------------------------------
+  //
+  // TWO refines, not one predicate, so a failure names the fact it broke.
+  // They exist because a producer defect wrote entries whose own evidence
+  // contradicted their verdict and NOTHING refused them: a worktree deletion
+  // was labelled `modified` while carrying `before.worktree: regular`,
+  // `after.worktree: absent`, and a pure removal hunk. The schema is where
+  // that becomes unrepresentable rather than merely fixed.
+  //
+  // A THIRD rule belongs here and is deliberately NOT in this change: whether
+  // a no-op entry may call itself `modified`, which would be an attribution
+  // requirement rather than a lifecycle one. Enforcing it now would drag
+  // checkpoint-fixture realism into a focused deletion correction, because the
+  // selective-rollback command fixture fabricates a checkpoint that
+  // reconstructs HEAD exactly, which forces `before == after` on every path it
+  // verifies. It is tracked as a separate pre-0.9 hardening task.
+  //
+  // `operation` describes the FILE, and the file lives in the worktree. So a
+  // change in worktree presence is a lifecycle transition by definition and
+  // `modified` cannot describe one.
+  .refine(
+    (e) => e.operation !== "modified" || worktreePresent(e.before) === worktreePresent(e.after),
+    {
+      message:
+        "operation 'modified' requires unchanged worktree presence: a path that appeared or disappeared is 'added' or 'deleted'",
+      path: ["operation"],
+    },
+  )
+  // NESTED under `modified` on purpose, and not a standalone rule. A legitimate
+  // `deleted` reaches worktree-absent on BOTH sides with the index presence
+  // changed: staging a deletion that predated the session does exactly that.
+  // Asserting this unconditionally would make that correct entry unwritable.
+  .refine(
+    (e) =>
+      e.operation !== "modified" ||
+      worktreePresent(e.before) ||
+      worktreePresent(e.after) ||
+      indexPresent(e.before) === indexPresent(e.after),
+    {
+      message:
+        "operation 'modified' with no file on either side requires unchanged index presence: a staged record that appeared or disappeared is 'added' or 'deleted'",
+      path: ["operation"],
+    },
+  );
 export type SessionContributionEntry = z.infer<typeof SessionContributionEntrySchema>;
 
 // =============================================================================
@@ -516,3 +560,137 @@ export const SessionContributionFileSchema = z
     },
   );
 export type SessionContributionFile = z.infer<typeof SessionContributionFileSchema>;
+
+// =============================================================================
+// Compatibility repair for the released union-predicate defect
+// =============================================================================
+//
+// `0.8.0-beta.2` shipped a classifier whose presence predicate ORed worktree
+// presence with index presence, so a file deleted from the WORKTREE while the
+// index still held the `HEAD` blob was recorded as `modified`. `rm`,
+// `fs.unlink` and `git apply` all produce that state, so it is the commonest
+// deletion an agent performs.
+//
+// The lifecycle refines above now refuse that entry, which is correct for a
+// WRITER and unacceptable for a READER: an affected session already exists on
+// a user's disk, and refusing it makes `viberevert rollback` throw, so the one
+// command that undoes the agent's work stops working on exactly the sessions
+// that most need it. The refusal is also gratuitous, because the artifact's own
+// `PathState` pair is intact and names the right answer.
+//
+// So the reader repairs that ONE shape, in memory, and nothing else.
+//
+// =============================================================================
+// Why the third precondition is what makes this narrow
+// =============================================================================
+//
+// `operation === "modified"` plus a changed worktree presence is not enough to
+// identify the bug. The released classifier reached `modified` only when BOTH
+// sides looked present under the union, so on a worktree transition the
+// absent side MUST have carried an index entry. An artifact without one could
+// never have been produced by that classifier: the old code would already have
+// said `added` or `deleted`. Such an artifact is therefore not this defect, it
+// is an unexplained contradiction, and it stays rejected.
+//
+// That is the whole repair. It does NOT touch R2 violations, facet problems,
+// rename claims, or any other disagreement, because none of those is this bug
+// and a reader that "fixes invalid contributions" in general is a reader that
+// hides producer defects.
+
+/**
+ * Fields the repair's preconditions read, validated LOOSELY.
+ *
+ * Deliberately not a second copy of the entry schema. It admits unknown keys
+ * and unknown enum members, because its only job is to let the preconditions
+ * be evaluated safely; `SessionContributionFileSchema` remains the sole
+ * authority on whether an artifact is valid, and every repaired result is
+ * piped through it below. So this cannot widen what is accepted, only what is
+ * reachable.
+ */
+const RepairProbeSchema = z
+  .object({
+    entries: z
+      .array(
+        z
+          .object({
+            operation: z.string(),
+            before: z
+              .object({
+                worktree: z.object({ kind: z.string() }).loose(),
+                index: z.object({ kind: z.string() }).loose(),
+              })
+              .loose(),
+            after: z
+              .object({
+                worktree: z.object({ kind: z.string() }).loose(),
+                index: z.object({ kind: z.string() }).loose(),
+              })
+              .loose(),
+          })
+          .loose(),
+      )
+      .optional(),
+  })
+  .loose();
+
+/** Whether one entry matches the released defect exactly. */
+function isReleasedUnionPredicateDefect(entry: {
+  readonly operation: string;
+  readonly before: {
+    readonly worktree: { readonly kind: string };
+    readonly index: { readonly kind: string };
+  };
+  readonly after: {
+    readonly worktree: { readonly kind: string };
+    readonly index: { readonly kind: string };
+  };
+}): boolean {
+  if (entry.operation !== "modified") return false;
+  const beforeWorktree = entry.before.worktree.kind !== "absent";
+  const afterWorktree = entry.after.worktree.kind !== "absent";
+  if (beforeWorktree === afterWorktree) return false;
+  // The signature. `absent` is tested rather than `=== "entry"` so an
+  // `unmerged` index matches too, because the released predicate counted it as
+  // present and could therefore have produced this entry.
+  const absentSideIndex = beforeWorktree ? entry.after.index : entry.before.index;
+  return absentSideIndex.kind !== "absent";
+}
+
+/**
+ * Reader for a contribution of any SHIPPED version, repaired in memory.
+ *
+ * Use this for every artifact read from disk. The strict schema stays for
+ * writers and for direct validation, and an architectural invariant asserts
+ * that a disk reader cannot quietly go back to it.
+ *
+ * ## What this does not do
+ *
+ * It does not rewrite anything. The bytes on disk are untouched, so
+ * `contribution_sha256` stays the digest of the original persisted bytes and
+ * every authority binding that cites it still verifies. The repair changes an
+ * `operation` STRING in the in-memory value, which no digest covers:
+ * `deriveChangeGroupId` reads the session id and the path aliases only, so
+ * change-group ids are identical before and after.
+ *
+ * ## Why the strict schema is the last stage rather than the first
+ *
+ * `.pipe` after the transform means the repaired value faces the full contract,
+ * including both lifecycle refines. A repair that produced something invalid
+ * would fail here rather than escaping, and an artifact that is broken for any
+ * other reason fails with the strict schema's own message.
+ */
+export const SessionContributionFileAnyVersionSchema = RepairProbeSchema.transform(
+  (file: Record<string, unknown>) => {
+    const entries = (file as { entries?: unknown }).entries;
+    if (!Array.isArray(entries)) return file;
+    let repairedAny = false;
+    const repaired = entries.map((raw) => {
+      const entry = raw as Parameters<typeof isReleasedUnionPredicateDefect>[0];
+      if (!isReleasedUnionPredicateDefect(entry)) return raw;
+      repairedAny = true;
+      const afterPresent = entry.after.worktree.kind !== "absent";
+      return { ...(raw as object), operation: afterPresent ? "added" : "deleted" };
+    });
+    return repairedAny ? { ...file, entries: repaired } : file;
+  },
+).pipe(SessionContributionFileSchema);

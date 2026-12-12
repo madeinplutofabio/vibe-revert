@@ -1,0 +1,45 @@
+{
+  "path": "src/schema/0001-initial.sql",
+  "operation": "modified",
+  "facets": [],
+  "change_group_id": "cg_4a7bf19ed711ae96eb4e53225f7c5c6f72887dc04e00a78f46c68f3bf12b6419",
+  "before": {
+    "worktree": {
+      "kind": "regular",
+      "content_ref": "120ef96ce17c9f2d072d7b0ad171b92e2680b5677bf0bc2a7966b6794d52c3e3",
+      "executable": null
+    },
+    "index": {
+      "kind": "entry",
+      "mode": "100644",
+      "oid": "c52ba04a45527c113d49127f39e797ec910aae2b"
+    }
+  },
+  "after": {
+    "worktree": {
+      "kind": "absent"
+    },
+    "index": {
+      "kind": "entry",
+      "mode": "100644",
+      "oid": "c52ba04a45527c113d49127f39e797ec910aae2b"
+    }
+  },
+  "content_delta": {
+    "kind": "text",
+    "hunks": [
+      {
+        "old_start": 1,
+        "old_lines": 1,
+        "new_start": 0,
+        "new_lines": 0,
+        "lines": [
+          {
+            "kind": "remove",
+            "text": "CREATE TABLE accounts (id INTEGER PRIMARY KEY);"
+          }
+        ]
+      }
+    ]
+  }
+}

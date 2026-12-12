@@ -45,6 +45,8 @@ const CHECKPOINT = "cp_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const HEAD_A = "0".repeat(40);
 const HEAD_B = "1".repeat(40);
 const BLOB = "a".repeat(64);
+/** A second content ref, so a `modified` fixture's two sides actually differ. */
+const BLOB_B = "c".repeat(64);
 const OID = "b".repeat(40);
 const WHEN = "2026-01-01T00:00:00Z";
 
@@ -66,12 +68,11 @@ function regularState(contentRef = BLOB) {
   };
 }
 
-function absentState() {
-  return {
-    worktree: { kind: "absent" as const },
-    index: { kind: "absent" as const },
-  };
-}
+// `absentState` was removed with the deletion fix. Its only use was `entry()`'s
+// default `before`, which was `absent -> regular` with `operation: "modified"`:
+// a worktree presence transition labelled a modification, which the lifecycle
+// refine now refuses. Absent-state coverage lives in
+// `contribution-lifecycle-invariant.test.ts`, which owns those rules.
 
 function entry(overrides: Partial<SessionContributionEntry> = {}): SessionContributionEntry {
   const path = overrides.path ?? "src/foo.ts";
@@ -79,9 +80,14 @@ function entry(overrides: Partial<SessionContributionEntry> = {}): SessionContri
   return {
     path,
     operation: "modified",
+    // The states now JUSTIFY the operation. They were `absent -> regular`,
+    // which is a worktree presence transition and therefore an addition rather
+    // than a modification, so the lifecycle refine added with the deletion fix
+    // refuses it. Two regular states with differing content is what `modified`
+    // actually describes.
     facets: ["content_changed"],
     change_group_id: deriveChangeGroupId(SESSION_A, aliases),
-    before: absentState(),
+    before: regularState(BLOB_B),
     after: regularState(),
     content_delta: { kind: "none" },
     ...overrides,

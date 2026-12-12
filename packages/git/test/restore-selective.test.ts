@@ -851,7 +851,11 @@ describe("planSelectiveRestore -- destructive-directory descendants (C1a)", () =
         await destructiveAncestor(repo),
         entryFor({
           path: "a/b",
-          operation: "modified",
+          // `added`, not `modified`: the worktree gained the file while the
+          // index already carried it, which is a lifecycle transition. The
+          // case is about C1 refusing nothing here, and the operation label
+          // was never what it tested.
+          operation: "added",
           before: { worktree: { kind: "absent" }, index: bIndex },
           after: await currentState(repo.repoRoot, "a/b"),
         }),

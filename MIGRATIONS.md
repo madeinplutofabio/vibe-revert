@@ -231,6 +231,81 @@ untouched; the threshold remains output-only.
 
 ---
 
+## 0.9.0: a deleted file is recorded as deleted
+
+A file the agent removed from the working tree without staging the removal was
+recorded in the session contribution as `modified`, not `deleted`, and the
+report repeated that. `rm`, `fs.unlink` and `git apply` all produce exactly
+that state: the file leaves the worktree while the index still holds the blob
+from `HEAD`.
+
+**Why it mattered.** Two declared constraints key on the deleted operation, so
+neither could fire against the commonest way an agent deletes a file:
+
+| Constraint | Reason code |
+|---|---|
+| `limits.deletion_denied` | `scope.deletion_denied_path` |
+| `limits.max_deletions` | `scope.deletion_limit_exceeded` |
+
+A third consumer reads the same field, the waiver's hypothetical re-evaluation,
+so an `ALLOW_ONCE` also judged such a group against the wrong operation.
+
+Staged deletions were recorded correctly throughout, which is why this survived:
+the rarer path was the right one.
+
+**What changed.** The operation is now decided on the worktree axis. Worktree
+presence determines file lifecycle; an index-only transition decides it only
+when the file is absent on both sides, where the index is the sole axis that can
+testify; every other index difference remains the `index_changed` facet. So
+`git rm --cached` on a file still on disk is still a modification, not a
+deletion.
+
+**Two further results change with it**, both more accurate than before:
+
+- recreating a file that was deleted *before* the session is now `added`
+  rather than `modified`;
+- an unstaged rename (`mv a b`) is now `deleted` plus `added` rather than
+  `modified` plus `added`. It is still not recorded as a rename: rename identity
+  requires index evidence, and an unstaged move leaves the index naming the old
+  path.
+
+**Change-group ids do not move.** They are derived from the session id and the
+path aliases only, and the unstaged-rename pair already sat in two groups.
+
+### An affected contribution keeps working, and is never rewritten
+
+The contribution schema now refuses an entry whose operation contradicts its own
+recorded states, in two cases:
+
+- `modified` with worktree presence differing between `before` and `after`;
+- `modified` with no file on either side and the index presence differing.
+
+A session that ended **before** this fix, and that deleted a file without
+staging it, holds an entry of the first kind. **Nothing to do.** It keeps
+working.
+
+**The repair is read-only and happens in memory.** Every disk reader goes
+through an any-version reader that corrects the operation from the entry's own
+`before` and `after` states, which were always recorded correctly. The bytes on
+disk are never touched, so `contribution_sha256` stays the digest of exactly
+what is persisted and every authority binding that cites it still verifies.
+Change-group ids are unaffected too: they derive from the session id and the
+path aliases only.
+
+So `viberevert check` reports the deletion and applies your deletion
+constraints to it, and `viberevert rollback` restores the file, on a session
+written by `0.8.0-beta.2`.
+
+**The repair is deliberately narrow.** It applies only when all three hold:
+the operation is `modified`, worktree presence changed, and the
+worktree-absent side still carries an index entry. That third condition is the
+released defect's signature: without an index entry the old classifier would
+already have said `added` or `deleted`, so such an entry is not this defect and
+stays rejected. Nothing else is repaired, and the strict schema that writers
+use is unchanged, so no newly written artifact can carry the defect.
+
+---
+
 ## 0.9.0: the session record carries the authority it was started with
 
 `session.json` moved from schema version `1.0` to `1.1` and gained one optional

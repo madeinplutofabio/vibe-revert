@@ -7464,3 +7464,249 @@ describe("M 0.9.0 step 6 -- config-deprecation emission stays in command modules
     }
   });
 });
+
+// ===========================================================================
+// The contribution lifecycle predicate has one owner, and the union predicate
+// cannot decide an operation
+// ===========================================================================
+//
+// `classifyOperation` once decided `added` / `deleted` through a single
+// predicate that ORed worktree presence with index presence. An agent deleting
+// a file with `rm`, `fs.unlink` or `git apply` removes it from the worktree
+// only, so the union reported the path as still present and the classifier fell
+// through to `modified`. `scope.deletion_denied_path` and
+// `scope.deletion_limit_exceeded` both key on `operation === "deleted"`, so a
+// declared deletion prohibition could not fire against the commonest way an
+// agent deletes a file.
+//
+// The union predicate survives for exactly one legitimate purpose, rename-pair
+// acceptance, where rename identity rests on real git evidence against real
+// trees AND a real index (locked decision 10). That is why it is renamed rather
+// than deleted, and why reuse has to be a build failure rather than a habit.
+//
+// These assertions are SEMANTIC, over the AST, not a search for one spelling of
+// the predicate's body. A regex over `worktree.kind !== "absent" ||` would pass
+// the moment someone wrote the same union a different way.
+
+describe("contribution presence predicates", () => {
+  const CONTRIBUTION_SRC = "packages/git/src/contribution.ts";
+  const UNION_PREDICATE = "presentInWorktreeOrIndex";
+  const RENAME_GATE = "acceptRenameProposals";
+  const CLASSIFIER = "classifyOperation";
+
+  function parse(relPath: string): ts.SourceFile {
+    return ts.createSourceFile(
+      "contribution.ts",
+      readSource(relPath),
+      ts.ScriptTarget.Latest,
+      /* setParentNodes */ true,
+      ts.ScriptKind.TS,
+    );
+  }
+
+  /** Every function declaration in the file, by name. */
+  function functionsByName(sf: ts.SourceFile): Map<string, ts.FunctionDeclaration> {
+    const found = new Map<string, ts.FunctionDeclaration>();
+    const visit = (node: ts.Node): void => {
+      if (ts.isFunctionDeclaration(node) && node.name !== undefined) {
+        found.set(node.name.text, node);
+      }
+      ts.forEachChild(node, visit);
+    };
+    ts.forEachChild(sf, visit);
+    return found;
+  }
+
+  /** The nearest enclosing named function of a node, or undefined at top level. */
+  function enclosingFunctionName(node: ts.Node): string | undefined {
+    let current: ts.Node | undefined = node.parent;
+    while (current !== undefined) {
+      if (ts.isFunctionDeclaration(current) && current.name !== undefined) {
+        return current.name.text;
+      }
+      current = current.parent;
+    }
+    return undefined;
+  }
+
+  it("the classifier never references the union predicate", () => {
+    // The decisive one. `classifyOperation` answers a question about a FILE,
+    // and the index records what is staged rather than what is on disk.
+    const sf = parse(CONTRIBUTION_SRC);
+    const classifier = functionsByName(sf).get(CLASSIFIER);
+    expect(classifier, `${CLASSIFIER} must exist in ${CONTRIBUTION_SRC}`).toBeDefined();
+    if (classifier === undefined) return;
+
+    const referenced: string[] = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isIdentifier(node) && node.text === UNION_PREDICATE) referenced.push(node.text);
+      ts.forEachChild(node, visit);
+    };
+    ts.forEachChild(classifier, visit);
+    expect(
+      referenced,
+      `${CLASSIFIER} must not reference ${UNION_PREDICATE}: worktree presence decides file lifecycle, and ORing the index in is the defect this split exists to prevent.`,
+    ).toEqual([]);
+  });
+
+  it("the union predicate is called from exactly one function, the rename gate", () => {
+    // Asserted as ONE ENCLOSING FUNCTION rather than one call expression: the
+    // gate legitimately calls it four times, once per corner of the rename
+    // pair, so a count of call expressions would fail against correct code.
+    const sf = parse(CONTRIBUTION_SRC);
+    const callers = new Set<string | undefined>();
+    let callCount = 0;
+    const visit = (node: ts.Node): void => {
+      if (
+        ts.isCallExpression(node) &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === UNION_PREDICATE
+      ) {
+        callCount += 1;
+        callers.add(enclosingFunctionName(node));
+      }
+      ts.forEachChild(node, visit);
+    };
+    ts.forEachChild(sf, visit);
+
+    expect(
+      callCount,
+      `${UNION_PREDICATE} must still be used; an unused predicate should be deleted instead.`,
+    ).toBeGreaterThan(0);
+    expect(
+      [...callers].sort(),
+      `${UNION_PREDICATE} must be called from exactly one function, and that function must be ${RENAME_GATE}. Any other caller is deciding lifecycle with the wrong axis.`,
+    ).toEqual([RENAME_GATE]);
+  });
+
+  it("the shared lifecycle predicates are not redefined in the producer", () => {
+    // `worktreePresent` and `indexPresent` live in `@viberevert/session-format`
+    // beside the states they read, so the producer and the contribution
+    // schema's lifecycle refines cannot drift. A local copy here would be the
+    // original single-owner failure with more steps.
+    const sf = parse(CONTRIBUTION_SRC);
+    const declared = functionsByName(sf);
+    for (const shared of ["worktreePresent", "indexPresent"]) {
+      expect(
+        declared.has(shared),
+        `${CONTRIBUTION_SRC} must import ${shared} from @viberevert/session-format rather than declaring its own.`,
+      ).toBe(false);
+    }
+  });
+});
+
+// ===========================================================================
+// Every contribution DISK reader uses the any-version schema
+// ===========================================================================
+//
+// `0.8.0-beta.2` shipped a classifier that recorded an unstaged deletion as
+// `modified`, and the lifecycle refines added with the correction refuse that
+// entry. For a WRITER that is right. For a disk READER it is not: an affected
+// session already exists on a user's disk, and refusing it makes
+// `viberevert rollback` throw on exactly the sessions that most need it.
+//
+// So `SessionContributionFileAnyVersionSchema` repairs that one shape in
+// memory, and every disk reader must go through it. The strict schema stays
+// for writers and for direct validation.
+//
+// This is asserted rather than remembered because the two schemas differ by
+// one word at the call site. A future reader that reaches for the strict one
+// would compile, pass its own tests against freshly written artifacts, and
+// break only for users upgrading with an affected session already on disk.
+
+describe("contribution reader boundary", () => {
+  const STRICT = "SessionContributionFileSchema";
+  const ANY_VERSION = "SessionContributionFileAnyVersionSchema";
+
+  /**
+   * Call sites of `<schema>.parse` / `.safeParse`, by nearest enclosing
+   * function.
+   *
+   * AST-based, so `SessionContributionFileSchema` inside the longer
+   * `SessionContributionFileAnyVersionSchema` cannot be miscounted the way a
+   * substring search would miscount it.
+   */
+  function parseCallers(relPath: string, schemaName: string): readonly string[] {
+    const sf = ts.createSourceFile(
+      "source.ts",
+      readSource(relPath),
+      ts.ScriptTarget.Latest,
+      /* setParentNodes */ true,
+      ts.ScriptKind.TS,
+    );
+    const callers: string[] = [];
+    const enclosing = (node: ts.Node): string => {
+      let current: ts.Node | undefined = node.parent;
+      while (current !== undefined) {
+        if (
+          (ts.isFunctionDeclaration(current) || ts.isMethodDeclaration(current)) &&
+          current.name !== undefined &&
+          ts.isIdentifier(current.name)
+        ) {
+          return current.name.text;
+        }
+        current = current.parent;
+      }
+      return "<top level>";
+    };
+    const visit = (node: ts.Node): void => {
+      if (
+        ts.isCallExpression(node) &&
+        ts.isPropertyAccessExpression(node.expression) &&
+        ts.isIdentifier(node.expression.expression) &&
+        node.expression.expression.text === schemaName &&
+        (node.expression.name.text === "parse" || node.expression.name.text === "safeParse")
+      ) {
+        callers.push(enclosing(node));
+      }
+      ts.forEachChild(node, visit);
+    };
+    ts.forEachChild(sf, visit);
+    return callers;
+  }
+
+  it("the session-contribution disk reader uses the any-version schema", () => {
+    expect(
+      parseCallers("packages/core/src/session.ts", ANY_VERSION),
+      "loadVerifiedSessionContribution reads a contribution FROM DISK and must accept a 0.8-written one.",
+    ).toEqual(["loadVerifiedSessionContribution"]);
+  });
+
+  it("the strict schema is used ONLY where the bytes are about to be written", () => {
+    // Enumerated, so adding a strict parse anywhere means stating here which
+    // writer it serves and why that is not a disk read.
+    expect(
+      [...parseCallers("packages/core/src/session.ts", STRICT)].sort(),
+      "a strict parse in session.ts must be writer-side only: endSession verifies the bytes the caller is about to persist.",
+    ).toEqual(["endSession"]);
+    expect(
+      [...parseCallers("packages/git/src/contribution.ts", STRICT)].sort(),
+      "the producer validates the contribution it just assembled, which is a write, not a read.",
+    ).toEqual(["buildContributionFile"]);
+  });
+
+  it("no disk reader parses a contribution with the strict schema", () => {
+    // The whole-repo direction. Enumerating the two known modules above proves
+    // their call sites; this proves no OTHER production module acquired one.
+    const AUDITED = new Set([
+      // Writer-side, pinned by the two assertions above.
+      "packages/core/src/session.ts",
+      "packages/git/src/contribution.ts",
+    ]);
+    const offenders: string[] = [];
+    for (const absolute of findTypeScriptFamilyFiles(join(REPO_ROOT, "packages"))) {
+      const rel = relative(REPO_ROOT, absolute).split(sep).join("/");
+      // Only production sources. The schema's own module defines both, and a
+      // test may parse strictly on purpose: several assert the strict schema
+      // REFUSES something.
+      if (!rel.includes("/src/")) continue;
+      if (rel.startsWith("packages/session-format/src/")) continue;
+      if (AUDITED.has(rel)) continue;
+      if (parseCallers(rel, STRICT).length > 0) offenders.push(rel);
+    }
+    expect(
+      offenders,
+      `these modules parse a contribution with the strict schema. If the artifact comes from disk, use ${ANY_VERSION}.`,
+    ).toEqual([]);
+  });
+});

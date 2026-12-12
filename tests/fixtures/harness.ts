@@ -448,7 +448,7 @@ export async function loadFixtureSetup(fixtureDir: string): Promise<FixtureSetup
 // Internal helpers
 // =============================================================================
 
-interface CliResult {
+export interface CliResult {
   readonly exitCode: number;
   readonly stdout: string;
   readonly stderr: string;
@@ -471,12 +471,95 @@ interface CliResult {
  * back to the error's `.message` so the caller never sees an empty
  * diagnostic.
  */
-async function runCliInRepo(
+/**
+ * System variables a spawned `git` or `node` genuinely needs.
+ *
+ * An allowlist rather than a denylist, because the point of
+ * `environment: "production_like"` is that NOTHING VibeRevert-specific reaches
+ * the child, and a denylist cannot promise that: it only excludes the names
+ * someone remembered. Windows needs more of these than POSIX does, and listing
+ * both keeps one definition rather than a platform fork.
+ */
+const PRODUCTION_LIKE_ENV_ALLOWLIST: readonly string[] = [
+  // Process and shell essentials.
+  "PATH",
+  "Path",
+  "PATHEXT",
+  "SystemRoot",
+  "SystemDrive",
+  "windir",
+  "COMSPEC",
+  "ComSpec",
+  "SHELL",
+  // Temp.
+  "TEMP",
+  "TMP",
+  "TMPDIR",
+  // Home, which git needs to find its global configuration.
+  "HOME",
+  "USERPROFILE",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "APPDATA",
+  "LOCALAPPDATA",
+  // Locale and terminal, so output encoding matches a real invocation.
+  "LANG",
+  "LC_ALL",
+];
+
+/**
+ * The environment a REAL user's invocation has: no VibeRevert variables at all.
+ *
+ * Built from an allowlist, so a `VIBEREVERT_*` variable in the test runner's
+ * own environment cannot leak into the child and quietly turn a behavioural
+ * assertion into an assertion about the harness. `git` identity is pinned
+ * per-repository with `git config` by the caller, so no `GIT_*` override is
+ * needed or wanted here.
+ */
+function productionLikeEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const name of PRODUCTION_LIKE_ENV_ALLOWLIST) {
+    const value = process.env[name];
+    if (value !== undefined) env[name] = value;
+  }
+  return env;
+}
+
+/** Which environment a spawned CLI sees. */
+export type CliEnvironment = "golden" | "production_like";
+
+/**
+ * Spawn the WORKSPACE-BUILT CLI with an argv array.
+ *
+ * Exported so an end-to-end test outside this file uses the same invocation
+ * discipline the golden runner does: `process.execPath` plus the built
+ * `index.js`, never a shell and never a globally installed binary.
+ *
+ * ## The two environments
+ *
+ * `golden`, the DEFAULT, applies `FIXED_CLI_ENV`: a pinned clock, ULID seed,
+ * resolved SHA and version, so golden BYTES are reproducible. Every existing
+ * fixture keeps exactly this.
+ *
+ * `production_like` is what a real user's shell provides, built from an
+ * allowlist with nothing VibeRevert-specific in it. A test asserting
+ * BEHAVIOUR, rather than bytes, must use it for the WHOLE lifecycle, because
+ * the pinning that makes goldens reproducible is not neutral: a
+ * `rollback --apply` was measured to decline under `FIXED_CLI_ENV` and to
+ * succeed without it, on the same session. Mixing the two across one
+ * lifecycle is the worst case, since the artifacts are then written under one
+ * set of assumptions and read under another.
+ */
+export async function runCliInRepo(
   cliBinAbsPath: string,
   repoRoot: string,
   args: readonly string[],
+  opts: { readonly environment?: CliEnvironment } = {},
 ): Promise<CliResult> {
-  const env: NodeJS.ProcessEnv = { ...process.env, ...FIXED_CLI_ENV };
+  const env: NodeJS.ProcessEnv =
+    opts.environment === "production_like"
+      ? productionLikeEnv()
+      : { ...process.env, ...FIXED_CLI_ENV };
   try {
     const { stdout, stderr } = await execFileAsync(process.execPath, [cliBinAbsPath, ...args], {
       cwd: repoRoot,

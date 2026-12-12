@@ -148,6 +148,7 @@ export {
   DiffLineSchema,
   deriveChangeGroupId,
   SessionContributionEntrySchema,
+  SessionContributionFileAnyVersionSchema,
   SessionContributionFileSchema,
 } from "./contribution.js";
 // Inferred TypeScript types.
@@ -180,10 +181,12 @@ export type {
 export {
   IndexEntryModeSchema,
   IndexStateSchema,
+  indexPresent,
   PathStateSchema,
   UnmergedStageSchema,
   UnsupportedFsKindSchema,
   WorktreeStateSchema,
+  worktreePresent,
 } from "./path-state.js";
 
 // Inferred TypeScript types.
