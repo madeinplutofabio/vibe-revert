@@ -1371,3 +1371,17 @@ export function buildContributionFile(
  * consumer can reach it.
  */
 export const _classifyOperationForTests = classifyOperation;
+
+/**
+ * `deriveFacets`, exposed so fixtures can carry the facet set their own states
+ * justify instead of a hardcoded one.
+ *
+ * A planner fixture that declares its facets by hand states two facts where
+ * there is one, and the hand-written one is the one that goes stale. Deriving
+ * is not circular where the subject under test is the planner: the facet set is
+ * an INPUT there, and taking it from the producer is what makes the input real.
+ *
+ * Not barrel-exported, and a source invariant asserts both that and the absence
+ * of any production call site.
+ */
+export const _deriveFacetsForTests = deriveFacets;

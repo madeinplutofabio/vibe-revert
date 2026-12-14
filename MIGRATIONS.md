@@ -306,6 +306,44 @@ use is unchanged, so no newly written artifact can carry the defect.
 
 ---
 
+## 0.9.0: a modification has to say what it modified
+
+The contribution schema now refuses an entry whose operation is `modified` and
+whose facet set is empty.
+
+`modified` is the only operation that names no transition of its own, so it is
+the only one whose entry has to point at what changed. `added`, `deleted` and
+`renamed` each name their own transition and keep accepting an empty facet set.
+For `renamed` that is not a concession: a pure rename has structurally identical
+states on both sides, and the path transition is the whole of the change.
+
+**Nothing to do for a session written by this version or later.** The rule
+refuses nothing the producer can write. Reaching `modified` already requires
+unchanged worktree presence and no type change on either axis, and an entry whose
+two sides are identical is dropped rather than written, so whatever is left to
+differ lands on a facet: an index difference on `index_changed`, a content or
+symlink-target difference on `content_changed`, an executable-bit difference on
+`mode_changed`.
+
+**A session written by `0.8.0-beta.2` is already handled.** The released
+union-presence classifier, described in the section above, decided file lifecycle
+from worktree **or** index presence, and mislabelled one whole family as
+`modified`: every path whose worktree presence changed while an index entry
+persisted on both sides. That covers a worktree-only deletion, a file recreated
+after a deletion that predated the session, and the source side of an unstaged
+rename, which git reports as a deletion plus an addition. Those entries carry no
+facet either, because none of the four facets can describe a file arriving or
+leaving.
+
+The compatibility reader normalizes that exact family **before** this rule is
+evaluated, so such an entry arrives as `added` or `deleted`, where an empty facet
+set is correct, and it keeps working unchanged. The repair is not widened to
+cover facetless entries in general: an entry claiming `modified` with no facet
+and no worktree-presence change is not that defect, no released producer could
+write one, and it is refused rather than guessed at.
+
+---
+
 ## 0.9.0: the session record carries the authority it was started with
 
 `session.json` moved from schema version `1.0` to `1.1` and gained one optional

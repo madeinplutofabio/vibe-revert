@@ -35,7 +35,11 @@
 import type { IndexState, PathState, WorktreeState } from "@viberevert/session-format";
 import { describe, expect, it } from "vitest";
 
-import { _classifyOperationForTests as classifyOperation } from "../src/contribution.js";
+import {
+  _classifyOperationForTests as classifyOperation,
+  _deriveFacetsForTests as deriveFacets,
+} from "../src/contribution.js";
+import { pathStateEqual } from "../src/path-state.js";
 
 // =============================================================================
 // State builders
@@ -239,6 +243,32 @@ describe("properties over the whole state space", () => {
         forward === "added" ? "deleted" : "added",
       );
     }
+  });
+
+  it("every produced 'modified' carries a derived facet", () => {
+    // The producer-side proof of the attribution invariant. The schema can only
+    // refuse a facetless `modified`; it cannot show the producer never writes
+    // one. This can, over the whole space.
+    //
+    // Elision is part of the claim: `deriveDraftEntries` drops an ordinary
+    // entry whose states are equal, so a pair that reaches persistence has
+    // something to attribute, and the two cells where it would not are closed
+    // by the classifier rather than by this assertion. A differing
+    // `unsupported` fs_kind is a type-class change and classifies
+    // `type_changed`; an executable bit null on one side only cannot be
+    // observed, since the gate is `process.platform` alone.
+    let reached = 0;
+    for (const { before, after } of everyPair()) {
+      if (classifyOperation(before, after, false) !== "modified") continue;
+      if (pathStateEqual(before, after)) continue; // the producer elides these
+      reached += 1;
+      expect(
+        deriveFacets(before, after),
+        `modified ${JSON.stringify(before)} -> ${JSON.stringify(after)} attributes nothing`,
+      ).not.toEqual([]);
+    }
+    // Not vacuous: the space genuinely contains persisted modifications.
+    expect(reached).toBeGreaterThan(0);
   });
 
   it("reaches both lifecycle verdicts, so the swap property is not vacuous", () => {

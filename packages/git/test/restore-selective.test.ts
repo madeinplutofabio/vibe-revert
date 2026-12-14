@@ -53,6 +53,7 @@ import {
 } from "@viberevert/session-format";
 import { describe, expect, it } from "vitest";
 
+import { _deriveFacetsForTests } from "../src/contribution.js";
 import { observePathState, readIndexSnapshot } from "../src/path-state.js";
 import {
   ABSENT_PATH_STATE,
@@ -141,6 +142,25 @@ function regularWorktree(
   return { kind: "regular", content_ref: sha256(content), executable };
 }
 
+/**
+ * The same observed state carrying different content: what a session that
+ * edited a file in place leaves behind.
+ *
+ * The executable bit is carried over from the observation rather than
+ * defaulted. A pair whose bit is null on one side only is a state no single
+ * capture can produce, because its observation is gated on `process.platform`
+ * alone, and a fixture asserting facet derivation must not encode one.
+ */
+function withContent(state: PathState, content: string): PathState {
+  if (state.worktree.kind !== "regular") {
+    throw new Error(`withContent expects a regular worktree state, got ${state.worktree.kind}`);
+  }
+  return {
+    worktree: regularWorktree(content, state.worktree.executable),
+    index: state.index,
+  };
+}
+
 interface EntrySpec {
   readonly path: string;
   readonly previousPath?: string;
@@ -149,13 +169,23 @@ interface EntrySpec {
   readonly after: PathState;
 }
 
+/**
+ * Facets are DERIVED from the spec's own states, using the producer's own
+ * derivation, never declared here.
+ *
+ * A hardcoded `facets: []` states a second fact beside the states, and it is
+ * the hardcoded one that goes stale: every `modified` spec in this file carried
+ * one until the attribution invariant refused it. Deriving is not circular
+ * because the subject under test is the planner, where the facet set is an
+ * input.
+ */
 function entryFor(spec: EntrySpec): SessionContributionEntry {
   const aliases = spec.previousPath !== undefined ? [spec.path, spec.previousPath] : [spec.path];
   return {
     path: spec.path,
     ...(spec.previousPath !== undefined ? { previous_path: spec.previousPath } : {}),
     operation: spec.operation,
-    facets: [],
+    facets: _deriveFacetsForTests(spec.before, spec.after),
     change_group_id: deriveChangeGroupId(SESSION_ID, aliases),
     before: spec.before,
     after: spec.after,
@@ -469,8 +499,16 @@ describe("planSelectiveRestore -- classification and precedence", () => {
       await git(repo.repoRoot, ["add", "-A"]);
       const aState = await currentState(repo.repoRoot, "a.txt");
 
+      // `already_at_before` is a property of the LIVE tree matching
+      // `expectedBefore`, never of before equalling after. The entry records a
+      // real edit the session made; the live tree happens to hold BEFORE again.
       const contribution = buildContribution([
-        entryFor({ path: "a.txt", operation: "modified", before: aState, after: aState }),
+        entryFor({
+          path: "a.txt",
+          operation: "modified",
+          before: aState,
+          after: withContent(aState, "a-left-by-the-session\n"),
+        }),
         entryFor({
           path: "b.txt",
           operation: "modified",
@@ -650,8 +688,15 @@ describe("planSelectiveRestore -- noop derivation (stage D)", () => {
       await git(repo.repoRoot, ["add", "-A"]);
       const state = await currentState(repo.repoRoot, "a.txt");
 
+      // See case 7: the live tree equalling BEFORE is what makes this a noop,
+      // not an entry whose two sides are the same value.
       const contribution = buildContribution([
-        entryFor({ path: "a.txt", operation: "modified", before: state, after: state }),
+        entryFor({
+          path: "a.txt",
+          operation: "modified",
+          before: state,
+          after: withContent(state, "left-by-the-session\n"),
+        }),
       ]);
       const plan = await planSelectiveRestore({
         repoRoot: repo.repoRoot,
@@ -675,7 +720,12 @@ describe("planSelectiveRestore -- noop derivation (stage D)", () => {
       const settled = await currentState(repo.repoRoot, "settled.txt");
 
       const contribution = buildContribution([
-        entryFor({ path: "settled.txt", operation: "modified", before: settled, after: settled }),
+        entryFor({
+          path: "settled.txt",
+          operation: "modified",
+          before: settled,
+          after: withContent(settled, "left-by-the-session\n"),
+        }),
         entryFor({
           path: "moved.txt",
           operation: "modified",

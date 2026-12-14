@@ -40,12 +40,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { promisify } from "node:util";
+import { createCheckpoint } from "@viberevert/git";
 import {
   CONTRIBUTION_FILE_SCHEMA_VERSION,
   deriveChangeGroupId,
-  type Manifest,
   type PathState,
-  SCHEMA_VERSION,
   SESSION_STATE_SCHEMA_VERSION,
   type SelectiveRollbackReceipt,
   type SessionContributionEntry,
@@ -155,15 +154,60 @@ const ABSENT: PathState = { worktree: { kind: "absent" }, index: { kind: "absent
 const CONTRIBUTION_REL = `.viberevert/sessions/${SESSION_ID}/contribution.json`;
 const SELECTIVE_DRY_RUN_RECEIPT = "selective-rollback-dry-run-receipt.json";
 
-const contributionEntry = (path: string): SessionContributionEntry => ({
-  path,
-  operation: "modified",
-  facets: [],
-  change_group_id: deriveChangeGroupId(SESSION_ID, [path]),
-  before: ABSENT,
-  after: ABSENT,
-  content_delta: { kind: "none" },
-});
+/**
+ * What the session deleted, and the bytes the checkpoint therefore captures.
+ *
+ * Content lives here rather than at the write site so one constant feeds both
+ * the file the fixture creates and the `content_ref` its entry asserts. A
+ * declared digest that nothing recomputed is exactly how a fixture drifts from
+ * the artifact it claims to describe.
+ */
+const DELETED: Readonly<Record<string, string>> = {
+  "docs/readme.md": "# readme as it stood at session start\n",
+  "src/a.ts": "export const a = 1;\n",
+};
+
+/**
+ * The modeled executable bit for these paths, as the oracle will observe them.
+ *
+ * It MUST agree with `executableFromMode` in `@viberevert/git`, which returns
+ * `null` on win32 to mean unobservable and never `false`. The preview
+ * materializes a session-start oracle and compares each selected candidate's
+ * asserted BEFORE against what it reconstructs, so a wrong value here would
+ * make the fixture assert a state no observation on this platform can produce.
+ * A future divergence surfaces as missing evidence in the preview case below
+ * rather than passing quietly.
+ */
+const OBSERVED_EXECUTABLE: boolean | null = process.platform === "win32" ? null : false;
+
+/**
+ * One untracked file the session deleted.
+ *
+ * `deleted` with no facet is the derivation's own answer, not a convenience:
+ * `content_changed` needs a regular state on both sides, `index_changed` needs
+ * an index difference and an untracked path has none, and
+ * `worktree_kind_changed` needs both sides present.
+ */
+const contributionEntry = (path: string): SessionContributionEntry => {
+  const content = DELETED[path];
+  if (content === undefined) throw new Error(`no captured content declared for ${path}`);
+  return {
+    path,
+    operation: "deleted",
+    facets: [],
+    change_group_id: deriveChangeGroupId(SESSION_ID, [path]),
+    before: {
+      worktree: {
+        kind: "regular",
+        content_ref: createHash("sha256").update(Buffer.from(content, "utf8")).digest("hex"),
+        executable: OBSERVED_EXECUTABLE,
+      },
+      index: { kind: "absent" },
+    },
+    after: ABSENT,
+    content_delta: { kind: "none" },
+  };
+};
 
 /**
  * Write a real contribution and return the binding a session must record.
@@ -202,24 +246,15 @@ async function writeLegacyEndedSession(
 ): Promise<{ contributionSha256?: string }> {
   const sessionDir = join(tmpRoot, ".viberevert", "sessions", SESSION_ID);
   const checkpointDir = join(sessionDir, "checkpoint");
-  await mkdir(join(checkpointDir, "rollback"), { recursive: true });
+  await mkdir(checkpointDir, { recursive: true });
 
-  for (const filename of [
-    "unstaged.patch",
-    "staged.patch",
-    "tracked-dirty.tar.gz",
-    "untracked.tar.gz",
-  ]) {
-    await writeFile(join(checkpointDir, "rollback", filename), "");
-  }
-
-  // Commit the working files, then record the REAL HEAD, so the fixture
-  // describes the repository it lives in and the tree is clean.
+  // Commit the working files FIRST, so HEAD is real and the tree is clean.
   //
   // Both matter for the apply-side tests: a placeholder HEAD refuses on D64
   // head_mismatch and an untracked `.gitignore` / `.viberevert.yml` refuses on
   // D61 dirty_tree, either of which would silently turn a test about selection
-  // into a test of a precondition it never meant to exercise.
+  // into a test of a precondition it never meant to exercise. HEAD never moves
+  // after this point.
   await execFileAsync("git", ["add", "-A"], { cwd: tmpRoot });
   await execFileAsync(
     "git",
@@ -236,28 +271,34 @@ async function writeLegacyEndedSession(
     ],
     { cwd: tmpRoot },
   );
-  const headSha = (
-    await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: tmpRoot })
-  ).stdout.trim();
 
-  const manifest: Manifest = {
-    schema_version: SCHEMA_VERSION,
-    session_id: SESSION_ID,
-    captured_at: STARTED_AT,
-    git: { head_sha: headSha, branch: "main", porcelain_v1: "" },
-    diffs: {
-      unstaged_patch_path: "rollback/unstaged.patch",
-      staged_patch_path: "rollback/staged.patch",
-    },
-    snapshots: {
-      tracked_dirty_archive_path: "rollback/tracked-dirty.tar.gz",
-      tracked_dirty_paths: [],
-      file_hashes: {},
-    },
-    untracked: { archive_path: "rollback/untracked.tar.gz", exclude_patterns: [], file_hashes: {} },
-    rollback_target_description: "Selective-command test fixture",
-  };
-  await writeFile(join(checkpointDir, "manifest.json"), JSON.stringify(manifest, null, 2));
+  // The session-start state: two untracked files that the session then deletes.
+  //
+  // A REAL checkpoint over real content, not four empty artifact files beside a
+  // hand-written manifest. The manufactured version reconstructed HEAD exactly
+  // and so forced `before` to equal `after` on every path it could verify,
+  // which is why its entries claimed `modified` while describing no change at
+  // all. The preview genuinely materializes this checkpoint and compares each
+  // asserted BEFORE against it, so the evidence has to be real for the
+  // resolving case below to mean anything.
+  for (const [path, content] of Object.entries(DELETED)) {
+    const abs = join(tmpRoot, ...path.split("/"));
+    await mkdir(join(abs, ".."), { recursive: true });
+    await writeFile(abs, content, "utf8");
+  }
+  await createCheckpoint({
+    repoRoot: tmpRoot,
+    checkpointDir,
+    rollbackExcludePatterns: [],
+    sessionId: SESSION_ID,
+  });
+
+  // What the session did. The tree is clean again, at the same HEAD, and a
+  // session that deleted untracked files ends with nothing in its status, which
+  // is why `after-status.z` below is legitimately empty.
+  for (const path of Object.keys(DELETED)) {
+    await rm(join(tmpRoot, ...path.split("/")), { force: true });
+  }
 
   const contribution = opts.withContribution === true ? await writeContribution() : undefined;
 
@@ -278,7 +319,16 @@ async function writeLegacyEndedSession(
       : {}),
   } as SessionState;
   await writeFile(join(sessionDir, "session.json"), JSON.stringify(session, null, 2));
-  await writeFile(join(sessionDir, "before-status.txt"), "");
+  // The session STARTED with both paths present and untracked, so its
+  // before-status says so. Left empty, this artifact would contradict the
+  // checkpoint sitting beside it.
+  await writeFile(
+    join(sessionDir, "before-status.txt"),
+    `${Object.keys(DELETED)
+      .sort()
+      .map((path) => `?? ${path}`)
+      .join("\n")}\n`,
+  );
   await writeFile(join(sessionDir, "after-status.txt"), "");
   // Empty: the session ended with no changed paths, which is a coherent state
   // and keeps the dirty-tree comparison from having anything to disagree with.

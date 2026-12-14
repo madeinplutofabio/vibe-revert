@@ -30,6 +30,7 @@ import {
   ContentDeltaSchema,
   DiffHunkSchema,
   deriveChangeGroupId,
+  type PathState,
   type SessionContributionEntry,
   SessionContributionEntrySchema,
   SessionContributionFileSchema,
@@ -49,6 +50,12 @@ const BLOB = "a".repeat(64);
 const BLOB_B = "c".repeat(64);
 const OID = "b".repeat(40);
 const WHEN = "2026-01-01T00:00:00Z";
+
+/** Gone from both axes: no file, no staged record. */
+const ABSENT_BOTH_AXES: PathState = {
+  worktree: { kind: "absent" },
+  index: { kind: "absent" },
+};
 
 /** A single backslash, built without a backslash literal in a regex context. */
 const BACKSLASH = String.fromCharCode(92);
@@ -402,8 +409,57 @@ describe("SessionContributionEntrySchema", () => {
     expect(SessionContributionEntrySchema.safeParse(bad).success).toBe(false);
   });
 
-  it("accepts an empty facet set", () => {
-    expect(SessionContributionEntrySchema.safeParse({ ...entry(), facets: [] }).success).toBe(true);
+  // ---- The attribution invariant --------------------------------------------
+  //
+  // `modified` names no transition of its own, so its entry has to point at what
+  // changed. Every other operation names one, and the derivation agrees that
+  // none of them has an axis left to attribute.
+
+  it("rejects an empty facet set for 'modified', which names no transition", () => {
+    const parsed = SessionContributionEntrySchema.safeParse({ ...entry(), facets: [] });
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) {
+      expect(parsed.error.issues.map((i) => i.message).join(" | ")).toContain(
+        "at least one facet naming what changed",
+      );
+    }
+  });
+
+  it("accepts an empty facet set for 'deleted', 'added' and 'renamed'", () => {
+    // Each pair is one the producer can actually write, and each derives no
+    // facet: `content_changed` needs a regular state on BOTH sides,
+    // `index_changed` needs an index difference, `mode_changed` needs two
+    // index entries or two observable executable bits, and
+    // `worktree_kind_changed` needs both sides present.
+    const deleted = entry({
+      operation: "deleted",
+      facets: [],
+      before: regularState(BLOB_B),
+      after: ABSENT_BOTH_AXES,
+    });
+    const added = entry({
+      operation: "added",
+      facets: [],
+      before: ABSENT_BOTH_AXES,
+      after: regularState(),
+    });
+    // A pure rename has structurally identical paired states: the path
+    // transition IS the change, which is why no facet can or should name it.
+    const renamed = entry({
+      operation: "renamed",
+      previous_path: "src/old.ts",
+      facets: [],
+      before: regularState(),
+      after: regularState(),
+    });
+
+    for (const [label, value] of [
+      ["deleted", deleted],
+      ["added", added],
+      ["renamed", renamed],
+    ] as const) {
+      expect(SessionContributionEntrySchema.safeParse(value).success, label).toBe(true);
+    }
   });
 });
 

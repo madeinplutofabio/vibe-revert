@@ -715,6 +715,36 @@ describe("source invariant", () => {
     expect(callers).toEqual(["checkpoint-oracle.ts"]);
   });
 
+  it("10c: the producer's test-only hooks are neither exported nor called in production", async () => {
+    // `_classifyOperationForTests` and `_deriveFacetsForTests` exist so tests
+    // can assert the producer's own rules over a state space instead of
+    // restating them. Both would be a problem as API: the classifier is the
+    // authority on lifecycle and the derivation on attribution, and a consumer
+    // holding either could mint a verdict with no capture behind it, the same
+    // reason `observePathState` is withheld from the barrel.
+    //
+    // The underscore is a convention, not enforcement. This is the enforcement.
+    const src = new URL("../src/", import.meta.url);
+    const barrel = await readFile(new URL("index.ts", src), "utf8");
+    const hooks = ["_classifyOperationForTests", "_deriveFacetsForTests"] as const;
+
+    for (const hook of hooks) {
+      expect(barrel, `the barrel mentions ${hook}`).not.toContain(hook);
+    }
+
+    const files = (await readdir(src)).sort().filter((name) => name.endsWith(".ts"));
+    // Not vacuous: the scan must actually be looking at the producer.
+    expect(files).toContain("contribution.ts");
+    for (const name of files) {
+      // `contribution.ts` DECLARES both; declaring is not calling.
+      if (name === "contribution.ts") continue;
+      const source = await readFile(new URL(name, src), "utf8");
+      for (const hook of hooks) {
+        expect(source, `${name} references ${hook}`).not.toContain(hook);
+      }
+    }
+  });
+
   it("11: the gate owns the accumulator, the ordering, and the catch scope", async () => {
     const source = await readFile(
       new URL("../src/selective-transplant-gate.ts", import.meta.url),

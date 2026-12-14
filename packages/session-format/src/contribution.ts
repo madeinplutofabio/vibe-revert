@@ -388,13 +388,8 @@ export const SessionContributionEntrySchema = z
   // `after.worktree: absent`, and a pure removal hunk. The schema is where
   // that becomes unrepresentable rather than merely fixed.
   //
-  // A THIRD rule belongs here and is deliberately NOT in this change: whether
-  // a no-op entry may call itself `modified`, which would be an attribution
-  // requirement rather than a lifecycle one. Enforcing it now would drag
-  // checkpoint-fixture realism into a focused deletion correction, because the
-  // selective-rollback command fixture fabricates a checkpoint that
-  // reconstructs HEAD exactly, which forces `before == after` on every path it
-  // verifies. It is tracked as a separate pre-0.9 hardening task.
+  // The ATTRIBUTION rule below is a third, separate requirement, deferred out of
+  // that deletion correction and landed on its own. It is not a lifecycle rule.
   //
   // `operation` describes the FILE, and the file lives in the worktree. So a
   // change in worktree presence is a lifecycle transition by definition and
@@ -422,7 +417,39 @@ export const SessionContributionEntrySchema = z
         "operation 'modified' with no file on either side requires unchanged index presence: a staged record that appeared or disappeared is 'added' or 'deleted'",
       path: ["operation"],
     },
-  );
+  )
+  // ---- The attribution invariant ---------------------------------------------
+  //
+  // `modified` is the only operation that names no transition of its own, so it
+  // is the only one whose entry must point at WHAT changed. An entry claiming it
+  // with no facet either changed nothing, in which case the producer elides it
+  // rather than writing it, or changed something it declines to name.
+  //
+  // Scoped to `modified` deliberately. The stronger rule "before must differ
+  // from after" is FALSE for `renamed`: a pure rename has structurally identical
+  // paired states, and the path transition is the whole of the change.
+  // `added`, `deleted` and `renamed` therefore keep empty-facet acceptance.
+  //
+  // It refuses nothing the producer can write. Reaching `modified` requires
+  // unchanged worktree presence and no type-class change on either axis, and
+  // surviving elision requires the states to differ, so every remaining
+  // difference lands on a facet: an index difference on `index_changed`, a
+  // `content_ref` or `target_ref` difference on `content_changed`, an executable
+  // bit difference on `mode_changed`. The two apparent gaps are closed by the
+  // producer rather than assumed: a differing `unsupported` fs_kind is a
+  // type-class change and classifies as `type_changed`, and an executable bit
+  // that is null on one side only cannot arise because its observation is gated
+  // on `process.platform` alone and both sides are observed in one process.
+  //
+  // The released union-presence classifier defect wrote exactly this shape:
+  // `modified` with no facet. The compatibility reader normalizes that family
+  // before this rule is evaluated, so a repaired entry arrives as `added` or
+  // `deleted`, where an empty facet set is correct.
+  .refine((e) => e.operation !== "modified" || e.facets.length > 0, {
+    message:
+      "operation 'modified' requires at least one facet naming what changed: an entry that changed nothing is not a contribution",
+    path: ["facets"],
+  });
 export type SessionContributionEntry = z.infer<typeof SessionContributionEntrySchema>;
 
 // =============================================================================

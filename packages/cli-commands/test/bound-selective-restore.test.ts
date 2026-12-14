@@ -14,11 +14,15 @@
 // re-tests it. Every case targets something only the composer can guarantee:
 // what it requires, what it verifies, and what it refuses to trust.
 //
-// Fixtures are deliberately minimal. Entries carry ABSENT before/after states,
-// so stage A classifies them `already_at_before` and the planner returns a
-// `noop` plan. The composer returns `resolved` for any plan outcome, and
+// Fixtures are deliberately minimal: one unstaged content modification per
+// path, which is the smallest entry the contribution contract accepts. The
+// composer returns `resolved` for any plan outcome, and
 // `selectedChangeGroupIds` is computed before the planner branches, so no case
-// needs a repository with restorable content.
+// needs a repository with restorable content and none asserts a plan outcome.
+//
+// They are not minimal to the point of being unwritable. An entry whose two
+// sides are both fully absent is one the producer elides rather than writes,
+// and the attribution invariant refuses it.
 //
 // The report fixture is fuller than selection-resolver.test.ts's, deliberately.
 // That suite hands reports straight to the pure resolver, so its fixtures never
@@ -64,7 +68,29 @@ const RISKY_PATH = "src/a.ts";
 /** The finding's `CheckResult.id`, which is an input to its derived identity. */
 const RULE_ID = "secrets.regex";
 
-const ABSENT: PathState = { worktree: { kind: "absent" }, index: { kind: "absent" } };
+/**
+ * The canonical unstaged modification: the worktree content moved, the index
+ * still holds the blob HEAD recorded.
+ *
+ * These cases are about selection binding and never consume the states, but an
+ * entry whose two sides are both fully absent is one the producer elides rather
+ * than writes, and the attribution invariant refuses it. The index entry is
+ * identical on both sides on purpose, so the only derived facet is the content
+ * change this fixture is actually claiming.
+ */
+const TRACKED_INDEX: PathState["index"] = {
+  kind: "entry",
+  mode: "100644",
+  oid: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+};
+const BEFORE_CONTENT: PathState = {
+  worktree: { kind: "regular", content_ref: "a".repeat(64), executable: null },
+  index: TRACKED_INDEX,
+};
+const AFTER_CONTENT: PathState = {
+  worktree: { kind: "regular", content_ref: "b".repeat(64), executable: null },
+  index: TRACKED_INDEX,
+};
 
 const NO_SELECTORS: SelectionSelectors = { only: [], except: [], finding: [] };
 const ONLY_SRC: SelectionSelectors = { only: ["src/**"], except: [], finding: [] };
@@ -78,10 +104,10 @@ function makeEntry(path: string): SessionContributionEntry {
   return {
     path,
     operation: "modified",
-    facets: [],
+    facets: ["content_changed"],
     change_group_id: deriveChangeGroupId(SESSION_ID, [path]),
-    before: ABSENT,
-    after: ABSENT,
+    before: BEFORE_CONTENT,
+    after: AFTER_CONTENT,
     content_delta: { kind: "none" },
   };
 }

@@ -377,6 +377,50 @@ describe("the reader repairs the released defect", () => {
     }
   });
 
+  it("a facetless 'modified' outside the repair signature stays rejected", () => {
+    // The negative boundary for the ATTRIBUTION invariant specifically, chosen
+    // so no other rule can account for the refusal: worktree presence is
+    // unchanged on both sides, so the lifecycle refines pass and the repair's
+    // first precondition is not even met. Only the facet rule is left.
+    //
+    // This is what keeps the attribution invariant from quietly becoming a
+    // second legacy normalization rule. The repair covers ONE released defect
+    // family and must never grow to cover "any facetless entry".
+    const facetlessModification = {
+      ...RELEASED_DELETION,
+      before: {
+        worktree: { kind: "regular", content_ref: "d".repeat(64), executable: null },
+        index: { kind: "absent" },
+      },
+      after: {
+        worktree: { kind: "regular", content_ref: "f".repeat(64), executable: null },
+        index: { kind: "absent" },
+      },
+    };
+    const file = fileWith(facetlessModification, facetlessModification.path);
+
+    const parsed = SessionContributionFileAnyVersionSchema.safeParse(file);
+    expect(parsed.success).toBe(false);
+    if (parsed.success) return;
+    // Refused for the facet rule, and not normalized on the way.
+    expect(parsed.error.issues.map((i) => i.message).join(" | ")).toContain(
+      "at least one facet naming what changed",
+    );
+  });
+
+  it("the released defect violates attribution as well as lifecycle", () => {
+    // Recorded deliberately rather than left incidental: `deriveFacets` returns
+    // nothing for a worktree-only deletion, so the shipped artifact breaks both
+    // rules and either one alone would have caught it. The lifecycle message
+    // must still be among the reasons, which is what the cases above assert.
+    const parsed = SessionContributionEntrySchema.safeParse(DEFECTIVE);
+    expect(parsed.success).toBe(false);
+    if (parsed.success) return;
+    const joined = parsed.error.issues.map((i) => i.message).join(" | ");
+    expect(joined).toContain("unchanged worktree presence");
+    expect(joined).toContain("at least one facet naming what changed");
+  });
+
   it("an already-correct artifact passes through UNCHANGED", () => {
     const correct = {
       ...RELEASED_DELETION,
