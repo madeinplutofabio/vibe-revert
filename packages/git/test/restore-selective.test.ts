@@ -491,6 +491,78 @@ describe("planSelectiveRestore -- classification and precedence", () => {
     }
   });
 
+  it("6b: a DIRECTORY target conflicts here rather than at the transplant gate", async () => {
+    const repo = await setupRepo();
+    try {
+      // The one producer-reachable route, measured rather than assumed: a
+      // session that replaced a directory with a file. Deleting a directory
+      // outright emits an entry for its CHILD only, never for the directory, so
+      // no other route reaches a directory target.
+      await write(repo, "holder", "now a file\n");
+      await git(repo.repoRoot, ["add", "-A"]);
+
+      const contribution = buildContribution([
+        entryFor({
+          path: "holder",
+          operation: "type_changed",
+          before: { worktree: { kind: "directory" }, index: { kind: "absent" } },
+          after: await currentState(repo.repoRoot, "holder"),
+        }),
+      ]);
+
+      const plan = await planSelectiveRestore({
+        repoRoot: repo.repoRoot,
+        contribution,
+        selectedChangeGroupIds: groupsOf(contribution),
+      });
+
+      // Before the shared predicate this planned `restore_required` and the
+      // gate refused it only after the apply had written an emergency
+      // checkpoint, while the read-only preview reported it as restorable.
+      expect(plan.outcome).toBe("conflicted");
+      expect(plan.conflicts[0]?.reason.code).toBe("UNSUPPORTED_STATE");
+      expect(plan.conflicts[0]?.path).toBe("holder");
+      if (plan.conflicts[0]?.reason.code === "UNSUPPORTED_STATE") {
+        expect(plan.conflicts[0].reason.detail).toContain("would recreate a directory");
+      }
+    } finally {
+      await repo.cleanup();
+    }
+  });
+
+  it("6c: a directory still standing where BEFORE says it stood is a no-op, not a conflict", async () => {
+    const repo = await setupRepo();
+    try {
+      // The ordering that makes the rule safe: the limitation sits BELOW the
+      // exact-BEFORE branch, so a path needing no write is never refused for a
+      // write it will not perform. Without that, every repeat rollback of a
+      // session that touched a directory would start refusing.
+      await mkdir(join(repo.repoRoot, "holder"), { recursive: true });
+      await write(repo, "holder/child.txt", "child\n");
+      await git(repo.repoRoot, ["add", "-A"]);
+
+      const contribution = buildContribution([
+        entryFor({
+          path: "holder",
+          operation: "type_changed",
+          before: { worktree: { kind: "directory" }, index: { kind: "absent" } },
+          after: { worktree: { kind: "directory" }, index: { kind: "absent" } },
+        }),
+      ]);
+
+      const plan = await planSelectiveRestore({
+        repoRoot: repo.repoRoot,
+        contribution,
+        selectedChangeGroupIds: groupsOf(contribution),
+      });
+      expect(plan.outcome).toBe("noop");
+      expect(plan.conflicts).toEqual([]);
+      expect(plan.operations).toEqual([]);
+    } finally {
+      await repo.cleanup();
+    }
+  });
+
   it("7: already_at_before produces NO operation", async () => {
     const repo = await setupRepo();
     try {

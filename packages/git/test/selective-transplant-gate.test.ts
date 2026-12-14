@@ -715,6 +715,48 @@ describe("source invariant", () => {
     expect(callers).toEqual(["checkpoint-oracle.ts"]);
   });
 
+  it("10d: the directory-target limitation has exactly two production consumers", async () => {
+    // The rule exists once so the planner and the gate cannot disagree about
+    // it, which is the whole defect it was extracted to fix: the gate enforced
+    // it, the planner did not, and the read-only preview promised a restore the
+    // apply always refused.
+    //
+    // A third consumer would mean a third rendering of one fact. A consumer
+    // that is NOT one of these two would also mean the rule had leaked out of
+    // the planning and scheduling layers it belongs to.
+    const src = new URL("../src/", import.meta.url);
+    const files = (await readdir(src)).sort().filter((name) => name.endsWith(".ts"));
+    expect(files).toContain("restore-target-capability.ts");
+
+    const consumers: string[] = [];
+    for (const name of files) {
+      // The definition itself is not a consumer.
+      if (name === "restore-target-capability.ts") continue;
+      const source = await readFile(new URL(name, src), "utf8");
+      if (source.includes("directoryTargetCapability")) consumers.push(name);
+    }
+    expect(consumers).toEqual(["restore-selective.ts", "transplant-schedule.ts"]);
+
+    // And it stays package-internal: it is a planning rule, not a public one.
+    const barrel = await readFile(new URL("index.ts", src), "utf8");
+    expect(barrel).not.toContain("directoryTargetCapability");
+    expect(barrel).not.toContain("restore-target-capability");
+  });
+
+  it("10e: the gate carries no directory rule of its own", async () => {
+    // Asserted on the SOURCE rather than on behavior, because behavior cannot
+    // tell a shared rule from two copies that currently agree. Two copies that
+    // agree today are exactly how this defect was introduced.
+    const source = await readFile(
+      new URL("../src/transplant-schedule.ts", import.meta.url),
+      "utf8",
+    );
+    expect(source).toContain("directoryTargetCapability(op.target)");
+    // The old inline branch, in either spelling it could take.
+    expect(source).not.toMatch(/target\.kind\s*===\s*["']directory["']/);
+    expect(source).not.toContain("belongs to create_parent_directory");
+  });
+
   it("10c: the producer's test-only hooks are neither exported nor called in production", async () => {
     // `_classifyOperationForTests` and `_deriveFacetsForTests` exist so tests
     // can assert the producer's own rules over a state space instead of

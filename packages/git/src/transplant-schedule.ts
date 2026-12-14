@@ -256,6 +256,7 @@ import type {
   SelectiveRestoreOperation,
   SelectiveRestorePlan,
 } from "./restore-selective.js";
+import { directoryTargetCapability } from "./restore-target-capability.js";
 import type {
   RestoreCandidateRecord,
   ScheduledObligationBase,
@@ -703,11 +704,13 @@ function deriveSchedule(plan: SelectiveRestorePlan): DerivedSchedule {
     if (target.kind === "unsupported") {
       invariant(op.path, "the target worktree state is unsupported");
     }
-    if (target.kind === "directory") {
-      invariant(
-        op.path,
-        "a restore candidate targets a directory, and directory creation belongs to create_parent_directory",
-      );
+    // The SHARED directory-target limitation, not a second copy of it. Stage A
+    // now refuses the same target as a plan conflict, so reaching this throw
+    // means the plan did not come from the planner. That is exactly what an
+    // invariant is for, which is why it stays rather than becoming redundant.
+    const directoryTarget = directoryTargetCapability(op.target);
+    if (!directoryTarget.supported) {
+      invariant(op.path, directoryTarget.detail);
     }
     if (target.kind === "symlink" && !plan.capabilities.symlinkCheckout) {
       // Stage A's own unsupported-state decision, frozen into the plan. A

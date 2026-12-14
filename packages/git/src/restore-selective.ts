@@ -87,6 +87,7 @@ import {
   pathStateEqual,
   readIndexSnapshot,
 } from "./path-state.js";
+import { directoryTargetCapability } from "./restore-target-capability.js";
 
 export const ABSENT_PATH_STATE: PathState = {
   worktree: { kind: "absent" },
@@ -377,6 +378,21 @@ function classify(
         code: "UNSUPPORTED_STATE",
         detail: "restoring this path would create a symlink, but core.symlinks is false",
       },
+    };
+  }
+  // The directory-target limitation, which the transplant gate has always
+  // enforced as an invariant. Asking the SAME predicate here is what stops the
+  // planner producing an `eligible` plan the gate then refuses, and the
+  // read-only preview promising a restore that can never run.
+  //
+  // Below the exact-BEFORE branch for the reason stated above it: a path
+  // already at its target needs no write, so a directory still standing where
+  // the contribution says it stood is a no-op, not a conflict.
+  const directoryTarget = directoryTargetCapability(candidate.expectedBefore);
+  if (!directoryTarget.supported) {
+    return {
+      kind: "conflict",
+      reason: { code: "UNSUPPORTED_STATE", detail: directoryTarget.detail },
     };
   }
   const detail = unsupportedStateDetail(observed, candidate.expectedBefore);

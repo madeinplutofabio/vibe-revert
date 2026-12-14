@@ -811,12 +811,21 @@ describe("prepareSelectiveTransplant: shape", () => {
         unsupportedState,
         /target worktree state is unsupported/,
       ],
-      ["target directory", regular("now"), directoryState, /belongs to create_parent_directory/],
+      // The directory row is now a BACKSTOP rather than the only guard. Stage A
+      // asks the same shared predicate and refuses this target as a plan
+      // conflict, so a plan carrying it did not come from the planner, which is
+      // exactly what an invariant is for. The message comes from the shared
+      // predicate, so this row also pins that the gate reports the shared rule
+      // rather than a second copy of it.
+      ["target directory", regular("now"), directoryState, /would recreate a directory/],
     ];
 
     for (const [label, observed, before, message] of rows) {
       const plan = planOf({ classifications: [restoreRequired("p.txt", before, observed)] });
       await expect(prepare(plan), label).rejects.toThrow(message);
+      // Still an invariant violation, not a soft refusal: the wrapper is what
+      // distinguishes "this plan is impossible" from "we refuse this request".
+      await expect(prepare(plan), label).rejects.toThrow(/an eligible plan cannot contain/);
     }
   });
 

@@ -100,6 +100,13 @@ what a session changed. It carries the limits above and adds these.
   recorded and left alone. An unmerged index entry is recorded and refuses. A
   file-to-directory transition fails closed unless every descendant is in the
   same selected group.
+- **A path is never restored back to being a directory.** If the session replaced
+  a directory with a file, selective rollback will not put the directory back.
+  Directories are created only as the parent of a file being restored, never as
+  the thing restored. The preview refuses such a path with
+  `UNSUPPORTED_STATE` rather than listing it as restorable, so the refusal is
+  visible before you pass `--apply`, and whole-session rollback remains
+  available.
 - **Untracked non-regular entries from before the session are outside the
   representable domain.** They were never captured in a machine-safe form, so
   nothing can assert they existed.
