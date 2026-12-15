@@ -89,10 +89,41 @@ const SELECTORS_BRANCH = (() => {
 const SELECTORS = node(prop(SELECTORS_BRANCH, "selectors"));
 
 /** The receipt roots as a union; find a branch by its `mode` const. */
-function branchFor(mode: string): SchemaNode {
-  const branches = node(SelectiveRollbackReceiptJsonSchema).oneOf ?? [];
-  const found = branches.find((b) => prop(b, "mode")?.const === mode);
-  if (found === undefined) throw new Error(`no oneOf branch with mode "${mode}"`);
+/**
+ * Every leaf branch of the receipt union, flattened.
+ *
+ * The root is a union on `mode`, and its apply member is ITSELF a union on
+ * `outcome`, because an apply whose transaction never began carries neither a
+ * recovery checkpoint nor any verification record. So a leaf is one nesting
+ * level deeper than it used to be, and a helper that only looked at the root
+ * would silently stop finding the apply arms.
+ */
+function leafBranches(): readonly SchemaNode[] {
+  const out: SchemaNode[] = [];
+  for (const branch of node(SelectiveRollbackReceiptJsonSchema).oneOf ?? []) {
+    if (branch.oneOf === undefined) {
+      out.push(branch);
+      continue;
+    }
+    out.push(...branch.oneOf);
+  }
+  return out;
+}
+
+/** The sole leaf whose `mode` and `outcome` consts match. */
+function branchFor(mode: string, outcome?: string): SchemaNode {
+  const matches = leafBranches().filter((b) => {
+    if (prop(b, "mode")?.const !== mode) return false;
+    if (outcome === undefined) return true;
+    const declared = prop(b, "outcome");
+    return declared?.const === outcome || declared?.enum?.includes(outcome) === true;
+  });
+  const found = matches[0];
+  if (found === undefined || matches.length !== 1) {
+    throw new Error(
+      `expected exactly one leaf with mode ${JSON.stringify(mode)} and outcome ${JSON.stringify(outcome)}, found ${matches.length}`,
+    );
+  }
   return found;
 }
 
@@ -123,57 +154,107 @@ describe("root shape", () => {
     expect(root.oneOf?.length).toBe(2);
   });
 
-  it("both receipt branches are closed objects discriminated by a mode const", () => {
-    for (const mode of ["dry_run", "apply"]) {
-      const branch = branchFor(mode);
+  it("every receipt LEAF is a closed object discriminated by a mode const", () => {
+    // Four leaves now, not two: one dry run plus three apply arms. Strictness
+    // on each is what REJECTS a recovery checkpoint on a refusal and a missing
+    // verification record on an executed apply, rather than tolerating either.
+    const leaves = leafBranches();
+    expect(leaves).toHaveLength(4);
+    for (const branch of leaves) {
       expect(branch.type).toBe("object");
       expect(branch.additionalProperties).toBe(false);
-      expect(prop(branch, "mode")).toEqual({ type: "string", const: mode });
+      const mode = prop(branch, "mode")?.const;
+      expect(mode === "dry_run" || mode === "apply").toBe(true);
     }
   });
 
-  it("the two branches carry their full required sets", () => {
-    // The exact sets, not their cardinality: a count would stay green if one
-    // required field vanished and a wrong one took its place. Every apply
-    // member is required: an absent post-command record would be ambiguous
-    // between "never run" and "could not be observed".
-    expect([...required(branchFor("dry_run"))].sort()).toEqual(
-      [
-        "checkpoint_id",
-        "contribution_sha256",
-        "eligibility",
-        "mode",
-        "out_of_scope_notice",
-        "resolved_change_group_ids",
-        "results",
-        "rollback_id",
-        "schema_version",
-        "selection_source",
-        "session_id",
-        "written_at",
-      ].sort(),
+  it("the apply member is itself a union over outcome", () => {
+    const applyMember = (node(SelectiveRollbackReceiptJsonSchema).oneOf ?? []).find(
+      (b) => b.oneOf !== undefined,
     );
+    expect(applyMember, "the apply member must be a nested union").toBeDefined();
+    expect(applyMember?.oneOf).toHaveLength(3);
+    for (const arm of applyMember?.oneOf ?? []) {
+      expect(prop(arm, "mode")?.const).toBe("apply");
+    }
+  });
 
-    expect([...required(branchFor("apply"))].sort()).toEqual(
-      [
-        "checkpoint_id",
-        "contribution_sha256",
-        "first_verification",
-        "mode",
-        "out_of_scope_notice",
-        "outcome",
-        "post_command_integrity",
-        "pre_rollback_checkpoint_id",
-        "project_verification",
-        "resolved_change_group_ids",
-        "results",
-        "rollback_id",
-        "schema_version",
-        "selection_source",
-        "session_id",
-        "written_at",
-      ].sort(),
+  it("each receipt leaf carries its full required set", () => {
+    // The exact sets, not their cardinality: a count would stay green if one
+    // required field vanished and a wrong one took its place.
+    const DRY_RUN = [
+      "assessment_basis",
+      "checkpoint_id",
+      "contribution_sha256",
+      "eligibility",
+      "mode",
+      "out_of_scope_notice",
+      "resolved_change_group_ids",
+      "results",
+      "rollback_id",
+      "schema_version",
+      "selection_source",
+      "session_id",
+      "written_at",
+    ];
+    // Every executed-apply member is required: an absent post-command record
+    // would be ambiguous between "never run" and "could not be observed".
+    const EXECUTED = [
+      "assessment_basis",
+      "checkpoint_id",
+      "contribution_sha256",
+      "first_verification",
+      "mode",
+      "out_of_scope_notice",
+      "outcome",
+      "post_command_integrity",
+      "pre_rollback_checkpoint_id",
+      "project_verification",
+      "resolved_change_group_ids",
+      "results",
+      "rollback_id",
+      "schema_version",
+      "selection_source",
+      "session_id",
+      "written_at",
+    ];
+    // A preflight arm requires the identity and the decision, and NOTHING about
+    // a transaction. That it lacks these is the point, not an omission.
+    const PREFLIGHT = [
+      "assessment_basis",
+      "checkpoint_id",
+      "contribution_sha256",
+      "mode",
+      "out_of_scope_notice",
+      "outcome",
+      "resolved_change_group_ids",
+      "results",
+      "rollback_id",
+      "schema_version",
+      "selection_source",
+      "session_id",
+      "written_at",
+    ];
+
+    expect([...required(branchFor("dry_run"))].sort()).toEqual([...DRY_RUN].sort());
+    expect([...required(branchFor("apply", "succeeded"))].sort()).toEqual([...EXECUTED].sort());
+    expect([...required(branchFor("apply", "refused_before_start"))].sort()).toEqual(
+      [...PREFLIGHT].sort(),
     );
+    expect([...required(branchFor("apply", "noop"))].sort()).toEqual([...PREFLIGHT].sort());
+
+    // And the fields a preflight arm must NOT be able to carry at all.
+    for (const outcome of ["refused_before_start", "noop"]) {
+      const arm = branchFor("apply", outcome);
+      for (const forbidden of [
+        "pre_rollback_checkpoint_id",
+        "first_verification",
+        "project_verification",
+        "post_command_integrity",
+      ]) {
+        expect(prop(arm, forbidden), `${outcome} must not declare ${forbidden}`).toBeUndefined();
+      }
+    }
   });
 });
 
@@ -293,10 +374,13 @@ describe("Zod-only refinements do not survive", () => {
       "dependentSchemas",
       "dependentRequired",
     ];
-    for (const mode of ["dry_run", "apply"]) {
-      const branch = branchFor(mode);
+    // Every LEAF, so the three apply arms are covered too. `oneOf` is excluded
+    // from the list on purpose: it is how the union itself is expressed, and the
+    // apply member legitimately carries one.
+    for (const branch of leafBranches()) {
+      const label = `${String(prop(branch, "mode")?.const)}/${String(prop(branch, "outcome")?.const ?? "executed")}`;
       for (const keyword of conditionals) {
-        expect(branch[keyword], `${mode} branch must not emit "${keyword}"`).toBeUndefined();
+        expect(branch[keyword], `${label} leaf must not emit "${keyword}"`).toBeUndefined();
       }
     }
   });

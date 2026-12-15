@@ -182,7 +182,18 @@ function args(overrides: Partial<MapSelectiveReceiptArgs> = {}): MapSelectiveRec
 
 // ---- Assertions -------------------------------------------------------------
 
-type ApplyReceipt = Extract<SelectiveRollbackReceipt, { mode: "apply" }>;
+/**
+ * An apply receipt whose TRANSACTION RAN.
+ *
+ * Narrowed past the preflight arms deliberately: this suite maps executed
+ * applies, so every case here has a recovery checkpoint and verification
+ * records. The preflight arms carry neither, and their own coverage lives in
+ * `selective-preflight-mapper.test.ts`.
+ */
+type ApplyReceipt = Extract<
+  SelectiveRollbackReceipt,
+  { mode: "apply"; outcome: "succeeded" | "failed" }
+>;
 
 function expectFailed(result: ReceiptMapping): unknown {
   if (result.outcome !== "failed") {
@@ -198,6 +209,9 @@ function mapped(overrides: Partial<MapSelectiveReceiptArgs> = {}): ApplyReceipt 
   }
   if (result.receipt.mode !== "apply") {
     throw new Error("expected an apply receipt");
+  }
+  if (result.receipt.outcome !== "succeeded" && result.receipt.outcome !== "failed") {
+    throw new Error(`expected an EXECUTED apply receipt, got ${result.receipt.outcome}`);
   }
   return result.receipt;
 }

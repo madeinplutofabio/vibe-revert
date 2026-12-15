@@ -186,6 +186,11 @@ function assembleReceipt(
     resolved_change_group_ids: [...resolvedChangeGroupIds],
     results: [...results],
     eligibility: eligibilityOf(results),
+    // A preview opens a session-start oracle and lets `collectMissingEvidence`
+    // override a planner verdict, so its conclusions rest on more than the plan.
+    // A preflight apply records `plan_only` over the same plan and may therefore
+    // differ, which this field is what makes explainable rather than suspicious.
+    assessment_basis: "plan_and_oracle",
     written_at: identity.writtenAt,
     out_of_scope_notice: ROLLBACK_OUT_OF_SCOPE_NOTICE,
   };

@@ -48,7 +48,7 @@ import {
   type RestoreMutationDomainCaptureOptions,
   type RestoreMutationDomainSnapshot,
 } from "./restore-mutation-domain.js";
-import type { SelectiveRestorePlan } from "./restore-selective.js";
+import type { SelectiveRestoreConflict, SelectiveRestorePlan } from "./restore-selective.js";
 import {
   type AttemptPublicationBinding,
   type PublishedAttemptEvidence,
@@ -156,6 +156,20 @@ export type CompletedMutationCommandPhase<T> =
 // =============================================================================
 
 export type SelectiveRestoreTransactionResult<TCommandResult> =
+  /**
+   * Planning produced conflicts, so nothing was ever authorized.
+   *
+   * Carries the planner's conflicts rather than a message, because the caller
+   * records them and renders them through the same path the preview uses.
+   * Deliberately has NO `phase`: no phase ran, and a phase would let the
+   * phase-based unfinished-transaction taxonomy claim it.
+   */
+  | {
+      readonly outcome: "plan_conflicted";
+      readonly conflicts: readonly SelectiveRestoreConflict[];
+    }
+  /** Nothing required restoring. A successful invocation, not a failure. */
+  | { readonly outcome: "plan_noop" }
   | {
       readonly outcome: "failed";
       readonly phase: FailureWithoutCleanupWarningsPhase;
@@ -315,6 +329,29 @@ export async function runSelectiveRestoreTransaction<TCommandResult>(
   opts: SelectiveRestoreTransactionOptions<TCommandResult>,
 ): Promise<SelectiveRestoreTransactionResult<TCommandResult>> {
   const { repoRoot, plan, rollbackExcludePatterns } = opts;
+
+  // ---- Preflight, BEFORE phase 1 -------------------------------------------
+  //
+  // An apply requires an eligible plan. Five modules downstream assert that
+  // defensively, and `captureProtectedStateMap` is simply the first one
+  // reached, so a conflicted plan used to surface as a throw at
+  // `capture_expected_state`: an internal guard's words, classified as a
+  // generic failure, with retry guidance that was wrong for every conflict.
+  //
+  // Deciding it HERE makes it a typed result instead. The two outcomes are
+  // separate arms rather than one, because they are different answers: a
+  // conflicted plan is a refusal, and a noop is a successful invocation with
+  // nothing to restore. Neither reaches a phase, so neither carries one, and
+  // neither can be classified by the phase-based taxonomy. The five downstream
+  // guards stay exactly as they are; this does not replace them, it stops them
+  // being how the user finds out.
+  if (plan.outcome === "conflicted") {
+    return { outcome: "plan_conflicted", conflicts: plan.conflicts };
+  }
+  if (plan.outcome === "noop") {
+    return { outcome: "plan_noop" };
+  }
+
   // ONE options object, reused for `S` and for both integrity acquisitions, so
   // every comparison in this transaction measures the same domain by
   // construction rather than by convention.

@@ -63,7 +63,7 @@
 // populated selector set. `resolveSelection` remains the authority deciding
 // which arm applies; this module never re-derives it from a length check.
 
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import {
@@ -71,6 +71,8 @@ import {
   loadActiveSessionLock,
   loadConfig,
   publishRollbackAttempt,
+  rollbackInvocationDir,
+  rollbackInvocationPaths,
   type SessionContributionBinding,
   selectiveDryRunReceiptPath,
 } from "@viberevert/core";
@@ -89,6 +91,7 @@ import {
   type ReceiptFile,
   ReceiptFileSchema,
   type RollbackSelection,
+  type RollbackSelectionSource,
   type SelectiveRollbackReceipt,
   type SessionState,
   type VerifyCommand,
@@ -128,6 +131,7 @@ import {
 } from "./selection-resolver.js";
 import {
   classifySelectiveApply,
+  type PreflightTransaction,
   type RecoveryCheckpointState,
   resolveAfterInspection,
   type SelectiveApplyOutcome,
@@ -136,6 +140,7 @@ import {
   mapEmptySelectiveDryRunReceipt,
   mapSelectiveDryRunReceipt,
 } from "./selective-dry-run-mapper.js";
+import { mapSelectivePreflightReceipt } from "./selective-preflight-mapper.js";
 import { finalizeSelectiveReceipt } from "./selective-receipt-finalizer.js";
 import type { ReceiptMapping } from "./selective-receipt-mapper.js";
 import { runVerificationCommands, type VerifyCommandsResult } from "./verify-commands.js";
@@ -544,6 +549,69 @@ async function runFullRollback(
  * attempt marker is exactly what the history scan reports as inconsistent, and
  * that would block every later apply on a command that mutated nothing.
  */
+/**
+ * Record a preflight decision, in its own invocation directory.
+ *
+ * Writes the receipt and NOTHING else: no attempt marker, because no mutation
+ * was authorized, and no emergency checkpoint, because no transaction began.
+ * That pairing is what the history scan reads as a complete terminal
+ * invocation, and it is why the marker's absence here is evidence rather than
+ * debris.
+ *
+ * A failure to map or write is reported AS a failure. Reporting the noop as
+ * successful, or the refusal as recorded, would both be false the moment the
+ * receipt is missing.
+ */
+async function persistPreflightReceipt(args: {
+  readonly repoRoot: string;
+  readonly rollbackId: string;
+  readonly bound: BoundSelectiveRestore;
+  readonly transaction: PreflightTransaction<VerifyCommandsResult>;
+  readonly selectionSource: RollbackSelectionSource;
+  readonly writtenAt: string;
+}): Promise<SelectiveApplyOutcome<VerifyCommandsResult>> {
+  const { repoRoot, rollbackId, bound, transaction, selectionSource, writtenAt } = args;
+
+  const mapping = mapSelectivePreflightReceipt({
+    outcome: transaction.outcome === "plan_conflicted" ? "refused_before_start" : "noop",
+    plan: bound.plan,
+    rollbackId,
+    sessionId: bound.sessionId,
+    checkpointId: bound.checkpointId,
+    contributionSha256: bound.contributionSha256,
+    selectionSource,
+    writtenAt,
+  });
+  if (mapping.outcome === "failed") {
+    return {
+      kind: "preflight_record_failed",
+      transaction,
+      phase: "map_receipt",
+      cause: mapping.cause,
+    };
+  }
+
+  const rollbackDir = rollbackInvocationDir(repoRoot, bound.sessionId, rollbackId);
+  const { receiptPath } = rollbackInvocationPaths(rollbackDir);
+  try {
+    // The invocation directory is created HERE, which an executed apply never
+    // has to do: there, publishing the attempt marker creates it on the way to
+    // authorizing mutation. A preflight apply publishes no marker, so without
+    // this the atomic write has no directory to write its temp file into.
+    await mkdir(rollbackDir, { recursive: true });
+    await writeFileAtomic(receiptPath, serializeReceipt(mapping.receipt));
+  } catch (cause) {
+    return { kind: "preflight_record_failed", transaction, phase: "write_receipt", cause };
+  }
+
+  return {
+    kind: "preflight_recorded",
+    transaction,
+    receipt: mapping.receipt,
+    receiptPath,
+  };
+}
+
 async function persistPreviewReceipt(
   repoRoot: string,
   sessionId: string,
@@ -731,6 +799,25 @@ async function runSelectiveApply(
       : initial;
 
   if (classification.step === "settled") {
+    // A preflight decision is settled, and it still owes a receipt. It gets its
+    // OWN invocation directory, like every other apply: a session-scoped file
+    // would be overwritten by the next refusal and the contract's "every
+    // invocation" would quietly become "the last one". The history scan now
+    // recognizes a markerless preflight receipt as a complete terminal
+    // invocation, which is what makes that safe.
+    if (classification.outcome.kind === "preflight") {
+      return {
+        kind: "applied",
+        outcome: await persistPreflightReceipt({
+          repoRoot,
+          rollbackId,
+          bound,
+          transaction: classification.outcome.transaction,
+          selectionSource: bound.source,
+          writtenAt: input.clock(),
+        }),
+      };
+    }
     return { kind: "applied", outcome: classification.outcome };
   }
   if (classification.step === "inspect_publication") {
@@ -928,3 +1015,17 @@ export async function runLockedRollbackPhase(
     admission,
   };
 }
+
+// =============================================================================
+// Test-only exports (`_*ForTests` convention; never re-exported by a barrel)
+// =============================================================================
+
+/**
+ * `persistPreflightReceipt`, exposed so the RECORDING failures can be proven.
+ *
+ * Both failure phases are reachable only by making the real thing fail: a
+ * selection the receipt schema refuses, or a path that cannot be written. There
+ * is no mock here and no injected writer, because a writer a test supplies
+ * proves the test's writer failed, not that this function reports it.
+ */
+export const _persistPreflightReceiptForTests = persistPreflightReceipt;

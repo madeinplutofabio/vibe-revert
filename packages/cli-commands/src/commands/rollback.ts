@@ -1035,6 +1035,31 @@ function describeUnfinishedApply(outcome: SelectiveApplyOutcome<VerifyCommandsRe
       // if that branch is ever removed, and saying so beats a blank line.
       return "The selective rollback finalized, but its receipt was not rendered.\n";
 
+    // ---- Decided before the transaction began ------------------------------
+    //
+    // These are NOT unfinished transactions, and none of this function's
+    // vocabulary applies to them: no phase ran, no mutation state is in doubt,
+    // and there is no cause to address. The two that matter are rendered by the
+    // caller alongside their receipt, exactly as `finalized` is.
+    case "preflight_recorded":
+      return "The selective rollback was decided before it began, but its receipt was not rendered.\n";
+
+    case "preflight":
+      // Unreachable: the locked phase persists the receipt and returns
+      // `preflight_recorded` or `preflight_record_failed`. Fails loud rather
+      // than printing nothing if that ever stops being true.
+      return "The selective rollback was decided before it began, but nothing recorded it.\n";
+
+    case "preflight_record_failed":
+      // The decision was correct and recording it was not. Saying the apply
+      // "succeeded" or that the refusal is on file would both be false.
+      return (
+        `The selective rollback was decided before it began, and recording that decision failed at the ${escapeForTerminal(outcome.phase)} stage.\n` +
+        `  ${escapeForTerminal(messageOf(outcome.cause))}\n` +
+        "No emergency checkpoint was created and nothing was changed, but this\n" +
+        "invocation left no receipt, so it is absent from the rollback history.\n"
+      );
+
     default: {
       const unhandled: never = outcome;
       return unhandled;
@@ -1563,6 +1588,24 @@ ${ROLLBACK_OUT_OF_SCOPE_NOTICE}
           return applied.receipt.mode === "apply" && applied.receipt.outcome === "succeeded"
             ? 0
             : 1;
+        }
+        if (applied.kind === "preflight_recorded") {
+          this.emitSelectiveReceipt(applied.receipt, context);
+          // The receipt already carries the per-path reason, rendered by the
+          // same renderer the preview uses. What belongs here is only what the
+          // receipt cannot say: what to do next.
+          const preflight =
+            applied.receipt.mode === "apply" ? applied.receipt.outcome : "refused_before_start";
+          if (preflight === "noop") {
+            stderr.write("Nothing needed to be restored.\n");
+            return 0;
+          }
+          stderr.write(
+            "Nothing was changed. This apply cannot proceed while the conflicts above\n" +
+              "remain. Change the repository state or selection, then run the preview again\n" +
+              "before applying.\n",
+          );
+          return 1;
         }
         stderr.write(describeUnfinishedApply(applied));
         return 1;

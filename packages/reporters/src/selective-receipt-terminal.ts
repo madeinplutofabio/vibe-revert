@@ -365,14 +365,25 @@ function identityLines(file: SelectiveRollbackReceipt): readonly string[] {
     field("Contribution", file.contribution_sha256),
     field("Mode", file.mode),
   ];
-  return file.mode === "apply"
-    ? [
-        ...shared,
-        field("Pre-rollback CP", file.pre_rollback_checkpoint_id),
-        field("Outcome", file.outcome),
-        field("Written at", file.written_at),
-      ]
-    : [...shared, field("Eligibility", file.eligibility), field("Written at", file.written_at)];
+  if (file.mode !== "apply") {
+    return [
+      ...shared,
+      field("Eligibility", file.eligibility),
+      field("Basis", file.assessment_basis),
+      field("Written at", file.written_at),
+    ];
+  }
+  // An apply decided before its transaction began has no recovery checkpoint to
+  // name. Printing an empty or invented field would be worse than omitting one
+  // the invocation genuinely never had.
+  const executed = file.outcome === "succeeded" || file.outcome === "failed";
+  return [
+    ...shared,
+    ...(executed ? [field("Pre-rollback CP", file.pre_rollback_checkpoint_id)] : []),
+    field("Outcome", file.outcome),
+    field("Basis", file.assessment_basis),
+    field("Written at", file.written_at),
+  ];
 }
 
 /**
@@ -405,7 +416,10 @@ export function renderSelectiveReceiptTerminal(input: SelectiveReceiptRenderInpu
     ...resultLines(file.results),
   ];
 
-  if (file.mode === "apply") {
+  // Only an executed transaction has verification records; the preflight arms
+  // carry none, and inventing a "not run" section for them would imply a stage
+  // that was never reached.
+  if (file.mode === "apply" && (file.outcome === "succeeded" || file.outcome === "failed")) {
     lines.push(
       ...section("First Verification"),
       ...firstVerificationLines(file.first_verification),

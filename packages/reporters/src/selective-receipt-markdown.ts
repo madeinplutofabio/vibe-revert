@@ -289,18 +289,26 @@ function summaryBullets(file: SelectiveRollbackReceipt): readonly string[] {
   // The bracketed uppercase form is reserved for per-entry outcomes -- a path
   // result, a command result, an error code -- so a reader can tell at a
   // glance whether a token describes the whole operation or one row of it.
-  return file.mode === "apply"
-    ? [
-        ...shared,
-        bullet("Pre-rollback checkpoint", inlineCode(file.pre_rollback_checkpoint_id)),
-        bullet("Outcome", schemaToken(file.outcome)),
-        bullet("Written at", inlineCode(file.written_at)),
-      ]
-    : [
-        ...shared,
-        bullet("Eligibility", schemaToken(file.eligibility)),
-        bullet("Written at", inlineCode(file.written_at)),
-      ];
+  if (file.mode !== "apply") {
+    return [
+      ...shared,
+      bullet("Eligibility", schemaToken(file.eligibility)),
+      bullet("Basis", schemaToken(file.assessment_basis)),
+      bullet("Written at", inlineCode(file.written_at)),
+    ];
+  }
+  // See the terminal renderer: a preflight apply has no recovery checkpoint,
+  // and omitting the bullet is honest where inventing a value would not be.
+  const executed = file.outcome === "succeeded" || file.outcome === "failed";
+  return [
+    ...shared,
+    ...(executed
+      ? [bullet("Pre-rollback checkpoint", inlineCode(file.pre_rollback_checkpoint_id))]
+      : []),
+    bullet("Outcome", schemaToken(file.outcome)),
+    bullet("Basis", schemaToken(file.assessment_basis)),
+    bullet("Written at", inlineCode(file.written_at)),
+  ];
 }
 
 /**
@@ -336,7 +344,9 @@ export function renderSelectiveReceiptMarkdown(input: SelectiveReceiptRenderInpu
     "",
   ];
 
-  if (file.mode === "apply") {
+  // Verification sections belong to a transaction that ran. See the terminal
+  // renderer for why the preflight arms get none rather than empty ones.
+  if (file.mode === "apply" && (file.outcome === "succeeded" || file.outcome === "failed")) {
     lines.push(
       "## First Verification",
       "",

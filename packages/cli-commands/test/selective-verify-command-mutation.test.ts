@@ -205,11 +205,16 @@ async function withFixedNow<T>(fn: () => Promise<T>): Promise<T> {
  */
 function expectMutationDetected(receipt: SelectiveRollbackReceipt): Extract<
   SelectiveRollbackReceipt,
-  { mode: "apply" }
+  { mode: "apply"; outcome: "succeeded" | "failed" }
 >["post_command_integrity"] & {
   state: "project_mutated";
 } {
   if (receipt.mode !== "apply") throw new Error("expected an apply receipt");
+  // Commands ran, so the transaction ran: this is never a preflight receipt,
+  // which carries no verification records at all.
+  if (receipt.outcome !== "succeeded" && receipt.outcome !== "failed") {
+    throw new Error(`expected an executed apply receipt, got ${receipt.outcome}`);
+  }
   // A mutated project cannot be a succeeded receipt; the schema couples them.
   expect(receipt.outcome).toBe("failed");
   // E, the recovery handle, must exist because mutation was authorized.

@@ -213,6 +213,7 @@ export {
 export type {
   ApplyPathOutcome,
   ApplyPathResult,
+  AssessmentBasis,
   CommandsSkippedReason,
   DryRunEligibility,
   DryRunPathOutcome,
@@ -222,6 +223,8 @@ export type {
   IntegrityAssessment,
   PostCommandIntegrity,
   PostCommandIntegrityNotRunReason,
+  PreflightPathOutcome,
+  PreflightPathResult,
   ProjectVerification,
   ResolvedTargetKind,
   SelectiveRollbackReceipt,
@@ -233,6 +236,7 @@ export type {
 export {
   ApplyPathOutcomeSchema,
   ApplyPathResultSchema,
+  AssessmentBasisSchema,
   CommandsSkippedReasonSchema,
   DryRunEligibilitySchema,
   DryRunPathOutcomeSchema,
@@ -244,6 +248,8 @@ export {
   IntegrityAssessmentSchema,
   PostCommandIntegrityNotRunReasonSchema,
   PostCommandIntegritySchema,
+  PreflightPathOutcomeSchema,
+  PreflightPathResultSchema,
   ProjectVerificationSchema,
   projectVerificationPassed,
   ResolvedTargetKindSchema,

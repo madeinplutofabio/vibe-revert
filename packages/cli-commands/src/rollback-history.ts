@@ -73,6 +73,30 @@ export type ScannedInvocation =
       readonly writtenAt: string;
       readonly preRollbackCheckpointId: string;
       readonly outcome: "succeeded" | "failed";
+    }
+  /**
+   * An apply that terminated BEFORE authorization, and recorded why.
+   *
+   * Complete, not debris: the absent marker is the evidence that nothing was
+   * authorized. Neither carries a `preRollbackCheckpointId`, because no
+   * emergency checkpoint was created, which is also why neither can be folded
+   * into `finalized`.
+   *
+   * Separate kinds rather than one with an outcome field, so a reader cannot
+   * treat a refusal and a successful no-op as the same event, and so a third
+   * preflight outcome would be a compile-time decision here.
+   */
+  | {
+      readonly kind: "refused_before_start";
+      readonly rollbackId: string;
+      readonly rollbackDir: string;
+      readonly writtenAt: string;
+    }
+  | {
+      readonly kind: "noop";
+      readonly rollbackId: string;
+      readonly rollbackDir: string;
+      readonly writtenAt: string;
     };
 
 /** An invocation that forbids another apply until the user recovers. */
@@ -225,6 +249,13 @@ function bindingFault(
   if (receipt.mode !== "apply") {
     return `receipt mode is ${JSON.stringify(receipt.mode)}, expected "apply"`;
   }
+  // A marker present ALONGSIDE a preflight receipt is a contradiction, not a
+  // narrowing convenience. The marker asserts mutation was authorized and the
+  // receipt asserts the invocation ended before authorization, so one of the
+  // two artifacts is wrong and the pair cannot be reported as either.
+  if (receipt.outcome === "refused_before_start" || receipt.outcome === "noop") {
+    return `receipt outcome ${JSON.stringify(receipt.outcome)} ended before authorization, but an attempt marker authorizing mutation exists beside it`;
+  }
   if (attempt.rollback_id !== rollbackId || receipt.rollback_id !== rollbackId) {
     return `rollback_id disagrees with the directory name ${JSON.stringify(rollbackId)}`;
   }
@@ -241,6 +272,79 @@ function bindingFault(
     return "the resolved selection disagrees between the marker and the receipt";
   }
   return null;
+}
+
+/**
+ * A receipt with no authorizing marker.
+ *
+ * This used to be `inconsistent` unconditionally, on the reasoning that the
+ * marker is written first and never removed, so a receipt without one could not
+ * come from a normal run. That reasoning was complete only while every apply
+ * that got as far as writing a receipt had already authorized mutation.
+ *
+ * Two apply outcomes now terminate BEFORE authorization and still record what
+ * happened, which is what the rollback contract requires of every invocation:
+ *
+ *     refused_before_start   planning produced conflicts
+ *     noop                   nothing required restoring
+ *
+ * For those the missing marker is not debris, it is the proof that nothing was
+ * authorized, so each is a complete and valid terminal invocation. Keying on the
+ * receipt's OUTCOME is what separates them from the old anomaly rather than
+ * weakening it: an executed `succeeded` or `failed` receipt still demands its
+ * marker, and a legacy 1.0 receipt still does too, because 1.0 has no preflight
+ * outcome to normalize into and so always lands on an executed one.
+ */
+async function classifyMarkerlessReceipt(
+  receiptRaw: string,
+  receiptPath: string,
+  rollbackId: string,
+  sessionId: string,
+  rollbackDir: string,
+): Promise<
+  ScannedInvocation | Extract<RollbackHistoryScan, { outcome: "unreadable" | "inconsistent" }>
+> {
+  let receipt: SelectiveRollbackReceipt;
+  try {
+    receipt = SelectiveRollbackReceiptAnyVersionSchema.parse(JSON.parse(receiptRaw));
+  } catch (err) {
+    return { outcome: "unreadable", path: receiptPath, detail: messageOf(err) };
+  }
+
+  const anomaly = {
+    outcome: "inconsistent",
+    path: receiptPath,
+    detail: "a receipt exists with no authorizing attempt marker",
+  } as const;
+
+  if (receipt.mode !== "apply") return anomaly;
+  if (receipt.outcome !== "refused_before_start" && receipt.outcome !== "noop") return anomaly;
+
+  // The identity checks `bindingFault` would have made, minus every one that
+  // needs a marker. The receipt still has to belong where it was found.
+  if (receipt.rollback_id !== rollbackId) {
+    return {
+      outcome: "inconsistent",
+      path: receiptPath,
+      detail: `receipt rollback_id disagrees with the directory name ${JSON.stringify(rollbackId)}`,
+    };
+  }
+  if (receipt.session_id !== sessionId) {
+    return {
+      outcome: "inconsistent",
+      path: receiptPath,
+      detail: `receipt session_id disagrees with the scanned session ${JSON.stringify(sessionId)}`,
+    };
+  }
+
+  return {
+    kind: receipt.outcome,
+    rollbackId,
+    rollbackDir,
+    // The receipt's own timestamp: there is no marker to take one from, and
+    // these invocations have exactly one artifact.
+    writtenAt: receipt.written_at,
+  };
 }
 
 async function scanOne(
@@ -263,13 +367,7 @@ async function scanOne(
 
   if (attemptRaw === null) {
     if (receiptRaw !== null) {
-      // A receipt with no authorizing marker. The marker is written first and
-      // is never removed, so this cannot have been produced by a normal run.
-      return {
-        outcome: "inconsistent",
-        path: receiptPath,
-        detail: "a receipt exists with no authorizing attempt marker",
-      };
+      return classifyMarkerlessReceipt(receiptRaw, receiptPath, rollbackId, sessionId, rollbackDir);
     }
     return { kind: "never_authorized", rollbackId, rollbackDir };
   }
@@ -320,6 +418,16 @@ async function scanOne(
     // Unreachable: `bindingFault` rejects a non-apply receipt first. Narrowing
     // for the compiler rather than a second check.
     return { outcome: "inconsistent", path: receiptPath, detail: "receipt is not an apply" };
+  }
+  if (receipt.outcome === "refused_before_start" || receipt.outcome === "noop") {
+    // Unreachable for the same reason: `bindingFault` already refused a
+    // preflight receipt sitting beside an authorizing marker. Narrowing here so
+    // `finalized` keeps its executed-only outcome type.
+    return {
+      outcome: "inconsistent",
+      path: receiptPath,
+      detail: "receipt ended before authorization but a marker exists beside it",
+    };
   }
 
   return {

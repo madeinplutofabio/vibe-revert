@@ -8,6 +8,7 @@
 - **Contribution:** `<contribution-sha256>`
 - **Mode:** dry_run
 - **Eligibility:** eligible
+- **Basis:** plan_and_oracle
 - **Written at:** `2026-01-01T00:00:00Z`
 
 ## Selectors

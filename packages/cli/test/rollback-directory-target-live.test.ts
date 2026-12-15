@@ -16,17 +16,21 @@
 // module both consult, so the planner refuses the request and the preview
 // reports that refusal.
 //
-// What this does NOT claim is that the two print the same thing. The apply path
-// renders no conflict for ANY conflict kind: it reaches the restore-mutation
-// domain capture, whose eligible-plan guard throws, and the user sees that
-// guard's own words together with misleading retry guidance. A drifted file,
-// which has produced `MODIFIED_SINCE` since 0.8, yields byte-identical apply
-// output, so the gap is pre-existing and general rather than anything the
-// directory rule introduced. It is recorded as its own task.
+// The two now print the SAME conflict block, from the same receipt renderer
+// over the same per-path vocabulary, and differ only in their mode-specific
+// copy. That is a later correction than the rule itself: for a while the apply
+// rendered no conflict for ANY conflict kind, reaching the restore-mutation
+// domain capture whose eligible-plan guard threw, so a user saw that guard's
+// own words with retry guidance that was wrong. A drifted file producing
+// `MODIFIED_SINCE` behaved identically, which is how the gap was identified as
+// general rather than specific to directory targets.
 //
-// This file therefore asserts what the apply must DO, from the filesystem, and
-// says nothing about how it words the refusal. Pinning copy that is already
-// known to be wrong would make replacing it look like a regression here.
+// What the two do NOT share is their evidence. A preview materializes a
+// session-start oracle, and evidence can override a planner verdict there; a
+// refusal opens none, because it already has enough to refuse safely and an
+// oracle would add latency and a failure mode to a decision that needs neither.
+// So `assessment_basis` records which happened, and the two receipts may
+// legitimately disagree on a path that has both a conflict and an evidence gap.
 //
 // Driven through the BUILT CLI rather than the in-process harness, because the
 // claim is about what a user sees from two commands, and a unit test cannot
@@ -204,15 +208,62 @@ describe("a session that replaced a directory with a file", () => {
         expect(previewOut).toContain("[UNSUPPORTED_STATE]");
         expect(previewOut).toContain("would recreate a directory");
 
-        // The apply's own wording is deliberately NOT asserted. It currently
-        // leaks an internal eligible-plan guard, that copy is known to be wrong
-        // and is the next thing to be replaced, and pinning it here would make
-        // the fix look like a regression in this file. What the apply must do
-        // is asserted instead, from the filesystem rather than from prose.
+        // SAME conflict block from both, rendered by the SAME receipt renderer
+        // from the same per-path vocabulary. This is the agreement the defect
+        // broke, and it is asserted on the block rather than on prose.
+        for (const [label, result] of [
+          ["preview", preview],
+          ["apply", apply],
+        ] as const) {
+          const combined = `${result.stdout}\n${result.stderr}`;
+          expect(combined, `${label} status token`).toContain("[UNSUPPORTED_STATE]");
+          expect(combined, `${label} reason`).toContain("would recreate a directory");
+        }
 
-        // NO emergency checkpoint. Before this rule the apply reached the gate
-        // only after writing one, and said so itself: "The unused checkpoint
-        // cp_... can be deleted". A plan refused at planning never gets there.
+        // Their mode-specific copy differs, which is the only thing that should.
+        expect(`${apply.stdout}\n${apply.stderr}`).toContain(
+          "This apply cannot proceed while the conflicts above",
+        );
+        expect(`${apply.stdout}\n${apply.stderr}`).toContain(
+          "Outcome:          refused_before_start",
+        );
+
+        // The evidence BASIS is recorded rather than left to be inferred from a
+        // disagreement: the preview opened an oracle, the refusal did not.
+        expect(`${preview.stdout}\n${preview.stderr}`).toContain("plan_and_oracle");
+        expect(`${apply.stdout}\n${apply.stderr}`).toContain("plan_only");
+
+        // The refusal is ON FILE, in its OWN invocation directory, which is what
+        // the rollback contract requires of every invocation.
+        const rollbacks = join(
+          prepared.repoRoot,
+          ".viberevert",
+          "sessions",
+          prepared.sessionId,
+          "rollbacks",
+        );
+        const invocations = await readdir(rollbacks);
+        expect(invocations).toHaveLength(1);
+        const dir = invocations[0];
+        if (dir === undefined) throw new Error("unreachable: asserted above");
+        expect(await readdir(join(rollbacks, dir))).toEqual(["receipt.json"]);
+        const recorded = JSON.parse(
+          await readFile(join(rollbacks, dir, "receipt.json"), "utf8"),
+        ) as {
+          mode: string;
+          outcome: string;
+          assessment_basis: string;
+          results: { path: string; outcome: string }[];
+        };
+        expect(recorded.mode).toBe("apply");
+        expect(recorded.outcome).toBe("refused_before_start");
+        expect(recorded.assessment_basis).toBe("plan_only");
+        // The COMPLETE planner result set, not only the conflicting entries.
+        expect(recorded.results.map((r) => r.path)).toEqual([SWAPPED]);
+        expect(recorded.results[0]?.outcome).toBe("unsupported_state");
+        // No marker: nothing was authorized, and its absence is the evidence.
+        expect(await exists(join(rollbacks, dir, "attempt.json"))).toBe(false);
+
         expect(await checkpointIds(prepared.repoRoot)).toEqual(before);
 
         // NOTHING mutated. The file the session left is still a file with its
@@ -222,18 +273,90 @@ describe("a session that replaced a directory with a file", () => {
         expect(await readFile(join(prepared.repoRoot, UNRELATED), "utf8")).toBe(
           'export const app = "before";\n',
         );
-
-        // And no rollback was recorded as having begun.
-        const rollbacks = join(
-          prepared.repoRoot,
-          ".viberevert",
-          "sessions",
-          prepared.sessionId,
-          "rollbacks",
-        );
-        expect(await exists(rollbacks), "an attempt marker directory").toBe(false);
       } finally {
         await rm(join(prepared.repoRoot, ".."), { recursive: true, force: true });
+      }
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
+
+// =============================================================================
+// The other preflight outcome: nothing to restore
+// =============================================================================
+//
+// `noop` shares the refusal's mechanics and NOT its verdict. It is a successful
+// invocation that did nothing because nothing needed doing, so it exits zero and
+// carries no retry guidance, while still leaving the receipt every invocation
+// owes. Included here because the two arms are easy to conflate, and a design
+// that exits non-zero on "there was nothing to do" would be wrong in a way no
+// unit test notices.
+
+describe("a selective apply with nothing to restore", () => {
+  beforeAll(async () => {
+    await ensureCliBuilt();
+  }, BEFORE_ALL_TIMEOUT_MS);
+
+  it(
+    "succeeds, records a noop receipt, and creates no checkpoint",
+    async () => {
+      const tmp = await mkdtemp(join(tmpdir(), "viberevert-noop-apply-"));
+      const repoRoot = join(tmp, "repo");
+      await mkdir(repoRoot, { recursive: true });
+      try {
+        await writeFile(join(repoRoot, UNRELATED), 'export const app = "before";\n');
+        await git(repoRoot, ["init", "-q", "-b", "main"]);
+        await git(repoRoot, ["config", "user.email", "test@example.com"]);
+        await git(repoRoot, ["config", "user.name", "Test User"]);
+        await git(repoRoot, ["config", "commit.gpgsign", "false"]);
+        await git(repoRoot, ["config", "core.autocrlf", "false"]);
+
+        expect((await cli(repoRoot, ["init"])).exitCode).toBe(0);
+        await git(repoRoot, ["add", "-A"]);
+        await git(repoRoot, ["commit", "-q", "-m", "baseline"]);
+        expect((await cli(repoRoot, ["start"])).exitCode).toBe(0);
+
+        // The session edits the file, and the edit is undone by hand before the
+        // rollback runs. The path is therefore already AT its before-state, so
+        // planning finds no write to make.
+        await writeFile(join(repoRoot, UNRELATED), 'export const app = "after";\n');
+        expect((await cli(repoRoot, ["end"])).exitCode).toBe(0);
+        await writeFile(join(repoRoot, UNRELATED), 'export const app = "before";\n');
+
+        const sessions = await readdir(join(repoRoot, ".viberevert", "sessions"));
+        const sessionId = sessions[0];
+        if (sessionId === undefined) throw new Error("no session was recorded");
+
+        const apply = await cli(repoRoot, ["rollback", sessionId, "--only", UNRELATED, "--apply"]);
+
+        // SUCCESS, not a refusal.
+        expect(apply.exitCode, apply.stderr).toBe(0);
+        const combined = `${apply.stdout}\n${apply.stderr}`;
+        expect(combined).toContain("Nothing needed to be restored.");
+        expect(combined).toContain("Outcome:          noop");
+        expect(combined).toContain("plan_only");
+        // No retry guidance: there is nothing to retry and nothing to fix.
+        expect(combined).not.toContain("cannot proceed");
+        expect(combined).not.toContain("then retry");
+
+        const rollbacks = join(repoRoot, ".viberevert", "sessions", sessionId, "rollbacks");
+        const invocations = await readdir(rollbacks);
+        expect(invocations).toHaveLength(1);
+        const dir = invocations[0];
+        if (dir === undefined) throw new Error("unreachable: asserted above");
+        expect(await readdir(join(rollbacks, dir))).toEqual(["receipt.json"]);
+        const recorded = JSON.parse(
+          await readFile(join(rollbacks, dir, "receipt.json"), "utf8"),
+        ) as { mode: string; outcome: string; assessment_basis: string };
+        expect(recorded.mode).toBe("apply");
+        expect(recorded.outcome).toBe("noop");
+        expect(recorded.assessment_basis).toBe("plan_only");
+
+        // Emptiness, not absence: `init` may create the directory, and what
+        // matters is that no emergency checkpoint was written into it.
+        expect(await checkpointIds(repoRoot)).toEqual([]);
+      } finally {
+        await rm(tmp, { recursive: true, force: true });
       }
     },
     TEST_TIMEOUT_MS,

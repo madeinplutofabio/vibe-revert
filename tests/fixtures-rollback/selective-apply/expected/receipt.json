@@ -41,6 +41,7 @@
     "state": "not_run",
     "reason": "commands_not_configured"
   },
+  "assessment_basis": "plan_and_oracle",
   "written_at": "2026-01-01T00:00:00Z",
   "out_of_scope_notice": "Vibe-revert restores tracked file content, untracked file content, and the git index. It does NOT restore: database schemas/data, deployed artifacts, package registry publishes (npm/pypi/etc.), external API state, environment variable mutations in the parent shell, OS-level state outside the repo, or any process-side effects. Recover those manually."
 }

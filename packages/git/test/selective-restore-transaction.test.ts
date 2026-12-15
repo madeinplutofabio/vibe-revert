@@ -40,6 +40,7 @@ import { describe, expect, it } from "vitest";
 
 import { createCheckpoint } from "../src/checkpoint.js";
 import { observePathState, readIndexSnapshot } from "../src/path-state.js";
+import { captureProtectedStateMap } from "../src/restore-mutation-domain.js";
 import type {
   SelectiveRestoreClassification,
   SelectiveRestorePlan,
@@ -621,6 +622,131 @@ describe("runSelectiveRestoreTransaction settled outcomes", () => {
       expect(integrity.differences.changedPaths).toEqual([]);
       expect(integrity.differences.addedPaths).toEqual([]);
       expect(integrity.differences.removedPaths).toEqual([]);
+    } finally {
+      await f.cleanup();
+    }
+  });
+});
+
+// =============================================================================
+// Preflight: decided before phase 1
+// =============================================================================
+//
+// An apply requires an eligible plan. Five modules downstream assert that
+// defensively, and `captureProtectedStateMap` is merely the FIRST one reached,
+// so a conflicted plan used to surface as a throw at `capture_expected_state`:
+// an internal guard's words, classified as a generic failure, with retry
+// guidance that was wrong for every conflict kind.
+//
+// Deciding it here makes it a typed result. The guards all stay; they just stop
+// being how a user finds out.
+
+describe("runSelectiveRestoreTransaction preflight", () => {
+  it("returns plan_conflicted, carrying the planner's conflicts", async () => {
+    const f = await setupFixture();
+    try {
+      const conflicts = [
+        {
+          changeGroupId: GROUP,
+          path: "src/a.ts",
+          reason: { code: "UNSUPPORTED_STATE", detail: "would recreate a directory" },
+        },
+      ] as const;
+      const result = await runTransaction(f, {
+        plan: {
+          ...f.plan,
+          outcome: "conflicted",
+          operations: [],
+          conflicts,
+        } as unknown as SelectiveRestorePlan,
+      });
+
+      expect(result.outcome).toBe("plan_conflicted");
+      if (result.outcome !== "plan_conflicted") return;
+      expect(result.conflicts).toEqual(conflicts);
+      // No phase: there is nothing for the phase-based unfinished-transaction
+      // taxonomy to classify, which is exactly why this is its own arm.
+      expect(result).not.toHaveProperty("phase");
+      expect(result).not.toHaveProperty("cause");
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it("returns plan_noop for a plan with nothing to restore", async () => {
+    const f = await setupFixture();
+    try {
+      const result = await runTransaction(f, {
+        plan: { ...f.plan, outcome: "noop", operations: [] } as unknown as SelectiveRestorePlan,
+      });
+      expect(result.outcome).toBe("plan_noop");
+      expect(result).not.toHaveProperty("phase");
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it("opens NO oracle and creates NO checkpoint, proven by removing both", async () => {
+    // The decisive proof, and the reason a preflight apply records `plan_only`:
+    // the session checkpoint directory is deleted before the call, so any
+    // attempt to materialize an oracle from it would throw, and the recovery
+    // callback asserts it is never invoked. A refusal therefore still works
+    // when the oracle is unavailable, which is a property the alternative
+    // design (run the preview, then refuse) could not have offered.
+    const f = await setupFixture();
+    try {
+      await rm(f.sessionCheckpointDir, { recursive: true, force: true });
+      let recoveryCalls = 0;
+
+      for (const outcome of ["conflicted", "noop"] as const) {
+        const result = await runTransaction(f, {
+          plan: {
+            ...f.plan,
+            outcome,
+            operations: [],
+            ...(outcome === "conflicted"
+              ? {
+                  conflicts: [
+                    {
+                      changeGroupId: GROUP,
+                      path: "src/a.ts",
+                      reason: { code: "MODIFIED_SINCE" },
+                    },
+                  ],
+                }
+              : {}),
+          } as unknown as SelectiveRestorePlan,
+          createRecoveryCheckpoint: async () => {
+            recoveryCalls += 1;
+            throw new Error(
+              "the recovery checkpoint must never be created for a preflight outcome",
+            );
+          },
+        });
+        expect(result.outcome, outcome).toBe(
+          outcome === "conflicted" ? "plan_conflicted" : "plan_noop",
+        );
+      }
+
+      expect(recoveryCalls).toBe(0);
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it("still throws from the downstream guard when the transaction IS entered", async () => {
+    // The five defensive guards stay live. Reaching `captureProtectedStateMap`
+    // with a non-eligible plan is now impossible through this entry point, so
+    // the guard is exercised directly to prove it did not quietly become dead.
+    const f = await setupFixture();
+    try {
+      await expect(
+        captureProtectedStateMap({
+          repoRoot: f.repoRoot,
+          plan: { ...f.plan, outcome: "conflicted" } as unknown as SelectiveRestorePlan,
+          rollbackExcludePatterns: [],
+        }),
+      ).rejects.toThrow(/requires an eligible plan/);
     } finally {
       await f.cleanup();
     }

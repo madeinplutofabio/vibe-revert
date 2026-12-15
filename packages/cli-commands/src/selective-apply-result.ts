@@ -243,6 +243,47 @@ export type ReceiptFinalizationFailure =
     };
 
 export type SelectiveApplyOutcome<T> =
+  /**
+   * Decided by PLANNING, before the transaction began.
+   *
+   * Distinct from `not_attempted`, which describes a transaction that started
+   * and failed in a phase before the emergency checkpoint. Here no phase ran at
+   * all, so there is no phase, no cause to report, and nothing for the
+   * phase-based unfinished-apply copy to describe. The transaction arm carries
+   * the whole fact: conflicts, or nothing to restore.
+   */
+  | {
+      readonly kind: "preflight";
+      readonly transaction: PreflightTransaction<T>;
+      readonly recovery: Extract<RecoveryCheckpointState, { readonly status: "not_created" }>;
+    }
+  /**
+   * A preflight outcome whose receipt was persisted.
+   *
+   * The rollback contract requires every invocation to leave a receipt, and
+   * these two are invocations. `preflight` above is the pure classification;
+   * this is what the locked phase returns once the record exists, mirroring the
+   * `finalizing` to `finalized` split for executed applies.
+   */
+  | {
+      readonly kind: "preflight_recorded";
+      readonly transaction: PreflightTransaction<T>;
+      readonly receipt: SelectiveRollbackReceipt;
+      readonly receiptPath: string;
+    }
+  /**
+   * The preflight outcome was correct, and RECORDING it failed.
+   *
+   * Narrow by construction: only mapping or writing the receipt can land here.
+   * It never claims the noop succeeded and never claims the refusal satisfied
+   * the receipt contract, because neither is true once the record is missing.
+   */
+  | {
+      readonly kind: "preflight_record_failed";
+      readonly transaction: PreflightTransaction<T>;
+      readonly phase: "map_receipt" | "write_receipt";
+      readonly cause: unknown;
+    }
   /** Stopped before E was attempted. Nothing was created and nothing mutated. */
   | {
       readonly kind: "not_attempted";
@@ -344,8 +385,20 @@ export type SelectiveApplyClassification<T> =
 // Exhaustive classification of the transaction's own vocabulary
 // =============================================================================
 
+/**
+ * An apply that never entered the transaction.
+ *
+ * Planning decided it, so there is no phase, no recovery checkpoint and no
+ * marker to reason about. Every other epoch locates a failure RELATIVE to those
+ * artifacts, which is exactly why these two cannot borrow one: there is nothing
+ * to be relative to.
+ */
+export type PreflightTransaction<T> = Extract<Tx<T>, { outcome: "plan_conflicted" | "plan_noop" }>;
+
 /** Disjoint by construction: marker status is resolved here, not by the caller. */
 type TransactionEpoch<T> =
+  /** Decided before phase 1. Never a failure of the transaction, because none ran. */
+  | { readonly epoch: "preflight"; readonly transaction: PreflightTransaction<T> }
   | { readonly epoch: "before_recovery"; readonly transaction: BeforeRecoveryTransaction<T> }
   | { readonly epoch: "recovery_attempt"; readonly transaction: RecoveryAttemptFailure<T> }
   | {
@@ -423,6 +476,9 @@ function epochOf<T>(transaction: Tx<T>): TransactionEpoch<T> {
     case "observation_torn":
     case "settled":
       return { epoch: "direct_receipt", transaction };
+    case "plan_conflicted":
+    case "plan_noop":
+      return { epoch: "preflight", transaction };
     default: {
       // A new transaction outcome fails to compile at this binding. The runtime
       // path still fails closed rather than assuming an epoch.
@@ -462,6 +518,23 @@ export function classifySelectiveApply<T>(args: {
       recovery,
       "the transaction reported an outcome, phase, or marker status this mapping does not classify",
     );
+  }
+
+  // Planning decided it, so the recovery state is not evidence ABOUT it:
+  // nothing was created because nothing was attempted. A checkpoint existing
+  // here would mean the two sources disagree about whether a transaction began,
+  // which is a mismatch rather than something to resolve by preferring one.
+  if (classified.epoch === "preflight") {
+    return recovery.status === "not_created"
+      ? {
+          step: "settled",
+          outcome: { kind: "preflight", transaction: classified.transaction, recovery },
+        }
+      : mismatch(
+          transaction,
+          recovery,
+          "the transaction never began, but an emergency checkpoint was created",
+        );
   }
 
   if (recovery.status === "not_created") {

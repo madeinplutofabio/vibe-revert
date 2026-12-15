@@ -709,6 +709,11 @@ function mapInternal(args: MapSelectiveReceiptArgs): ReceiptMapping {
     first_verification: parts.firstVerification,
     project_verification: parts.projectVerification,
     post_command_integrity: parts.postCommandIntegrity,
+    // An executed transaction always materialized a session-start oracle: it
+    // needs one for evidence and again for the transplant itself. So these
+    // conclusions never rest on planning alone, and the field says so rather
+    // than leaving a reader to deduce it from the presence of a checkpoint.
+    assessment_basis: "plan_and_oracle",
     written_at: writtenAt,
     out_of_scope_notice: ROLLBACK_OUT_OF_SCOPE_NOTICE,
   };

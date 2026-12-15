@@ -229,6 +229,12 @@ If any selected path fails preflight, no mutation begins. Selected units are nev
 
 The receipt's `eligibility` is `eligible`, `ineligible`, or `empty_selection`.
 
+**An apply refuses before it begins, and records that it did.** A selection that fails preflight produces an apply receipt with `outcome: "refused_before_start"`, carrying the complete per-path classification above. No emergency checkpoint is created, no attempt marker is written, and nothing is mutated. The command exits non-zero and tells you that the apply cannot proceed while those conflicts remain.
+
+**A selection with nothing to restore succeeds.** If every selected path is already at its before-state, the apply records `outcome: "noop"`, creates no checkpoint and no marker, and exits zero. Doing nothing because nothing needed doing is not a failure.
+
+**The two conclusions can rest on different evidence, and the receipt says which.** `assessment_basis` is `plan_and_oracle` when a session-start oracle was materialized, which a dry run always does and an executed apply always does, and `plan_only` for the two preflight outcomes above. A dry run therefore consults evidence that can override a planner verdict, for example reporting `missing_evidence` on a path the planner called `unsupported_state`. A refused apply opens no oracle: it already has enough to refuse safely, and opening one would add latency and a failure mode to a decision that needs neither. So a preview and a refused apply over the same plan may legitimately disagree on such a path, and the field is what makes that explainable rather than suspicious.
+
 ### Receipts
 
 Selective mode writes a different artifact from whole-session mode, at a different path.
@@ -244,6 +250,8 @@ Selective mode writes a different artifact from whole-session mode, at a differe
 The preview receipt deliberately lives OUTSIDE `rollbacks/`. A receipt sitting in an invocation directory with no sibling attempt marker is what the history scan treats as inconsistent, and that fails closed. A preview mutates nothing and must never block a later apply.
 
 **An empty selection still writes a dry-run receipt**, with `eligibility: "empty_selection"` and empty results. Under `--apply` an empty selection refuses instead, with no marker and no receipt: there is nothing to authorize, and the attempt marker cannot express a selection resolving to no change group.
+
+**A preflight apply receipt lives in its own invocation directory, with no sibling marker.** That is deliberate, and it is why the history scan now distinguishes two cases rather than one. For `refused_before_start` and `noop` the absent marker is the evidence that nothing was authorized, so the invocation is complete and terminal and never blocks a later apply. For `succeeded` or `failed`, and for any `1.0` receipt, a missing marker is still an inconsistency, because those outcomes assert that mutation was authorized. A session-scoped file was rejected for these: the next refusal would overwrite the last, and "every invocation persists a receipt" would quietly become "the most recent one does".
 
 **Both artifacts record why the selection was made**, as `selection_source` on the receipt and `selection.source` on the attempt marker. Added in 0.9.0, which moved both to schema version `1.1`:
 

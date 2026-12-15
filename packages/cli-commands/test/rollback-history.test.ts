@@ -103,6 +103,7 @@ function receipt(overrides: ReceiptOverrides = {}): Record<string, unknown> {
     },
     project_verification: { state: "not_configured" },
     post_command_integrity: { state: "not_run", reason: "commands_not_configured" },
+    assessment_basis: "plan_and_oracle",
     written_at: "2026-01-01T00:00:00Z",
     out_of_scope_notice: ROLLBACK_OUT_OF_SCOPE_NOTICE,
     ...overrides,
@@ -606,6 +607,174 @@ describe("inspectPublication", () => {
       // Publication writes no receipt, so one here belongs to something else.
       // Reusing the directory would overwrite another invocation's record.
       expect(inspection.outcome).toBe("indeterminate");
+    } finally {
+      await f.cleanup();
+    }
+  });
+});
+
+// =============================================================================
+// Preflight invocations: a receipt with no marker, on purpose
+// =============================================================================
+//
+// A receipt without an authorizing marker used to be `inconsistent`, full stop,
+// because the marker precedes the first mutation and is never removed. Two apply
+// outcomes now END before authorization and still owe a record, so for those the
+// missing marker is the EVIDENCE that nothing was authorized rather than debris.
+//
+// The rule keys on the receipt's outcome, which is what keeps the old anomaly
+// intact for everything else.
+
+/** A preflight receipt: no checkpoint, no verification, planner results. */
+function preflightReceipt(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    schema_version: SELECTIVE_ROLLBACK_RECEIPT_SCHEMA_VERSION,
+    mode: "apply",
+    rollback_id: RB_EARLY_ID,
+    session_id: SESSION,
+    checkpoint_id: CHECKPOINT,
+    contribution_sha256: DIGEST,
+    selection_source: { kind: "selectors", selectors: SELECTORS },
+    resolved_change_group_ids: [GROUP],
+    results: [
+      {
+        path: "src/a.ts",
+        change_group_id: GROUP,
+        outcome: "unsupported_state",
+        reason: "restoring this path would recreate a directory",
+      },
+    ],
+    outcome: "refused_before_start",
+    assessment_basis: "plan_only",
+    written_at: "2026-01-01T00:00:00Z",
+    out_of_scope_notice: ROLLBACK_OUT_OF_SCOPE_NOTICE,
+    ...overrides,
+  };
+}
+
+describe("scanSelectiveRollbackHistory preflight invocations", () => {
+  it.each([
+    ["refused_before_start", "refused_before_start"],
+    ["noop", "noop"],
+  ])("reports a markerless %s receipt as a complete terminal invocation", async (outcome) => {
+    const f = await setupFixture();
+    try {
+      const dir = await f.invocation(RB_EARLY_ID);
+      await writeJson(
+        join(dir, "receipt.json"),
+        preflightReceipt({
+          outcome,
+          ...(outcome === "noop"
+            ? {
+                results: [
+                  { path: "src/a.ts", change_group_id: GROUP, outcome: "already_at_before" },
+                ],
+              }
+            : {}),
+        }),
+      );
+
+      const scan = await scanSelectiveRollbackHistory(f.repoRoot, SESSION);
+      expect(scan.outcome, JSON.stringify(scan)).toBe("readable");
+      if (scan.outcome !== "readable") return;
+      expect(scan.report.invocations).toHaveLength(1);
+      expect(scan.report.invocations[0]?.kind).toBe(outcome);
+      expect(scan.report.invocations[0]?.rollbackId).toBe(RB_EARLY_ID);
+      // Neither blocks a later apply: nothing was authorized, so there is
+      // nothing to recover from first.
+      expect(scan.report.blocking).toEqual([]);
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it("keeps a markerless EXECUTED receipt inconsistent", async () => {
+    // The original anomaly, unchanged. An executed outcome asserts mutation was
+    // authorized, so its marker is genuinely missing rather than absent by
+    // design.
+    const f = await setupFixture();
+    try {
+      const dir = await f.invocation(RB_EARLY_ID);
+      await writeJson(join(dir, "receipt.json"), receipt());
+
+      const scan = await scanSelectiveRollbackHistory(f.repoRoot, SESSION);
+      expect(scan.outcome).toBe("inconsistent");
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it("keeps a markerless 1.0 receipt inconsistent", async () => {
+    // Falls out of keying on the outcome rather than needing its own rule: 1.0
+    // has no preflight outcome to normalize into, so a lifted 1.0 receipt always
+    // lands on an executed one.
+    const f = await setupFixture();
+    try {
+      const dir = await f.invocation(RB_EARLY_ID);
+      const { schema_version: _v, selection_source: _s, assessment_basis: _b, ...rest } = receipt();
+      await writeJson(join(dir, "receipt.json"), {
+        ...rest,
+        schema_version: "1.0",
+        selectors: SELECTORS,
+      });
+
+      const scan = await scanSelectiveRollbackHistory(f.repoRoot, SESSION);
+      expect(scan.outcome).toBe("inconsistent");
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it("refuses a preflight receipt sitting BESIDE an authorizing marker", async () => {
+    // The contradiction in the other direction: the marker says mutation was
+    // authorized and the receipt says the invocation ended before authorization.
+    // One artifact is wrong, and the pair cannot be reported as either.
+    const f = await setupFixture();
+    try {
+      const dir = await f.invocation(RB_EARLY_ID);
+      await writeJson(join(dir, "attempt.json"), attempt());
+      await writeJson(join(dir, "receipt.json"), preflightReceipt());
+
+      const scan = await scanSelectiveRollbackHistory(f.repoRoot, SESSION);
+      expect(scan.outcome).toBe("inconsistent");
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it("records TWO refused applies as two distinct invocations", async () => {
+    // The reason a preflight receipt gets its own invocation directory rather
+    // than one session-scoped file: a shared file would be overwritten and the
+    // contract's "every invocation" would quietly mean "the last one".
+    const f = await setupFixture();
+    try {
+      const first = await f.invocation(RB_EARLY_ID);
+      await writeJson(join(first, "receipt.json"), preflightReceipt());
+      const second = await f.invocation(RB_LATE_ID);
+      await writeJson(
+        join(second, "receipt.json"),
+        preflightReceipt({ rollback_id: RB_LATE_ID, written_at: "2026-01-02T00:00:00Z" }),
+      );
+
+      const scan = await scanSelectiveRollbackHistory(f.repoRoot, SESSION);
+      expect(scan.outcome, JSON.stringify(scan)).toBe("readable");
+      if (scan.outcome !== "readable") return;
+      expect(scan.report.invocations.map((i) => i.rollbackId)).toEqual([RB_EARLY_ID, RB_LATE_ID]);
+      expect(scan.report.invocations.every((i) => i.kind === "refused_before_start")).toBe(true);
+      expect(scan.report.blocking).toEqual([]);
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it("refuses a preflight receipt whose identity disagrees with where it sits", async () => {
+    const f = await setupFixture();
+    try {
+      const dir = await f.invocation(RB_EARLY_ID);
+      await writeJson(join(dir, "receipt.json"), preflightReceipt({ rollback_id: RB_LATE_ID }));
+
+      const scan = await scanSelectiveRollbackHistory(f.repoRoot, SESSION);
+      expect(scan.outcome).toBe("inconsistent");
     } finally {
       await f.cleanup();
     }

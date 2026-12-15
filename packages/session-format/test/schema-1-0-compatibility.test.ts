@@ -42,6 +42,7 @@ const read = (name: string): unknown =>
 
 const ATTEMPT_1_0 = read("attempt.json");
 const RECEIPT_1_0 = read("receipt.json");
+const DRY_RUN_RECEIPT_1_0 = read("dry-run-receipt.json");
 
 // Narrow views of the raw 1.0 JSON. Declared as explicit interfaces rather than
 // `Record<string, unknown>` because an index signature makes dot access a
@@ -135,6 +136,26 @@ describe("the any-version readers normalize 1.0 upward", () => {
     expect(receipt).not.toHaveProperty("selectors");
   });
 
+  it("lifts a 1.0 DRY-RUN receipt, and derives its assessment basis", () => {
+    // The apply branch was pinned by a fixture; the dry-run branch was not, and
+    // it is the branch the Preflight rename touches. `assessment_basis` did not
+    // exist in 1.0, so the lift supplies it, and `plan_and_oracle` is derived
+    // rather than guessed: every 1.0 invocation materialized a session-start
+    // oracle, because 1.0 had no path that did not.
+    const receipt = SelectiveRollbackReceiptAnyVersionSchema.parse(DRY_RUN_RECEIPT_1_0);
+    expect(receipt.schema_version).toBe(SELECTIVE_ROLLBACK_RECEIPT_SCHEMA_VERSION);
+    expect(receipt.mode).toBe("dry_run");
+    expect(receipt.selection_source).toEqual({
+      kind: "selectors",
+      selectors: { only: ["src/a.ts"] },
+    });
+    expect(receipt).not.toHaveProperty("selectors");
+    expect(receipt.assessment_basis).toBe("plan_and_oracle");
+    if (receipt.mode !== "dry_run") throw new Error("unreachable: asserted above");
+    expect(receipt.eligibility).toBe("eligible");
+    expect(receipt.results).toEqual((DRY_RUN_RECEIPT_1_0 as { readonly results: unknown }).results);
+  });
+
   it("normalization is idempotent: a 1.1 artifact passes through unchanged", () => {
     // The union tries 1.1 first. If that ordering ever regressed, a valid 1.1
     // artifact could be reported as a malformed 1.0 one.
@@ -143,6 +164,9 @@ describe("the any-version readers normalize 1.0 upward", () => {
 
     const liftedReceipt = SelectiveRollbackReceiptAnyVersionSchema.parse(RECEIPT_1_0);
     expect(SelectiveRollbackReceiptAnyVersionSchema.parse(liftedReceipt)).toEqual(liftedReceipt);
+
+    const liftedDryRun = SelectiveRollbackReceiptAnyVersionSchema.parse(DRY_RUN_RECEIPT_1_0);
+    expect(SelectiveRollbackReceiptAnyVersionSchema.parse(liftedDryRun)).toEqual(liftedDryRun);
   });
 
   it("a malformed artifact is still refused by the any-version reader", () => {

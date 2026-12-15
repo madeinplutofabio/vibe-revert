@@ -186,6 +186,63 @@ pre-mutation marker could not be written for one. Without this change the 0.9.0
 bridge from a detected scope violation into selective recovery could not run,
 because the mutation could not legally begin.
 
+### The same bump also gave the apply receipt three outcomes
+
+The `1.1` apply receipt is a union over `outcome`, not a single shape:
+
+| `outcome` | Meaning | Carries |
+|---|---|---|
+| `succeeded`, `failed` | the transaction ran | the recovery checkpoint id and all three verification records |
+| `refused_before_start` | planning produced conflicts; nothing was authorized | neither |
+| `noop` | nothing required restoring; a successful invocation | neither |
+
+Each arm is a closed object, so the fields an arm lacks are **rejected** rather
+than merely absent: a refusal cannot claim an emergency checkpoint that was never
+created, and an executed apply still cannot omit its verification record.
+
+**Why it changed.** A conflicted apply previously left **no receipt at all**,
+which contradicted this document's own guarantee that every invocation persists
+one. Worse, it surfaced an internal eligible-plan guard as the user-facing
+reason, with retry guidance that was wrong for every conflict kind. The two
+preflight outcomes now record what happened, in their own invocation directory,
+with no attempt marker: for them the marker's absence is the evidence that
+nothing was authorized. The history scan recognizes that and treats such an
+invocation as complete rather than inconsistent, so a refused apply never blocks
+a later one. An executed outcome with no marker, and any `1.0` receipt with no
+marker, remain inconsistent as before.
+
+**Nothing to do.** No `1.0` artifact changes meaning, and `1.1` was never
+released before this, so no receipt on disk needs migrating.
+
+### Every receipt now states what its conclusions rest on
+
+Both modes gained a required `assessment_basis`:
+
+| Value | Who records it |
+|---|---|
+| `plan_and_oracle` | every dry run, and every executed apply |
+| `plan_only` | `refused_before_start` and `noop` |
+
+A dry run materializes a session-start oracle, and evidence from it can override
+a planner verdict, so the same plan can be reported as `missing_evidence` there
+and `unsupported_state` by a refused apply. That is not a defect in either: a
+refusal opens no oracle, because it already has enough evidence to refuse safely
+and opening one would add latency and a failure mode to a decision needing
+neither. The field makes the difference explainable instead of leaving a reader
+to treat it as a contradiction.
+
+A `1.0` receipt read today is normalized with `plan_and_oracle`, derived rather
+than guessed: `1.0` had no invocation that did not open an oracle.
+
+### The per-path vocabulary is named for the phase, not the mode
+
+`DryRunPathOutcome`, `DryRunPathResult` and their schemas are **deprecated
+aliases** of `PreflightPathOutcome`, `PreflightPathResult` and theirs. The old
+names still work and denote the same objects, so existing code keeps compiling;
+they were renamed because a dry run is no longer the only invocation that records
+these, and a type called `DryRun*` appearing in an apply receipt teaches the
+wrong model.
+
 ---
 
 ## 0.9.0: reports record which rule produced each finding

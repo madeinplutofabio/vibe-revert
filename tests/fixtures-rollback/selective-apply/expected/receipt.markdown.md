@@ -9,6 +9,7 @@
 - **Mode:** apply
 - **Pre-rollback checkpoint:** `cp_01KDVDNA00HMDCQ95QZSDQBCYC`
 - **Outcome:** succeeded
+- **Basis:** plan_and_oracle
 - **Written at:** `2026-01-01T00:00:00Z`
 
 ## Selectors

@@ -92,6 +92,7 @@ function dryRun(overrides: Record<string, unknown> = {}) {
     resolved_change_group_ids: [GROUP_A],
     results: [{ path: "src/a.ts", change_group_id: GROUP_A, outcome: "restored" }],
     eligibility: "eligible",
+    assessment_basis: "plan_and_oracle",
     written_at: WHEN,
     out_of_scope_notice: ROLLBACK_OUT_OF_SCOPE_NOTICE,
     ...overrides,
@@ -168,6 +169,7 @@ function apply(overrides: Record<string, unknown> = {}) {
     first_verification: completed(CLEAN),
     project_verification: NOT_CONFIGURED_VERIFICATION,
     post_command_integrity: NOT_CONFIGURED_POST,
+    assessment_basis: "plan_and_oracle",
     written_at: WHEN,
     out_of_scope_notice: ROLLBACK_OUT_OF_SCOPE_NOTICE,
     ...overrides,
@@ -175,6 +177,39 @@ function apply(overrides: Record<string, unknown> = {}) {
 }
 
 const ok = (value: unknown) => SelectiveRollbackReceiptSchema.safeParse(value).success;
+
+/**
+ * An apply decided BEFORE its transaction began.
+ *
+ * Carries the identity, the selection and the preflight results, and nothing
+ * about a transaction. Its strictness is the contract: the fields it omits are
+ * REJECTED, not merely absent.
+ */
+function preflight(overrides: Record<string, unknown> = {}) {
+  return {
+    schema_version: SELECTIVE_ROLLBACK_RECEIPT_SCHEMA_VERSION,
+    mode: "apply",
+    rollback_id: ROLLBACK,
+    session_id: SESSION,
+    checkpoint_id: CHECKPOINT,
+    contribution_sha256: DIGEST,
+    selection_source: { kind: "selectors", selectors: { only: ["src/**"] } },
+    resolved_change_group_ids: [GROUP_A],
+    results: [
+      {
+        path: "src/a.ts",
+        change_group_id: GROUP_A,
+        outcome: "unsupported_state",
+        reason: "restoring this path would recreate a directory",
+      },
+    ],
+    outcome: "refused_before_start",
+    assessment_basis: "plan_only",
+    written_at: WHEN,
+    out_of_scope_notice: ROLLBACK_OUT_OF_SCOPE_NOTICE,
+    ...overrides,
+  };
+}
 
 // =============================================================================
 // Mode as a real discriminator
@@ -1496,5 +1531,94 @@ describe("summarizeFailure", () => {
     for (const cause of [new Error("boom"), "a string", 42, null, undefined]) {
       expect(summaryOk(summarizeFailure(cause))).toBe(true);
     }
+  });
+});
+
+// =============================================================================
+// The three apply arms
+// =============================================================================
+//
+// An apply receipt now answers two questions, not one: what happened, and
+// whether a transaction began at all. The arms are disjoint strict objects, so
+// each question is answered by the SHAPE rather than by a convention a writer
+// has to remember.
+
+describe("apply arms", () => {
+  it("accepts both preflight outcomes with planner results", () => {
+    expect(ok(preflight())).toBe(true);
+    expect(
+      ok(
+        preflight({
+          outcome: "noop",
+          results: [{ path: "src/a.ts", change_group_id: GROUP_A, outcome: "already_at_before" }],
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  it("REJECTS transaction fields on a preflight arm, rather than ignoring them", () => {
+    // The whole point of the split. A refusal that carried a recovery
+    // checkpoint id would be claiming an emergency checkpoint that was never
+    // created, and a reader has no way to tell a stale field from a real one.
+    for (const [field, value] of [
+      ["pre_rollback_checkpoint_id", EMERGENCY],
+      ["first_verification", { state: "not_run", reason: "gate_result_unavailable" }],
+      ["project_verification", { state: "not_configured" }],
+      ["post_command_integrity", { state: "not_run", reason: "commands_not_configured" }],
+    ] as const) {
+      expect(ok(preflight({ [field]: value })), field).toBe(false);
+      expect(ok(preflight({ outcome: "noop", [field]: value })), `noop/${field}`).toBe(false);
+    }
+  });
+
+  it("REJECTS apply-result vocabulary on a preflight arm", () => {
+    // Per-path apply outcomes come from post-transplant verification, and a
+    // preflight invocation ran none. Accepting them would let a refusal claim a
+    // path was `failed` or `not_attempted` by a transaction that never started.
+    for (const outcome of ["failed", "not_attempted", "indeterminate"]) {
+      expect(
+        ok(preflight({ results: [{ path: "src/a.ts", change_group_id: GROUP_A, outcome }] })),
+        outcome,
+      ).toBe(false);
+    }
+  });
+
+  it("REJECTS planner vocabulary on an EXECUTED arm", () => {
+    // The converse, so the two vocabularies cannot drift into one.
+    for (const outcome of ["modified_since", "unsupported_state", "missing_evidence"]) {
+      expect(
+        ok(apply({ results: [{ path: "src/a.ts", change_group_id: GROUP_A, outcome }] })),
+        outcome,
+      ).toBe(false);
+    }
+  });
+
+  it("still requires every transaction field on an executed arm", () => {
+    for (const field of [
+      "pre_rollback_checkpoint_id",
+      "first_verification",
+      "project_verification",
+      "post_command_integrity",
+    ]) {
+      const { [field]: _dropped, ...without } = apply() as Record<string, unknown>;
+      expect(ok(without), field).toBe(false);
+    }
+  });
+
+  it("requires the assessment basis on every arm", () => {
+    for (const [label, build] of [
+      ["dry_run", dryRun],
+      ["executed", apply],
+      ["preflight", preflight],
+    ] as const) {
+      const { assessment_basis: _dropped, ...without } = build() as Record<string, unknown>;
+      expect(ok(without), label).toBe(false);
+      expect(ok(build({ assessment_basis: "plan" })), `${label} invalid`).toBe(false);
+    }
+  });
+
+  it("rejects an outcome that belongs to no arm", () => {
+    expect(ok(preflight({ outcome: "refused" }))).toBe(false);
+    expect(ok(preflight({ outcome: "succeeded" }))).toBe(false);
   });
 });
