@@ -1021,6 +1021,59 @@ export const RuleProvenanceSchema = z.array(RuleProvenanceEntrySchema).refine(
 );
 export type RuleProvenance = z.infer<typeof RuleProvenanceSchema>;
 
+// =============================================================================
+// Task provenance (M 0.9.0 step 12)
+// =============================================================================
+//
+// Where `report.task` came from. The obligation was recorded in
+// `docs/project-policy-contract.md` as owed before 0.9.0 ships, and in a source
+// comment at the one resolution site: a report's task field can hold EITHER the
+// stored session intent OR an explicit `check --task` override, and nothing in
+// the artifact distinguished them.
+//
+// Three things have to be tellable apart: the STORED session intent, the
+// evaluation task INHERITED from it, and an explicit CHECK-TIME task. Without
+// this field a report presents the third as if it were the first, which is a
+// report asserting session intent the session never recorded.
+//
+// REQUIRED on a 1.1 report, not optional. An optional field would let a new
+// writer reproduce the exact ambiguity it exists to remove, and `null` on the
+// normalized read model is what distinguishes a legacy artifact from a report
+// whose provenance is somehow unknown. Same discipline, and the same shape, as
+// `rule_provenance`.
+
+/**
+ * What produced `report.task`, and what the session itself recorded.
+ *
+ * `source` names the TASK's origin; `session_intent` carries the stored record
+ * when there is one, so a reader holding only the report can show the
+ * three-way contrast without opening `session.json`.
+ *
+ * `explicit_check_task` rather than `check_override`, deliberately: `--task` on
+ * an ad-hoc run overrides nothing, and on a session with no stored intent there
+ * is nothing to override either. The honest statement is that the task was
+ * given explicitly at check time.
+ *
+ * The intent is the FULL `SessionIntentSchema`, not a bare channel string, so
+ * the capture channel keeps its one spelling and its one validator per channel.
+ * It is CONTEXT and never authority, which `session-intent.ts` states and the
+ * authority digest enforces by not covering it.
+ */
+export const TaskProvenanceSchema = z
+  .strictObject({
+    source: z.enum(["session_intent", "explicit_check_task", "none"]),
+    session_intent: SessionIntentSchema.optional(),
+  })
+  // The three couplings, each a separate refine so a failure names the fact it
+  // broke. Together they are the resolver's own truth table: the one resolution
+  // site computes `this.task ?? base.task` with `base.task = session.intent.text`,
+  // so every state these reject is a state the resolver cannot produce.
+  .refine((p) => p.source !== "session_intent" || p.session_intent !== undefined, {
+    message: "source 'session_intent' requires session_intent to be present",
+    path: ["session_intent"],
+  });
+export type TaskProvenance = z.infer<typeof TaskProvenanceSchema>;
+
 export const ReportFileSchema = z
   .strictObject({
     schema_version: z.literal(REPORT_FILE_SCHEMA_VERSION),
@@ -1045,6 +1098,10 @@ export const ReportFileSchema = z
     // producer alone: a report whose provenance omits a rule its own findings
     // cite is the defect this field exists to prevent.
     rule_provenance: RuleProvenanceSchema,
+    // M 0.9.0 step 12. Required, and refined against `report.task` in both
+    // directions below: a report must not be able to present an explicit
+    // check-time task as the session's own intent.
+    task_provenance: TaskProvenanceSchema,
     // M 0.9.0 step 9. ABSENT means no bound authority or no evaluation; `[]`
     // means authority was evaluated and had no subjects. Both are load-bearing,
     // and neither may stand for a failure: an evaluator or producer refusal
@@ -1116,6 +1173,45 @@ export const ReportFileSchema = z
     message: "source_contribution_sha256 requires kind='session_bound'",
     path: ["source_contribution_sha256"],
   })
+  // ---- M 0.9.0 step 12: task provenance against the task itself --------------
+  //
+  // Three refines, because they are three different claims about the same pair
+  // of fields and a single combined predicate would report whichever one broke
+  // as the same failure.
+  .refine(
+    (f) =>
+      f.task_provenance.source !== "session_intent" ||
+      (f.report.task !== undefined && f.report.task === f.task_provenance.session_intent?.text),
+    {
+      // Claiming the task IS the stored intent, while the two strings differ,
+      // is the precise falsehood this field exists to prevent.
+      message:
+        "source 'session_intent' requires report.task to be present and exactly equal to session_intent.text",
+      path: ["task_provenance"],
+    },
+  )
+  .refine(
+    (f) => f.task_provenance.source !== "explicit_check_task" || f.report.task !== undefined,
+    {
+      message: "source 'explicit_check_task' requires report.task to be present",
+      path: ["task_provenance"],
+    },
+  )
+  .refine(
+    (f) =>
+      (f.task_provenance.source === "none") ===
+      (f.report.task === undefined && f.task_provenance.session_intent === undefined),
+    {
+      // A BICONDITIONAL, not the one-directional form. The weaker version
+      // admitted a report with source `none` carrying a stored intent, which
+      // would say "no task came from anywhere" while showing where one came
+      // from. The resolver defaults the evaluation task to the stored intent
+      // text, so a stored intent with no task is unreachable, and this is that
+      // truth table rather than an extra rule.
+      message: "source 'none' holds exactly when report.task and session_intent are both absent",
+      path: ["task_provenance"],
+    },
+  )
   // ---- M 0.9.0 step 9: the integrity-event bindings --------------------------
   //
   // Six separate refines rather than one, so a failure names the fact it broke.
@@ -1197,15 +1293,18 @@ export const ReportFileSchema = z
   )
   .refine(
     (f) => {
-      const applied = new Set(
-        (f.authority_evaluation_binding?.applied_authority_events ?? []).map((e) => e.sequence),
+      const waiverSequences = new Set(
+        (f.authority_evaluation_binding?.applied_authority_events ?? [])
+          .filter((e) => e.application === "ALLOW_ONCE")
+          .map((e) => e.sequence),
       );
       return (f.integrity_events ?? []).every(
         (event) =>
           event.subject.kind !== "change_groups" ||
           event.subject.groups.every(
             (group) =>
-              group.waived_by_sequence === undefined || applied.has(group.waived_by_sequence),
+              group.waived_by_sequence === undefined ||
+              waiverSequences.has(group.waived_by_sequence),
           ),
       );
     },
@@ -1213,7 +1312,14 @@ export const ReportFileSchema = z
       // A waiver citing a sequence the report does not list as applied is
       // evidence pointing at nothing. The event cannot check this itself,
       // because the applied list lives here.
-      message: "every waived_by_sequence must name one of applied_authority_events",
+      //
+      // M 0.9.0 step 12 STRENGTHENED this from "names an applied event" to
+      // "names an applied ALLOW_ONCE". The weaker form was all the schema could
+      // express while the applied list held no mode, and it accepted a group
+      // citing an EXPAND_SESSION_SCOPE sequence as the record that waived it.
+      // An expansion waives nothing, so that was evidence pointing at the wrong
+      // record rather than at none.
+      message: "every waived_by_sequence must name an applied ALLOW_ONCE event",
       path: ["integrity_events"],
     },
   )
@@ -1253,8 +1359,18 @@ export type ReportFile = z.infer<typeof ReportFileSchema>;
  * sees `null` knows it is holding a pre-0.9.0 artifact rather than a report
  * whose rules were somehow unknown.
  */
-export type NormalizedReportFile = Omit<ReportFile, "rule_provenance"> & {
+export type NormalizedReportFile = Omit<ReportFile, "rule_provenance" | "task_provenance"> & {
   readonly rule_provenance: RuleProvenance | null;
+  /**
+   * `null` on a legacy 1.0 report, and ONLY there (M 0.9.0 step 12).
+   *
+   * A 1.0 report may well carry a `report.task`, and nothing in it records
+   * whether that string was the session's intent or a `check --task` argument.
+   * That is precisely the ambiguity the field removes, so the legacy branch
+   * must say "unknown" rather than guess. `{ source: "none" }` would be a
+   * fabrication on exactly the reports that have a task.
+   */
+  readonly task_provenance: TaskProvenance | null;
 };
 
 /** The 1.0 wrapper: identical but for the version literal and no provenance. */
@@ -1303,6 +1419,9 @@ export const ReportFileAnyVersionSchema = z.union([
       // conflating the two would make a legacy report indistinguishable from a
       // clean one.
       rule_provenance: null,
+      // Not `{ source: "none" }`, for the same class of reason: a 1.0 report
+      // carrying a task would then claim no task came from anywhere.
+      task_provenance: null,
     }),
   ),
 ]);

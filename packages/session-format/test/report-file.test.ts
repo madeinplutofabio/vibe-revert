@@ -104,6 +104,9 @@ function buildSessionBound(overrides: Record<string, unknown> = {}) {
     // never "provenance unknown". That second meaning is `null`, and only the
     // any-version reader can produce it.
     rule_provenance: [],
+    // M 0.9.0 step 12. These wrappers carry no task, and the schema admits
+    // `none` exactly then.
+    task_provenance: { source: "none" },
     ...overrides,
   };
 }
@@ -120,6 +123,9 @@ function buildAdHoc(overrides: Record<string, unknown> = {}) {
     written_at: "2026-05-04T11:00:00Z",
     report: buildInnerReport({ session_id: VALID_RPT_ID }),
     rule_provenance: [],
+    // M 0.9.0 step 12. These wrappers carry no task, and the schema admits
+    // `none` exactly then.
+    task_provenance: { source: "none" },
     ...overrides,
   };
 }
@@ -800,6 +806,9 @@ describe("ReportFileJsonSchema", () => {
         "since_kind",
         "since_ref",
         "rule_provenance",
+        // M 0.9.0 step 12. REQUIRED, not optional: an optional field would let
+        // a new writer reproduce the task ambiguity it exists to remove.
+        "task_provenance",
         "since_resolved_sha",
         "written_at",
       ].sort(),

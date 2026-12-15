@@ -331,11 +331,19 @@ export {
   RuleOriginSchema,
 } from "./policy-decision.js";
 // M 0.9.0 step 13: rule provenance on the report wrapper.
-export type { DerivationSource, RuleProvenance, RuleProvenanceEntry } from "./schemas.js";
+// M 0.9.0 step 12: where `report.task` came from, so an explicit check-time
+// task is never presented as the session's own recorded intent.
+export type {
+  DerivationSource,
+  RuleProvenance,
+  RuleProvenanceEntry,
+  TaskProvenance,
+} from "./schemas.js";
 export {
   DerivationSourceSchema,
   RuleProvenanceEntrySchema,
   RuleProvenanceSchema,
+  TaskProvenanceSchema,
 } from "./schemas.js";
 // M 0.9.0 step 5b: stored session intent, replacing `SessionState.task`.
 //
@@ -469,28 +477,41 @@ export {
   RESOLVED_PROJECT_POLICY_KEYS,
   ResolvedProjectPolicySchema,
 } from "./project-policy.js";
-// The reason-code registry and its coverage classification.
-export type { ReasonCode } from "./reason-codes.js";
+// The reason-code registry, its carrier declaration and its coverage
+// classification.
+export type { ReasonCode, ReasonCodeCarrier } from "./reason-codes.js";
 export {
   CLASSIFIED_CONSTRAINT_FIELDS,
   CONSTRAINT_MODIFIERS,
+  classificationFromPathCodes,
   DIRECTLY_EVALUATED,
+  EVENT_ONLY_REASON_CODES,
   EXPANSION_OUTCOME_CODES,
+  INTEGRITY_EVENT_REASON_CODES,
   NON_CONSTRAINT_CODES,
   NOT_EVALUABLE_WITHOUT_SCOPE,
   nonEmptySortedUniqueReasonCodes,
+  PATH_EVIDENCE_REASON_CODES,
+  REASON_CODE_CARRIER,
   REASON_CODES,
   ReasonCodeSchema,
+  sortedUniqueIntegrityEventCodes,
+  sortedUniquePathEvidenceCodes,
   sortedUniqueReasonCodes,
 } from "./reason-codes.js";
 // M 0.9.0 step 10b: whether a persisted report still describes the applied
-// authority, and which waivers a contribution carries.
+// authority, and which waivers a contribution carries. Step 12 added the
+// reporting derivations.
 export type { ReportAuthorityStaleness } from "./report-authority.js";
 export {
   appliedAuthorityEvents,
+  appliedWideningCount,
+  groupClassification,
   reportAuthorityStaleness,
   reportChangeGroups,
   reportViolationCandidateGroups,
+  sameAppliedAuthority,
+  unwaivedScopeViolationGroups,
   waiversForContribution,
 } from "./report-authority.js";
 // The scope contract, its atoms, and the proposal/acceptance split.
@@ -504,6 +525,7 @@ export type {
 } from "./scope-contract.js";
 export {
   AuthoritativeScopeSchema,
+  CLASSIFICATION_SEVERITY,
   isScopePattern,
   nonEmptySortedUniqueScopePatternArray,
   nonEmptySortedUniqueStringArray,
@@ -520,6 +542,7 @@ export {
   scopePatternRejectionReason,
   sortedUniqueScopeClassifications,
   sortedUniqueScopePatternArray,
+  worstScopeClassification,
 } from "./scope-contract.js";
 // M 0.9.0 step 10b: permitted relaxation, syntactic and honestly bounded.
 export type { RelaxationRefusalReason, RelaxationVerdict } from "./scope-relaxation.js";

@@ -192,6 +192,13 @@ function makeReportFile(
     report,
     // M 0.9.0 step 13. Derived from the report body, since the wrapper schema
     // requires exactly one entry per unique cited rule id.
+    // M 0.9.0 step 12. Derived from the fixture's own input, because these
+    // builders take the task as an option and the wrapper refines provenance
+    // against `report.task` in both directions.
+    task_provenance:
+      report.task === undefined
+        ? ({ source: "none" } as const)
+        : ({ source: "explicit_check_task" } as const),
     rule_provenance: [...new Set(report.results.map((r) => r.id))].sort().map((rule_id) => ({
       kind: "detector_rule" as const,
       rule_id,

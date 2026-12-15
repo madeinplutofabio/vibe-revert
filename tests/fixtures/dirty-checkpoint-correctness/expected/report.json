@@ -82,5 +82,8 @@
       "detector_id": "test-gap",
       "rule_version": 1
     }
-  ]
+  ],
+  "task_provenance": {
+    "source": "none"
+  }
 }

@@ -342,6 +342,69 @@ Two surfaces still spell it `task`, and both are display projections of
 refusal, and the task field on a report. The `--task` flag and the MCP `task`
 input are unchanged.
 
+**A report says which of the two produced its task.** `report.task` can be the
+stored intent text or a `check --task` argument, and the report records that in
+a required `task_provenance`:
+
+```json
+"task_provenance": {
+  "source": "session_intent",
+  "session_intent": { "channel": "cli", "text": "fix the auth flow" }
+}
+```
+
+`source` is `session_intent`, `explicit_check_task` or `none`. When a task was
+given at check time on a session that had stored intent, both are recorded:
+`source` is `explicit_check_task` and the stored record travels anyway, because
+an override does not rewrite stored intent. See
+[the project-policy contract](project-policy-contract.md#report-task-provenance).
+
+### A report's reason codes are bounded by WHERE they are stored
+
+A report stores reason codes in two positions, and each admits only the codes
+that can describe what it is about:
+
+| Position | Admits | Count |
+|---|---|---:|
+| one path's evidence | codes that describe a single path | 6 |
+| an integrity event | those, plus the event-level codes | 11 |
+
+So a path cannot carry `scope.budget_files_exceeded`, because a budget counts
+changes and is not a property of one alias, and neither position accepts an
+`expansion.*` code, because an expansion outcome belongs to a decision record in
+the authority-expansion family.
+
+An **empty** code list stays valid in both positions. It means no scope was
+bound, or that a policy-only evaluation classified nothing, which is a different
+statement from the narrowed domain.
+
+A path's **classification** is deliberately not stored. It is a total function of
+that path's codes, and `scope.deletion_denied_path` is excluded from it: a
+deletion denial and a position in the envelope are orthogonal facts, so an
+in-scope deletion of a path the scope forbids deleting classifies **inside the
+scope** and is **still a scope violation**. Those are two statements, and a
+report makes both.
+
+### An applied authority record says whether it widened the scope
+
+`authority_evaluation_binding.applied_authority_events` holds every applied
+expansion **and waiver**, because both change what an evaluation is judged
+against. Each entry carries its mode:
+
+```json
+{ "sequence": 6, "event_digest": "...", "application": "EXPAND_SESSION_SCOPE" }
+```
+
+Without the mode a reader could not tell a widening from a waiver, so a report
+could not state that the declared scope had been widened. Subtracting the
+waivers is not a substitute: a waiver appears in a report only through a group's
+`waived_by_sequence`, and an `ALLOW_ONCE` covering change groups absent from a
+given report leaves no trace in it, so the cited sequences are a lower bound.
+
+A group's `waived_by_sequence` must name an applied **`ALLOW_ONCE`**. An
+expansion waives nothing, so a group citing an `EXPAND_SESSION_SCOPE` sequence
+would be pointing at the wrong record.
+
 ### The 0.9.0 scope and policy vocabulary is PROVISIONAL during the beta series
 
 The scope contract, the project-policy rule vocabulary and the reason-code names

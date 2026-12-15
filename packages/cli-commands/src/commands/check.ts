@@ -167,6 +167,7 @@ import {
   type RiskLevel,
   type SessionContributionFile,
   type SessionScopeContract,
+  type TaskProvenance,
   waiversForContribution,
 } from "@viberevert/session-format";
 import { Command, Option } from "clipanion";
@@ -874,6 +875,34 @@ Exit codes:
       // narrowing. At this point this.task is either undefined OR a
       // non-empty string (validated in step 2).
       const task = this.task ?? base.task;
+      // M 0.9.0 step 12: state WHICH source won, while both halves are still
+      // in hand. One line below this the two collapse into `task`, and no
+      // later stage can tell them apart: that is the ambiguity
+      // `docs/project-policy-contract.md` recorded as owed before 0.9.0 ships.
+      //
+      // The stored intent travels in full, not just its text, so a reader can
+      // show the three-way contrast (asked for X, authorized Y, also did Z)
+      // without opening `session.json`. It is carried even when `--task`
+      // overrode it, because an override does not rewrite stored intent and a
+      // report that dropped the record would hide what the session asked for.
+      //
+      // `this.task` is checked FIRST because it is the override, matching the
+      // `??` above exactly rather than restating the precedence.
+      // Narrowed on BOTH discriminants: an ad-hoc checkpoint base carries no
+      // `sessionContext` at all, because it has no session behind it.
+      const sessionIntent =
+        base.mode === "checkpoint" && base.kind === "session_bound"
+          ? base.sessionContext.intent
+          : undefined;
+      const taskProvenance: TaskProvenance =
+        this.task !== undefined
+          ? {
+              source: "explicit_check_task",
+              ...(sessionIntent !== undefined ? { session_intent: sessionIntent } : {}),
+            }
+          : sessionIntent !== undefined
+            ? { source: "session_intent", session_intent: sessionIntent }
+            : { source: "none" };
       const ctx: CheckContext = {
         changedFiles,
         ...(task !== undefined ? { task } : {}),
@@ -1049,6 +1078,7 @@ Exit codes:
         sinceMeta: { ...sinceMetaProvisional, rollbackAvailable },
         evaluationSource,
         writtenAt,
+        taskProvenance,
         ...(integrityEvents !== undefined ? { integrityEvents } : {}),
         ...(authorityBinding !== undefined ? { authorityEvaluationBinding: authorityBinding } : {}),
       });

@@ -91,6 +91,9 @@ function makeReport(
     // tests, and no assertion depends on the attribution being exact.
     // M 0.9.0 step 13. Mirrors the generated `rule.${i}` ids above, since the
     // wrapper schema requires exactly one entry per unique cited rule id.
+    // M 0.9.0 step 12. These fixture report bodies carry no task, and the
+    // wrapper admits `none` exactly then.
+    task_provenance: { source: "none" } as const,
     rule_provenance: Array.from({ length: overrides.resultsCount ?? 0 }, (_, i) => ({
       kind: "detector_rule" as const,
       rule_id: `rule.${i}`,

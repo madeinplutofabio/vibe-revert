@@ -103,6 +103,15 @@ function makeReportFile(
     report,
     // Derived: exactly one entry per unique cited rule id, which these
     // builders vary via `results`.
+    // M 0.9.0 step 12. The wrapper refines provenance against `report.task`
+    // in both directions, so a fixture carrying a task must say the task was
+    // given explicitly and one without it must say `none`. Derived from the
+    // fixture's own input rather than hard-coded, because these builders take
+    // the task as an option.
+    task_provenance:
+      report.task === undefined
+        ? ({ source: "none" } as const)
+        : ({ source: "explicit_check_task" } as const),
     rule_provenance: [...new Set(report.results.map((r) => r.id))].sort().map((rule_id) => ({
       kind: "detector_rule" as const,
       rule_id,

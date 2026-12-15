@@ -81,6 +81,43 @@ export interface FixtureFile {
  * and the fixture's intent would be ambiguous. Exit 1 is NEVER a
  * valid fixture-expected outcome (it indicates a tool bug).
  */
+/**
+ * A declared session scope, as a fixture states it (M 0.9.0 step 12).
+ *
+ * Only the fields a golden needs. It is NOT a mirror of
+ * `SessionScopeInputSchema`: the harness writes YAML that the real config
+ * loader then validates, so a field spelled wrong here fails at `start` with
+ * the loader's own message rather than being silently accepted.
+ */
+export interface FixtureSessionScope {
+  readonly allowed?: readonly string[];
+  readonly denied?: readonly string[];
+  readonly protected?: readonly string[];
+  readonly deletion_denied?: readonly string[];
+  readonly max_files?: number;
+}
+
+/**
+ * Drive the fixture as a SESSION rather than against a checkpoint.
+ *
+ * M 0.9.0 step 12. Authority evaluation needs all three of a bound authority
+ * snapshot, a verified contribution and a raw finding stream, and only a
+ * started-then-ended session produces the middle one. Without this the
+ * end-to-end goldens could not exercise the authority section at all, and the
+ * section would be proven only by unit fixtures the renderer built itself.
+ * That is the beta.2 defect shape, which this project has already paid for
+ * once: a consumer proven against a synthetic artifact nothing real produces.
+ *
+ * `intent` becomes `viberevert start --task`, which is the STORED intent.
+ * `FixtureSetup.task` stays what it was, `viberevert check --task`, the
+ * explicit check-time task. Keeping them separate is what lets a golden
+ * exercise each `task_provenance` source.
+ */
+export interface FixtureSession {
+  readonly scope: FixtureSessionScope;
+  readonly intent?: string;
+}
+
 export interface FixtureSetup {
   readonly files: readonly FixtureFile[];
   readonly git_init: true;
@@ -90,6 +127,12 @@ export interface FixtureSetup {
   readonly pre_checkpoint_changes?: readonly FixtureFile[];
   readonly pre_checkpoint_untracked_files?: readonly FixtureFile[];
   readonly frameworks?: readonly string[];
+  /**
+   * Session mode (M 0.9.0 step 12). Mutually exclusive with `checkpoint`,
+   * because `viberevert start` captures its own inner checkpoint and a fixture
+   * declaring both would be asking for two bases.
+   */
+  readonly session?: FixtureSession;
   readonly expected_check_exit_code: 0 | 2;
 }
 
@@ -177,6 +220,12 @@ export async function runFixture(opts: RunFixtureOptions): Promise<void> {
     if (setup.frameworks !== undefined) {
       await patchFrameworksInConfig(repoRoot, setup.frameworks);
     }
+    // BEFORE the commit, so the declared scope is part of the clean tree the
+    // session starts from. A scope written after the commit would show up as
+    // an uncommitted change and land inside the session's own contribution.
+    if (setup.session !== undefined) {
+      await patchSessionScopeInConfig(repoRoot, setup.session.scope);
+    }
     await runGitInRepo(repoRoot, ["add", "."], FIXED_GIT_COMMIT_ENV);
     await runGitInRepo(repoRoot, ["commit", "-q", "-m", "initial"], FIXED_GIT_COMMIT_ENV);
 
@@ -201,6 +250,23 @@ export async function runFixture(opts: RunFixtureOptions): Promise<void> {
       }
     }
 
+    // Session mode: start BEFORE the diff is applied, so the agent's changes
+    // are what the session contributed. Starting afterwards would fold the
+    // diff into the session-start state and the contribution would be empty
+    // (M 0.9.0 step 12).
+    let sessionId: string | undefined;
+    if (setup.session !== undefined) {
+      const startArgs = ["start"];
+      if (setup.session.intent !== undefined) startArgs.push("--task", setup.session.intent);
+      const startResult = await runCliInRepo(opts.cliBinAbsPath, repoRoot, startArgs);
+      if (startResult.exitCode !== 0) {
+        throw new Error(
+          `Fixture setup: \`viberevert ${startArgs.join(" ")}\` failed (exit ${startResult.exitCode}).\nstdout:\n${startResult.stdout}\nstderr:\n${startResult.stderr}`,
+        );
+      }
+      sessionId = await findStartedSessionId(repoRoot);
+    }
+
     // Apply diff.patch ONLY when non-empty. Whitespace-only or
     // zero-byte patches would fail `git apply` with an opaque
     // empty-input error — the locked harness rule per D49 is to
@@ -211,11 +277,22 @@ export async function runFixture(opts: RunFixtureOptions): Promise<void> {
       await runGitInRepo(repoRoot, ["apply", diffPath]);
     }
 
+    // And end it, because the persisted contribution is written by `end` and
+    // authority evaluation runs only where a verified contribution exists.
+    if (sessionId !== undefined) {
+      const endResult = await runCliInRepo(opts.cliBinAbsPath, repoRoot, ["end"]);
+      if (endResult.exitCode !== 0) {
+        throw new Error(
+          `Fixture setup: \`viberevert end\` failed (exit ${endResult.exitCode}).\nstdout:\n${endResult.stdout}\nstderr:\n${endResult.stderr}`,
+        );
+      }
+    }
+
     // 1) viberevert check — produces persisted report.json AND has
     // the assertable exit code. Stdout from this invocation is NOT
     // compared to any expected/* artifact (the locked design has
     // `viberevert report` produce the terminal/markdown views).
-    const checkArgs = buildCheckArgs(setup);
+    const checkArgs = buildCheckArgs(setup, sessionId);
     const checkResult = await runCliInRepo(opts.cliBinAbsPath, repoRoot, checkArgs);
     if (checkResult.exitCode !== setup.expected_check_exit_code) {
       throw new Error(
@@ -700,9 +777,14 @@ async function patchFrameworksInConfig(
  * future fixture needs that mode, add a `staged: true` field to
  * FixtureSetup and a branch here.
  */
-function buildCheckArgs(setup: FixtureSetup): string[] {
+function buildCheckArgs(setup: FixtureSetup, sessionId: string | undefined): string[] {
   const args = ["check"];
-  if (setup.checkpoint) {
+  if (sessionId !== undefined) {
+    // Session mode. `--since <session-id>` is the only base that reaches
+    // authority evaluation, because it is the only one with a contribution
+    // behind it.
+    args.push("--since", sessionId);
+  } else if (setup.checkpoint) {
     args.push("--since", setup.checkpoint_name ?? "baseline");
   } else {
     args.push("--since", "HEAD~1");
@@ -711,6 +793,71 @@ function buildCheckArgs(setup: FixtureSetup): string[] {
     args.push("--task", setup.task);
   }
   return args;
+}
+
+/**
+ * Append a `session_scope:` block to the config `init` wrote.
+ *
+ * Follows `patchFrameworksInConfig` exactly: emit YAML and let the real loader
+ * validate it. A fixture whose scope is malformed therefore fails at
+ * `viberevert start` with the loader's message, which is the error a user
+ * would see, rather than passing a hand-built object straight into a schema
+ * the fixture bypassed.
+ *
+ * Values flow through `JSON.stringify`, which YAML 1.2 accepts as a quoted
+ * scalar, so a pattern containing a colon or a hash is emitted safely.
+ */
+async function patchSessionScopeInConfig(
+  repoRoot: string,
+  scope: FixtureSessionScope,
+): Promise<void> {
+  const configPath = join(repoRoot, ".viberevert.yml");
+  const existing = await readFile(configPath, "utf8");
+  const lines: string[] = ["session_scope:"];
+  const pathFields: readonly [string, readonly string[] | undefined][] = [
+    ["allowed", scope.allowed],
+    ["denied", scope.denied],
+    ["protected", scope.protected],
+  ];
+  const paths = pathFields.filter((entry) => entry[1] !== undefined);
+  if (paths.length > 0) {
+    lines.push("  paths:");
+    for (const [field, patterns] of paths) {
+      lines.push(`    ${field}:`);
+      for (const pattern of patterns ?? []) lines.push(`      - ${JSON.stringify(pattern)}`);
+    }
+  }
+  const hasLimits = scope.deletion_denied !== undefined || scope.max_files !== undefined;
+  if (hasLimits) {
+    lines.push("  limits:");
+    if (scope.max_files !== undefined) lines.push(`    max_files: ${String(scope.max_files)}`);
+    if (scope.deletion_denied !== undefined) {
+      lines.push("    deletion_denied:");
+      for (const pattern of scope.deletion_denied) lines.push(`      - ${JSON.stringify(pattern)}`);
+    }
+  }
+  const prefix = existing.length === 0 || existing.endsWith("\n") ? existing : `${existing}\n`;
+  await writeFile(configPath, `${prefix}${lines.join("\n")}\n`);
+}
+
+/**
+ * The one session directory `viberevert start` created.
+ *
+ * Asserts exactly one, for the same reason `findPersistedReport` does: zero or
+ * several is a fixture-setup bug, and failing here names it rather than
+ * letting a later `--since` resolve against the wrong session.
+ */
+async function findStartedSessionId(repoRoot: string): Promise<string> {
+  const sessionsDir = join(repoRoot, ".viberevert", "sessions");
+  const ids = (await readdirSafe(sessionsDir)).filter((name) => SESS_DIR_RE.test(name));
+  if (ids.length !== 1) {
+    throw new Error(
+      `Fixture setup: expected exactly 1 session under ${sessionsDir}, found ${ids.length}`,
+    );
+  }
+  const [only] = ids;
+  if (only === undefined) throw new Error("unreachable: ids.length === 1");
+  return only;
 }
 
 /**
@@ -859,7 +1006,89 @@ interface RawFixtureSetup {
   pre_checkpoint_changes?: unknown;
   pre_checkpoint_untracked_files?: unknown;
   frameworks?: unknown;
+  session?: unknown;
   expected_check_exit_code?: unknown;
+}
+
+interface RawFixtureSession {
+  scope?: unknown;
+  intent?: unknown;
+}
+
+interface RawFixtureSessionScope {
+  allowed?: unknown;
+  denied?: unknown;
+  protected?: unknown;
+  deletion_denied?: unknown;
+  max_files?: unknown;
+}
+
+function validatePatternArray(value: unknown, label: string): readonly string[] {
+  if (!Array.isArray(value) || !value.every((s) => typeof s === "string" && s.trim().length > 0)) {
+    throw new Error(`Fixture setup.json: \`${label}\` must be an array of non-empty strings`);
+  }
+  return value as readonly string[];
+}
+
+function validateFixtureSession(value: unknown, sourcePath: string): FixtureSession {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error(`Fixture setup.json: \`session\` must be an object at ${sourcePath}`);
+  }
+  const raw = value as RawFixtureSession;
+  const scopeValue = raw.scope;
+  if (typeof scopeValue !== "object" || scopeValue === null || Array.isArray(scopeValue)) {
+    throw new Error(`Fixture setup.json: \`session.scope\` must be an object at ${sourcePath}`);
+  }
+  const rawScope = scopeValue as RawFixtureSessionScope;
+  const scope: FixtureSessionScope = {
+    ...(rawScope.allowed !== undefined
+      ? { allowed: validatePatternArray(rawScope.allowed, "session.scope.allowed") }
+      : {}),
+    ...(rawScope.denied !== undefined
+      ? { denied: validatePatternArray(rawScope.denied, "session.scope.denied") }
+      : {}),
+    ...(rawScope.protected !== undefined
+      ? { protected: validatePatternArray(rawScope.protected, "session.scope.protected") }
+      : {}),
+    ...(rawScope.deletion_denied !== undefined
+      ? {
+          deletion_denied: validatePatternArray(
+            rawScope.deletion_denied,
+            "session.scope.deletion_denied",
+          ),
+        }
+      : {}),
+    ...(rawScope.max_files !== undefined
+      ? {
+          max_files: ((): number => {
+            if (typeof rawScope.max_files !== "number" || !Number.isInteger(rawScope.max_files)) {
+              throw new Error(
+                `Fixture setup.json: \`session.scope.max_files\` must be an integer at ${sourcePath}`,
+              );
+            }
+            return rawScope.max_files;
+          })(),
+        }
+      : {}),
+  };
+  if (Object.keys(scope).length === 0) {
+    // The real loader refuses a scope that declares nothing, so a fixture
+    // declaring nothing would fail at `start` with a message about config
+    // rather than about the fixture. Fail here instead.
+    throw new Error(
+      `Fixture setup.json: \`session.scope\` must declare at least one field at ${sourcePath}`,
+    );
+  }
+  const intentValue = raw.intent;
+  if (
+    intentValue !== undefined &&
+    (typeof intentValue !== "string" || intentValue.trim().length === 0)
+  ) {
+    throw new Error(
+      `Fixture setup.json: \`session.intent\` must be a non-empty string when set at ${sourcePath}`,
+    );
+  }
+  return { scope, ...(typeof intentValue === "string" ? { intent: intentValue } : {}) };
 }
 
 function validateFixtureSetup(parsed: unknown, sourcePath: string): FixtureSetup {
@@ -949,6 +1178,16 @@ function validateFixtureSetup(parsed: unknown, sourcePath: string): FixtureSetup
     frameworks = frameworksValue as readonly string[];
   }
 
+  let session: FixtureSession | undefined;
+  if (obj.session !== undefined) {
+    session = validateFixtureSession(obj.session, sourcePath);
+    if (checkpointValue) {
+      throw new Error(
+        `Fixture setup.json: \`session\` and \`checkpoint: true\` are mutually exclusive at ${sourcePath} (\`viberevert start\` captures its own inner checkpoint)`,
+      );
+    }
+  }
+
   const exitCodeValue = obj.expected_check_exit_code;
   if (exitCodeValue !== 0 && exitCodeValue !== 2) {
     throw new Error(
@@ -965,6 +1204,7 @@ function validateFixtureSetup(parsed: unknown, sourcePath: string): FixtureSetup
     ...(pre_checkpoint_changes !== undefined ? { pre_checkpoint_changes } : {}),
     ...(pre_checkpoint_untracked_files !== undefined ? { pre_checkpoint_untracked_files } : {}),
     ...(frameworks !== undefined ? { frameworks } : {}),
+    ...(session !== undefined ? { session } : {}),
     // exitCodeValue is typed `unknown` and TS can't narrow `unknown`
     // through negative-equality checks; the runtime check above
     // proves it is 0 or 2, so the cast is sound.

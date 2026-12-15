@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Fabio Marcello Salvadori
+
+// Plain-English wording for what the authority said.
+//
+// M 0.9.0 step 12.
+//
+// =============================================================================
+// Release gate 10: a basic user never needs the machine vocabulary
+// =============================================================================
+//
+// A reader must be able to understand what happened and what to do without
+// knowing what a reason code, a digest or an expansion chain is. So the human
+// renderers never print those identifiers, and these maps are the only place
+// the English exists.
+//
+// The gate is MACHINE-CHECKED rather than remembered: a test asserts that the
+// default human output contains none of the registered reason-code strings,
+// no digest field name and no application-mode token. It runs against
+// controlled fixtures whose rule ids are proven disjoint from the registry,
+// because a user may legitimately name a rule exactly `scope.path_denied` and
+// a renderer printing THAT is printing a rule id the user chose, not leaking a
+// reason code.
+//
+// =============================================================================
+// Release gate 11 and principle 12: what the capability actually was
+// =============================================================================
+//
+// Every statement here is HISTORICAL. VibeRevert observed these changes after
+// they were written to disk, so nothing is described as blocked, prevented or
+// stopped. `EVENT_ENFORCEMENT_EFFECT` is `detected_after_write` on every 0.9
+// surface, and this wording is the user-visible half of that fact.
+//
+// =============================================================================
+// Coverage is EXACT, over the REPORTABLE domain
+// =============================================================================
+//
+// Both maps are keyed by a schema enum, and a test asserts each covers its
+// enum exactly in both directions. Neither is keyed by `REASON_CODES`:
+// demanding wording for an expansion outcome would demand English for a code
+// no report can carry, which is a false coverage claim rather than a stronger
+// one.
+
+import type {
+  EventOutcomeKind,
+  PolicyDecision,
+  ScopeClassification,
+} from "@viberevert/session-format";
+
+/**
+ * How a change group stood relative to the declared scope.
+ *
+ * `undefined` is handled by the caller, not by a fifth entry: it means nothing
+ * classified the group because no scope was declared, which is a statement
+ * about the SESSION rather than about the group.
+ */
+export const CLASSIFICATION_COPY: Readonly<Record<ScopeClassification, string>> = {
+  within_scope: "inside the scope you declared",
+  outside_scope: "outside the scope you declared",
+  protected: "in an area you marked as protected",
+  // Not "outside": no positive envelope was declared, so there was nothing for
+  // this group to be outside OF. Saying otherwise would attribute a boundary
+  // the user never drew.
+  unclassified: "in an area your scope does not mention",
+};
+
+/**
+ * What the project policy concluded about a subject.
+ *
+ * `decided` is absent on purpose: its wording depends on the decision value
+ * and on the rule that produced it, so it is composed by the caller from the
+ * event rather than looked up. A placeholder entry here would have to be
+ * generic enough to be useless.
+ */
+export const UNDECIDED_OUTCOME_COPY: Readonly<
+  Record<Exclude<EventOutcomeKind, "decided">, string>
+> = {
+  // Not "no decision": a rule COULD have governed and could not be
+  // evaluated, which is a different and more serious state than nothing
+  // matching. Reporting it as "no decision" is what the three-valued
+  // evaluator exists to avoid.
+  unresolved_authority: "a rule that could have applied could not be checked",
+  no_matching_rule: "no rule in your policy applied to it",
+  no_policy_configured: "you have not configured a project policy",
+  // A budget counts changes; a rule describes one change. Attributing a
+  // budget overrun to whichever rule happened to match a group would be
+  // inventing a decision.
+  not_decidable_by_rule: "no rule can decide a limit like this",
+};
+
+/** What a policy decision means for the reader, stated historically. */
+export const DECISION_COPY: Readonly<Record<PolicyDecision, string>> = {
+  ALLOW: "your policy allows it",
+  WARN: "your policy flags it",
+  REQUIRE_APPROVAL: "your policy wants it reviewed",
+  // DENY NEVER implies blocked. VibeRevert saw this after the change was
+  // already on disk; the refusal lands at the next boundary it controls.
+  DENY: "your policy does not allow it",
+};
+
+/**
+ * The unresolved-violation sentence, in one place for both renderers.
+ *
+ * It says CONSTRAINT rather than scope, deliberately. The count is of groups
+ * the authority faulted, which is a different axis from where a group's paths
+ * sit: a path can be squarely inside the declared paths and still violate
+ * `deletion_denied`, a protected path, or another limit the same scope
+ * declares. "Left the scope" said the opposite of the standing line printed
+ * beside it, which an end-to-end golden carrying a within-scope deletion made
+ * visible.
+ *
+ * Singular and plural differ in three places, not just the noun, which is why
+ * this is a function rather than a noun lookup, and why both renderers call it
+ * instead of each assembling the sentence.
+ *
+ * HISTORICAL, like everything else here: nothing was blocked or prevented.
+ */
+export function violationSummarySentence(count: number): string {
+  if (count === 0) return "No change group violated a constraint in the scope you declared.";
+  return count === 1
+    ? "1 change group violated a constraint in the scope you declared, and nothing has cleared it."
+    : `${String(count)} change groups violated constraints in the scope you declared, and nothing has cleared them.`;
+}

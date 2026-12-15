@@ -79,6 +79,7 @@ import {
   type ScopeClassification,
   type SessionContributionFile,
   type SessionScopeContract,
+  worstScopeClassification,
 } from "@viberevert/session-format";
 
 import { buildGroupRelations } from "./selection-resolver.js";
@@ -465,25 +466,12 @@ function andVerdicts(verdicts: readonly PredicateVerdict[]): PredicateVerdict {
  * `unclassified` is deliberately NOT a candidate: no envelope was declared, so
  * nothing was crossed.
  */
-/**
- * The per-group classification, as the WORST of its aliases.
- *
- * ONE owner of the protected-beats-outside-beats-unclassified-beats-inside
- * reduce. It had two copies before M 0.9.0 step 11, in `evaluateScope` and in
- * `classifyChangeGroups`, and the hypothetical-subject builder would have been
- * a third. Three implementations of a precedence rule is three chances for them
- * to disagree about which classification governs a rename group.
- *
- * A group with no alias cannot exist, because a group exists because an entry
- * names it, so the `within_scope` seed is never the answer on its own.
- */
-function worstClassification(classifications: readonly ScopeClassification[]): ScopeClassification {
-  return classifications.reduce<ScopeClassification>(
-    (worst, current) =>
-      CLASSIFICATION_SEVERITY[current] > CLASSIFICATION_SEVERITY[worst] ? current : worst,
-    "within_scope",
-  );
-}
+// M 0.9.0 step 12 MOVED `worstClassification` and its severity table into
+// `@viberevert/session-format` as `worstScopeClassification`, beside the
+// classification vocabulary they order. A reporter has to recover a group's
+// classification from stored path codes, and keeping the precedence rule here
+// would have meant a second copy of it in a second package. Call sites below
+// use the imported function directly.
 
 export function violationCandidacyFrom(
   classification: ScopeClassification | undefined,
@@ -559,22 +547,6 @@ function compileContract(contract: SessionScopeContract): CompileOutcome {
 // =============================================================================
 // Classification
 // =============================================================================
-
-/**
- * Severity order for aggregating alias classifications into a group's.
- *
- * `protected` beats everything, which the published classification table
- * already states. `unclassified` ranks ABOVE `within_scope` because an alias
- * that was never declared must not let the group read as fully declared: the
- * group is the atomic unit recovery acts on, so its class has to be the most
- * severe thing in it.
- */
-const CLASSIFICATION_SEVERITY: Readonly<Record<ScopeClassification, number>> = {
-  within_scope: 0,
-  unclassified: 1,
-  outside_scope: 2,
-  protected: 3,
-};
 
 function classifyPath(path: string, matchers: CompiledMatchers): ScopeClassification {
   if (matchers.protectedPaths(path)) return "protected";
@@ -1057,7 +1029,7 @@ export function evaluateScope(input: ScopeEvaluationInput): ScopeEvaluation {
     const classification =
       matchers === undefined
         ? undefined
-        : worstClassification(paths.map((p) => p.classification ?? "within_scope"));
+        : worstScopeClassification(paths.map((p) => p.classification ?? "within_scope"));
 
     const eligible = eligibleByGroup.get(groupId) ?? [];
     const level = eligible.reduce<RiskLevel | undefined>(
@@ -1242,7 +1214,7 @@ export function classifyChangeGroups(
   for (const groupId of relations.universe) {
     const aliases = [...(relations.aliasesByGroup.get(groupId) ?? [])].sort();
     const deleted = deletedByGroup.get(groupId) ?? new Set<string>();
-    const worst = worstClassification(aliases.map((path) => classifyPath(path, matchers)));
+    const worst = worstScopeClassification(aliases.map((path) => classifyPath(path, matchers)));
     const anyDeletionDenied = aliases.some(
       (path) => deleted.has(path) && matchers.deletionDenied(path),
     );
@@ -1367,7 +1339,7 @@ export function evaluateHypothetical(input: {
   const classification =
     matchers === undefined
       ? undefined
-      : worstClassification(subject.paths.map((path) => classifyPath(path, matchers)));
+      : worstScopeClassification(subject.paths.map((path) => classifyPath(path, matchers)));
 
   const facts: GroupFacts = {
     aliases: subject.paths,

@@ -321,6 +321,52 @@ export const sortedUniqueScopeClassifications = z
   })
   .refine((values) => values.length > 0, { message: "must not be empty" });
 
+/**
+ * Severity order for aggregating alias classifications into a group's.
+ *
+ * `protected` beats everything, which the published classification table
+ * already states. `unclassified` ranks ABOVE `within_scope` because an alias
+ * that was never declared must not let the group read as fully declared: the
+ * group is the atomic unit recovery acts on, so its class has to be the most
+ * severe thing in it.
+ *
+ * M 0.9.0 step 12 moved this here from `scope-evaluator.ts`. A reporter has to
+ * recover a group's classification from stored path codes, and a second copy
+ * of a precedence table in a second package is how a rendered report comes to
+ * disagree with the evaluation it is rendering. It belongs beside the
+ * vocabulary it orders.
+ */
+export const CLASSIFICATION_SEVERITY: Readonly<Record<ScopeClassification, number>> = {
+  within_scope: 0,
+  unclassified: 1,
+  outside_scope: 2,
+  protected: 3,
+};
+
+/**
+ * The worst of several classifications, by `CLASSIFICATION_SEVERITY`.
+ *
+ * ONE owner of the protected-beats-outside-beats-unclassified-beats-inside
+ * reduce, across every package. It had two copies inside the evaluator before
+ * M 0.9.0 step 11 consolidated them, and step 12 moved the result here rather
+ * than let the reporters add a third.
+ *
+ * The `within_scope` seed is never the answer on its own: a group exists
+ * because an entry names it, so the input is never empty at any call site that
+ * passes a group's aliases. Callers that may hold an empty list, such as a
+ * reporter recovering classification from codes that may carry none, must
+ * check emptiness themselves rather than read the seed as a verdict.
+ */
+export function worstScopeClassification(
+  classifications: readonly ScopeClassification[],
+): ScopeClassification {
+  return classifications.reduce<ScopeClassification>(
+    (worst, current) =>
+      CLASSIFICATION_SEVERITY[current] > CLASSIFICATION_SEVERITY[worst] ? current : worst,
+    "within_scope",
+  );
+}
+
 // =============================================================================
 // The envelope
 // =============================================================================

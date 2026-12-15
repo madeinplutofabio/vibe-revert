@@ -82,6 +82,9 @@ function makeReport(overrides: Partial<ReportFile["report"]> = {}): ReportFile {
     },
     // M 0.9.0 step 13. Derived from the findings the override supplies, since
     // the wrapper schema requires exactly one entry per unique cited rule id.
+    // M 0.9.0 step 12. These fixture report bodies carry no task, and the
+    // wrapper admits `none` exactly then.
+    task_provenance: { source: "none" } as const,
     rule_provenance: [...new Set((overrides.results ?? []).map((r) => r.id))]
       .sort()
       .map((rule_id) => ({

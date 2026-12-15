@@ -58,6 +58,7 @@ import type {
 
 import { bracketToken, inlineCode, inlineMarkdown, schemaToken } from "./markdown-escape.js";
 import type { SelectiveReceiptRenderInput } from "./selective-receipt-types.js";
+import { sanitizeTerminalText } from "./terminal-sanitize.js";
 
 const bullet = (label: string, value: string): string => `- **${label}:** ${value}`;
 
@@ -93,10 +94,28 @@ function resultBullets(
   if (results.length === 0) return ["(none)"];
   const lines: string[] = [];
   for (const result of results) {
-    lines.push(`- **${bracketToken(result.outcome)}** ${inlineCode(result.path)}`);
-    lines.push(`  - Change group: ${inlineCode(result.change_group_id)}`);
+    // TWO concerns, composed, because the Markdown helpers answer only one of
+    // them. `inlineCode` keeps a hostile path from restructuring the document:
+    // it collapses a newline so the span still closes. It does NOT neutralize
+    // control or invisible characters, so a raw ESC or a bidi override survives
+    // into the file.
+    //
+    // That matters on this surface too. These reports are written to disk and
+    // pasted into issues, and a `.md` someone `cat`s executes an ESC sequence
+    // exactly as a terminal does. The bidi case is worse and surface
+    // independent: `src/evil<RLO>gnp.js` displays as `src/evilsj.png`, and a
+    // reader deciding whether to roll back a file must see the path the machine
+    // will act on. That is the sanitizer's own stated reason, and it does not
+    // stop being true in Markdown.
+    //
+    // So the value is sanitized FIRST and escaped SECOND. Both are identity on
+    // clean input, so no existing golden moved.
+    lines.push(
+      `- **${bracketToken(result.outcome)}** ${inlineCode(sanitizeTerminalText(result.path))}`,
+    );
+    lines.push(`  - Change group: ${inlineCode(sanitizeTerminalText(result.change_group_id))}`);
     if (result.reason !== undefined) {
-      lines.push(`  - Reason: ${inlineMarkdown(result.reason)}`);
+      lines.push(`  - Reason: ${inlineMarkdown(sanitizeTerminalText(result.reason))}`);
     }
   }
   return lines;

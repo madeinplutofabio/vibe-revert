@@ -83,6 +83,7 @@ import {
   type SessionContributionFile,
   type SessionReport,
   type SinceKind,
+  type TaskProvenance,
 } from "@viberevert/session-format";
 import picomatch from "picomatch";
 
@@ -616,6 +617,19 @@ export interface BuildReportFileParams {
    * `integrity_events: []`.
    */
   readonly authorityEvaluationBinding?: AuthorityEvaluationBinding;
+  /**
+   * Where `report.task` came from (M 0.9.0 step 12).
+   *
+   * REQUIRED, like the field it populates. Deriving it here was rejected: this
+   * function sees the already-merged `task` and cannot tell which of its two
+   * sources won, which is the whole ambiguity. Only the caller holds both
+   * halves, so only the caller can state the provenance.
+   *
+   * The schema then refines it against `report.task` in both directions, so a
+   * caller that derives it wrongly fails at composition rather than writing a
+   * report that misattributes its own task.
+   */
+  readonly taskProvenance: TaskProvenance;
   /** Optional env override for runtime-env resolvers (C.1). */
   readonly env?: NodeJS.ProcessEnv;
 }
@@ -722,6 +736,9 @@ export function buildReportFile(params: BuildReportFileParams): ReportFile {
     // schema enforces that correspondence too; deriving it here means the
     // producer never has to be trusted to keep two lists in step.
     rule_provenance: deriveRuleProvenance(report.results, runResult.derivations),
+    // M 0.9.0 step 12. Supplied, never derived here: see the field's doc on
+    // `BuildReportFileParams`.
+    task_provenance: params.taskProvenance,
     // M 0.9.0 step 9. Passed in rather than derived here: the producer is the
     // single authority over what an event says, and this function must stay
     // free of the authority snapshot entirely.

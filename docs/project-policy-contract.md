@@ -402,19 +402,39 @@ category.
 Nothing evaluates project policy on any command path yet, so there is no live
 exposure either way.
 
-## Report task provenance, owed before 0.9.0 ships
+## Report task provenance
 
 A report's task field can hold **either** the stored session intent **or** an
-explicit `check --task` override, and nothing in the artifact distinguishes
-them. The report must not present both as "what the session intended".
+explicit `check --task` argument. The report must not present both as "what the
+session intended".
 
-Machine output must distinguish three things: the **stored session intent**, the
-**evaluation task inherited** from it, and an **explicit check-time override**.
-Until then, **a report's task field alone is never authoritative session
-intent**; the session record is.
+**Closed in 0.9.0.** The report wrapper carries a required `task_provenance`
+field naming which of the two produced `report.task`, and carrying the stored
+`session_intent` record alongside it when the session had one. So the three
+things a reader has to tell apart are now all stated: the **stored session
+intent**, the **evaluation task inherited** from it, and an **explicit
+check-time task**.
 
-An explicit `check --task` override is an override only. It does not rewrite
-stored intent.
+| `task_provenance.source` | `report.task` is |
+|---|---|
+| `session_intent` | the stored intent, verbatim |
+| `explicit_check_task` | a task given at check time |
+| `none` | absent, and the session stored none |
+
+The field is **required**, not optional, because an optional one would let a new
+writer reproduce exactly the ambiguity it removes. On a legacy `1.0` report the
+normalized read model exposes it as `null`, meaning "this report predates
+provenance", which is deliberately not `none`: a `1.0` report may well carry a
+task, and `none` would claim no task came from anywhere.
+
+**A report's task field alone is still never authoritative session intent.** It
+is authoritative only together with `task_provenance.source ===
+"session_intent"`, which the schema refines to require that the two strings be
+exactly equal. The session record remains the authority.
+
+An explicit `check --task` is an override only. It does not rewrite stored
+intent, and the stored record is carried on the report anyway so an override
+cannot hide what the session was asked to do.
 
 ## The written surface
 

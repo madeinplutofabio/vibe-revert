@@ -507,7 +507,12 @@ describe("the authority binding is produced here, and disagreement is a failure"
     // M 0.9.0 step 10b. The binding comes from the SAME producer as the events,
     // because the report schema refines every event's copied digests against
     // it, and two producers of one fact is a defect shape already paid for.
-    const applied = [{ sequence: 3, event_digest: "f".repeat(64) }];
+    // M 0.9.0 step 12 added `application`: the list holds applied expansions
+    // AND applied waivers, and a reader that cannot tell them apart cannot
+    // say whether the declared scope was widened.
+    const applied = [
+      { sequence: 3, event_digest: "f".repeat(64), application: "EXPAND_SESSION_SCOPE" },
+    ] as const;
     const out = produceIntegrityEvents({
       evaluation: evaluation({
         initial_authority_digest: initialAuthorityDigest(SESSION_ID, SCOPE_ONLY_SNAPSHOT),

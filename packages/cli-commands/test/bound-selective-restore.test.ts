@@ -219,6 +219,9 @@ const reportFile = (digest?: string): ReportFile => ({
   rule_provenance: [
     { kind: "detector_rule", rule_id: RULE_ID, detector_id: "secrets.regex", rule_version: 1 },
   ],
+  // M 0.9.0 step 12. `innerReport()` carries no task, and the schema admits
+  // `none` exactly then.
+  task_provenance: { source: "none" },
 });
 
 // =============================================================================

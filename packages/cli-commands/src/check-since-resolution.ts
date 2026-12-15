@@ -139,7 +139,11 @@ import {
   loadCheckpoint,
   resolveCommitRef,
 } from "@viberevert/git";
-import type { AuthoritySnapshot, EvaluationSnapshot } from "@viberevert/session-format";
+import type {
+  AuthoritySnapshot,
+  EvaluationSnapshot,
+  SessionIntent,
+} from "@viberevert/session-format";
 
 import { resolveSinceResolvedShaForReport } from "./runtime-env.js";
 
@@ -236,6 +240,19 @@ export type ResolvedSessionEvaluationContext = {
    * configuration in its place.
    */
   readonly authoritySnapshot?: AuthoritySnapshot;
+  /**
+   * The session's STORED intent, when it recorded one (M 0.9.0 step 12).
+   *
+   * Carried in FULL, not just its text. `base.task` already defaults to the
+   * text, and that is exactly the problem step 12 closes: a report holding the
+   * text alone cannot say whether it came from here or from `check --task`.
+   * The provenance derivation in `check.ts` needs the record itself, including
+   * the capture channel, to state the three-way contrast.
+   *
+   * Intent remains CONTEXT and never authority. It is not inside
+   * `authoritySnapshot` and the authority digest does not cover it.
+   */
+  readonly intent?: SessionIntent;
   readonly lifecycle:
     | { readonly state: "active" }
     | {
@@ -498,8 +515,11 @@ async function resolveFromSessionId(
     // tokenizes; the capture channel is not an input to anything.
     //
     // `check --task` still overrides this downstream, and that override does
-    // NOT rewrite the stored intent. Step 12 owes the report the provenance to
-    // tell the two apart, because `SessionReport.task` alone cannot.
+    // NOT rewrite the stored intent. M 0.9.0 step 12 CLOSED the obligation
+    // this comment used to record as owed: the full record travels on
+    // `sessionContext.intent` below, and `check.ts` compares the two to derive
+    // `task_provenance`. `SessionReport.task` alone still cannot tell them
+    // apart, which is why the provenance field exists.
     ...(session.intent !== undefined ? { task: session.intent.text } : {}),
     sessionContext: {
       // Conditional spread, not `evaluationSnapshot: session.evaluation_snapshot`:
@@ -513,6 +533,10 @@ async function resolveFromSessionId(
       ...(session.authority_snapshot !== undefined
         ? { authoritySnapshot: session.authority_snapshot }
         : {}),
+      // Same conditional-spread discipline. Absence means the session stored
+      // no intent, which makes an explicit `check --task` the only task source
+      // there can be (M 0.9.0 step 12).
+      ...(session.intent !== undefined ? { intent: session.intent } : {}),
       lifecycle:
         session.ended_at === undefined
           ? { state: "active" }

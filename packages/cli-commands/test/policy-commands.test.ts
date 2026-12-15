@@ -16,6 +16,7 @@ import { dirname, join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { promisify } from "node:util";
 
+import { REASON_CODES } from "@viberevert/session-format";
 import { Cli, type Command } from "clipanion";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -592,14 +593,49 @@ describe("policy test", () => {
 // =============================================================================
 
 describe("the default human output discloses progressively", () => {
-  it("names no digest, reason code or expansion vocabulary", async () => {
+  // ## Why this asserts LITERAL registered strings (M 0.9.0 step 12 correction)
+  //
+  // The step-11 form matched `/\bscope\.[a-z_]+\b/` and required no hit. That
+  // is a PREFIX pattern, and it would reject a legitimate output: a user may
+  // name a policy rule `scope.my-own-rule`, the renderer prints the rule id
+  // because the reader needs to know which of their rules decided, and the
+  // test would fail on correct behavior.
+  //
+  // The invariant is narrower than the pattern implied: the renderer must
+  // never emit the `reason_codes` field verbatim as SYSTEM copy. So the
+  // assertion compares against the actual registered strings, on a fixture
+  // whose rule ids are PROVEN disjoint from the registry. Without the
+  // disjointness guard the test would still be ambiguous, because a user could
+  // choose a rule id exactly equal to a reason code and a renderer printing
+  // THAT is printing the user's own string.
+  it("the fixture's rule ids are disjoint from the reason-code registry", () => {
+    // Guards the assertion below rather than the product: if someone adds a
+    // rule to BASE_CONFIG named after a reason code, the next test stops
+    // meaning what it says, and this fails first with that explanation.
+    const ruleIds = [...BASE_CONFIG.matchAll(/^\s*- id: (.+)$/gm)].map((m) => (m[1] ?? "").trim());
+    expect(ruleIds.length).toBeGreaterThan(0);
+    for (const id of ruleIds) {
+      expect(
+        REASON_CODES as readonly string[],
+        `fixture rule id ${id} collides with a registered reason code, which makes the progressive-disclosure assertion ambiguous`,
+      ).not.toContain(id);
+    }
+  });
+
+  it("names no reason code, digest or expansion vocabulary", async () => {
     await run(StartCommand, "start");
     const sessionId = await onlySessionId();
     const explain = await run(PolicyExplainCommand, "policy", "explain", "--session", sessionId);
     const test = await run(PolicyTestCommand, "policy", "test", "--path", "src/a.ts");
     for (const text of [explain.stdout, test.stdout]) {
-      expect(text).not.toMatch(/\bscope\.[a-z_]+\b/); // reason-code identifiers
+      // Every registered code, by literal value. Derived from the registry so
+      // a code added later is covered without editing this test.
+      for (const code of REASON_CODES) {
+        expect(text, `human output must not print the reason code ${code}`).not.toContain(code);
+      }
+      expect(text).not.toContain("reason_codes");
       expect(text).not.toContain("initial_authority_digest");
+      expect(text).not.toContain("governing_scope_digest");
       expect(text).not.toContain("ALLOW_ONCE");
       expect(text).not.toContain("EXPAND_SESSION_SCOPE");
     }

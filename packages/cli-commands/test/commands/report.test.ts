@@ -286,6 +286,12 @@ function makeReportFile(overrides: MakeReportFileOverrides = {}): ReportFile {
     // M 0.9.0 step 13. Derived from the report body this fixture just built,
     // since the wrapper schema requires exactly one entry per unique cited
     // rule id and `overrides.results` varies per test.
+    // M 0.9.0 step 12. Derived from the fixture's own input: the wrapper
+    // refines provenance against `report.task` in both directions.
+    task_provenance:
+      reportObject.task === undefined
+        ? ({ source: "none" } as const)
+        : ({ source: "explicit_check_task" } as const),
     rule_provenance: [...new Set(reportObject.results.map((r) => r.id))].sort().map((rule_id) => ({
       kind: "detector_rule",
       rule_id,

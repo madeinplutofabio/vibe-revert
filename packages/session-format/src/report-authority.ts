@@ -22,15 +22,23 @@
 // applications are compared.
 //
 // This is why `AuthorityEvaluationBinding.applied_authority_events` holds
-// `{ sequence, event_digest }` pairs rather than sequence numbers: a sequence
-// identifies a position, and a position cannot tell a reader that the record
-// occupying it has been replaced.
+// `{ sequence, event_digest, application }` records rather than sequence
+// numbers: a sequence identifies a position, and a position cannot tell a
+// reader that the record occupying it has been replaced.
+//
+// M 0.9.0 step 12 added `application`. Expansions and waivers are both applied
+// events, so without the mode a report could not say that the declared scope
+// was widened. See `AppliedAuthorityEventSchema` for why subtracting the
+// waivers a report happens to cite is not a sound substitute.
 
-import type { AppliedAuthorityEvent } from "./authority-decision.js";
+import type { AppliedAuthorityEvent, GroupEvidence } from "./authority-decision.js";
 import { authorityViolationCandidacy } from "./authority-decision.js";
 import { expansionEventDigest } from "./authority-digest.js";
 import type { AllowOnceBinding, AuthorityExpansionEvent } from "./authority-expansion.js";
+import { classificationFromPathCodes } from "./reason-codes.js";
 import type { ReportFile } from "./schemas.js";
+import type { ScopeClassification } from "./scope-contract.js";
+import { worstScopeClassification } from "./scope-contract.js";
 
 /**
  * Every applied authority event in a chain, as the report records them.
@@ -43,10 +51,67 @@ import type { ReportFile } from "./schemas.js";
 export function appliedAuthorityEvents(
   events: readonly AuthorityExpansionEvent[],
 ): readonly AppliedAuthorityEvent[] {
-  return events
-    .filter((event) => event.event.kind === "application")
-    .map((event) => ({ sequence: event.sequence, event_digest: expansionEventDigest(event) }))
-    .sort((a, b) => a.sequence - b.sequence);
+  const applied: AppliedAuthorityEvent[] = [];
+  for (const event of events) {
+    const payload = event.event;
+    if (payload.kind !== "application") continue;
+    applied.push({
+      sequence: event.sequence,
+      event_digest: expansionEventDigest(event),
+      // Read from the record, never inferred. The application record already
+      // states its mode; this copies it so a report can be read without the
+      // chain (M 0.9.0 step 12).
+      application: payload.application,
+    });
+  }
+  return applied.sort((a, b) => a.sequence - b.sequence);
+}
+
+/**
+ * Whether two applied-authority lists are the same, COMPLETE entries compared.
+ *
+ * ONE owner, so the staleness check and the `ALLOW_ONCE` writer's own
+ * report-binding check cannot disagree about what "the same applied authority"
+ * means. The writer had a second inline copy before M 0.9.0 step 12, and a copy
+ * that compares two of three fields is exactly how a weaker check survives a
+ * schema change unnoticed.
+ *
+ * `application` is compared even though `event_digest` already covers the mode.
+ * The field is part of the record's identity as a reader sees it, and a
+ * comparison that skipped it would silently accept a binding whose stored mode
+ * contradicted its own digest rather than reporting that disagreement.
+ */
+export function sameAppliedAuthority(
+  a: readonly AppliedAuthorityEvent[],
+  b: readonly AppliedAuthorityEvent[],
+): boolean {
+  return (
+    a.length === b.length &&
+    a.every((event, index) => {
+      const other = b[index];
+      return (
+        other !== undefined &&
+        event.sequence === other.sequence &&
+        event.event_digest === other.event_digest &&
+        event.application === other.application
+      );
+    })
+  );
+}
+
+/**
+ * How many applied events WIDENED the declared scope.
+ *
+ * Counts `EXPAND_SESSION_SCOPE` only. An `ALLOW_ONCE` clears a recovery
+ * candidate for one contribution and changes no envelope, so counting it here
+ * would let a report claim a widening that never happened.
+ */
+export function appliedWideningCount(binding: {
+  readonly applied_authority_events: readonly AppliedAuthorityEvent[];
+}): number {
+  return binding.applied_authority_events.filter(
+    (event) => event.application === "EXPAND_SESSION_SCOPE",
+  ).length;
 }
 
 /**
@@ -95,19 +160,6 @@ export type ReportAuthorityStaleness =
       readonly missing: readonly AppliedAuthorityEvent[];
     };
 
-function sameApplied(
-  a: readonly AppliedAuthorityEvent[],
-  b: readonly AppliedAuthorityEvent[],
-): boolean {
-  return (
-    a.length === b.length &&
-    a.every(
-      (event, index) =>
-        event.sequence === b[index]?.sequence && event.event_digest === b[index]?.event_digest,
-    )
-  );
-}
-
 /**
  * Compare a report's recorded applied authority against a chain's.
  *
@@ -130,7 +182,7 @@ export function reportAuthorityStaleness(
 
   const recorded = binding.applied_authority_events;
   const actual = appliedAuthorityEvents(events);
-  if (sameApplied(recorded, actual)) return { kind: "current" };
+  if (sameAppliedAuthority(recorded, actual)) return { kind: "current" };
 
   const recordedDigests = new Set(recorded.map((e) => e.event_digest));
   const actualDigests = new Set(actual.map((e) => e.event_digest));
@@ -166,6 +218,67 @@ export function reportChangeGroups(report: ReportFile): ReadonlySet<string> {
   for (const event of report.integrity_events ?? []) {
     if (event.subject.kind !== "change_groups") continue;
     for (const group of event.subject.groups) groups.add(group.change_group_id);
+  }
+  return groups;
+}
+
+/**
+ * Where a stored group sits relative to the envelope, or `undefined` when
+ * nothing classified it.
+ *
+ * M 0.9.0 step 12. The WORST of its aliases, through the one severity table,
+ * so a rendered report and the evaluation it renders cannot disagree about
+ * which classification governs a rename group.
+ *
+ * ## This is NOT the violation question
+ *
+ * Classification and violation candidacy are orthogonal axes.
+ * `authorityViolationCandidacy` answers whether the authority faulted the
+ * group, and an in-scope deletion of a `deletion_denied` path is faulted while
+ * classifying `within_scope`. A caller that needs one must not read the other,
+ * and a reporter that collapses them would both undercount violations and
+ * mislabel the group it did count.
+ *
+ * `undefined` is the no-bound-scope answer, carried through from
+ * `classificationFromPathCodes` rather than defaulted: a group on a
+ * policy-only session was not classified, and saying `within_scope` would
+ * assert an envelope that was never declared.
+ */
+export function groupClassification(group: GroupEvidence): ScopeClassification | undefined {
+  const perPath: ScopeClassification[] = [];
+  for (const path of group.paths) {
+    const classification = classificationFromPathCodes(path.reason_codes);
+    if (classification !== undefined) perPath.push(classification);
+  }
+  return perPath.length === 0 ? undefined : worstScopeClassification(perPath);
+}
+
+/**
+ * Every group a report faults and NO waiver has cleared.
+ *
+ * M 0.9.0 step 12. Named `unwaived` rather than `recoverable`, and the
+ * distinction is load-bearing: this is the set still carrying an unresolved
+ * scope violation, which is not the same as the set a rollback command may be
+ * offered for. Whether a group can actually be offered as a recovery candidate
+ * depends on the report being current, on the selector resolving to exactly one
+ * group, and on the alias being safely printable. Those are the renderer's
+ * questions, and answering them in this name would promise something the set
+ * cannot deliver.
+ *
+ * A waived group is excluded here but is NOT thereby accepted: an `ALLOW_ONCE`
+ * clears the recovery candidacy and does not override an independently matched
+ * project-policy decision, so the group's codes still say what the authority
+ * said about it.
+ */
+export function unwaivedScopeViolationGroups(report: ReportFile): ReadonlySet<string> {
+  const groups = new Set<string>();
+  for (const event of report.integrity_events ?? []) {
+    if (event.subject.kind !== "change_groups") continue;
+    for (const group of event.subject.groups) {
+      if (!authorityViolationCandidacy(group)) continue;
+      if (group.waived_by_sequence !== undefined) continue;
+      groups.add(group.change_group_id);
+    }
   }
   return groups;
 }

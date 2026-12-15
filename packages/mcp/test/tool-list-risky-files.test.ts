@@ -104,6 +104,9 @@ function makeReport(
     // The detector is approximated from the rule-id prefix: these are TOOL
     // tests, and no assertion depends on the attribution being exact.
     // M 0.9.0 step 13. Derived from the supplied results.
+    // M 0.9.0 step 12. These fixture report bodies carry no task, and the
+    // wrapper admits `none` exactly then.
+    task_provenance: { source: "none" } as const,
     rule_provenance: [...new Set((opts.results ?? []).map((r) => r.id))].sort().map((rule_id) => ({
       kind: "detector_rule" as const,
       rule_id,

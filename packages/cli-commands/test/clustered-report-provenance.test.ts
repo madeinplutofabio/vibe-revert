@@ -162,6 +162,7 @@ function runFixture(manifests: number, examples: number) {
     runResult,
     sinceMeta: SINCE_META,
     evaluationSource: LIVE_DIFF,
+    taskProvenance: { source: "none" },
     env: FIXED_NOW_ENV,
     writtenAt: FIXED_NOW,
   });

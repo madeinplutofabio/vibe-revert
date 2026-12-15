@@ -1,0 +1,36 @@
+{
+  "files": [
+    {
+      "path": "package.json",
+      "content": "{\n  \"name\": \"scope-fixture\",\n  \"private\": true,\n  \"version\": \"1.0.0\"\n}\n"
+    },
+    {
+      "path": "src/app.ts",
+      "content": "export function app(): string {\n  return \"ok\";\n}\n"
+    },
+    {
+      "path": "src/legacy.ts",
+      "content": "export const LEGACY = true;\n"
+    },
+    {
+      "path": "vendor/lib.ts",
+      "content": "export const VENDOR = 1;\n"
+    },
+    {
+      "path": "docs/notes.txt",
+      "content": "Scope fixture notes.\nThe session declares src as its scope.\n"
+    }
+  ],
+  "git_init": true,
+  "checkpoint": false,
+  "session": {
+    "scope": {
+      "allowed": ["src/**"],
+      "protected": ["vendor/**"],
+      "deletion_denied": ["src/legacy.ts"]
+    },
+    "intent": "add a health endpoint to the app module"
+  },
+  "frameworks": [],
+  "expected_check_exit_code": 0
+}

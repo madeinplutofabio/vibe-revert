@@ -1,0 +1,193 @@
+{
+  "schema_version": "1.1",
+  "kind": "session_bound",
+  "report_id": "sess_01KDVDNA00BZYA8KS027KPF7N4",
+  "since_kind": "session_id",
+  "since_ref": "sess_01KDVDNA00BZYA8KS027KPF7N4",
+  "since_resolved_sha": "0000000000000000000000000000000000000000",
+  "source_contribution_sha256": "8c035c06c615979c42a52f425a279f5e6d3fbe57da2b84218b2ec791b1f69bd5",
+  "written_at": "2026-01-01T00:00:00Z",
+  "report": {
+    "schema_version": "1.0",
+    "session_id": "sess_01KDVDNA00BZYA8KS027KPF7N4",
+    "started_at": "2026-01-01T00:00:00Z",
+    "ended_at": "2026-01-01T00:00:00Z",
+    "detected_frameworks": [],
+    "task": "add a health endpoint to the app module",
+    "checkpoint_id": "cp_01KDVDNA00HMDCQ95QZSDQBCYC",
+    "risk_level": "low",
+    "changed_files": [
+      {
+        "path": "docs/notes.txt",
+        "status": "modified",
+        "risk_tags": [],
+        "risk_level": "low"
+      },
+      {
+        "path": "src/app.ts",
+        "status": "modified",
+        "risk_tags": [],
+        "risk_level": "low"
+      },
+      {
+        "path": "src/legacy.ts",
+        "status": "deleted",
+        "risk_tags": [],
+        "risk_level": "low"
+      },
+      {
+        "path": "vendor/lib.ts",
+        "status": "modified",
+        "risk_tags": [],
+        "risk_level": "low"
+      }
+    ],
+    "results": [],
+    "rollback_available": true
+  },
+  "rule_provenance": [],
+  "task_provenance": {
+    "source": "session_intent",
+    "session_intent": {
+      "channel": "cli",
+      "text": "add a health endpoint to the app module"
+    }
+  },
+  "integrity_events": [
+    {
+      "report_id": "sess_01KDVDNA00BZYA8KS027KPF7N4",
+      "source_contribution_sha256": "8c035c06c615979c42a52f425a279f5e6d3fbe57da2b84218b2ec791b1f69bd5",
+      "initial_authority_digest": "f9cf53f555ee23a7c17c1b0717355c3c107dfc246e51fd9af1c721de2e7a6011",
+      "governing_scope_digest": "cee4263b4bc9f1879712bb7e38b41bae59ea53ea97b1379a831e8ad7799fd809",
+      "evaluated_at": "2026-01-01T00:00:00Z",
+      "capability_timing": "post_write",
+      "enforcement_effect": "detected_after_write",
+      "reason_codes": [
+        "scope.deletion_denied_path",
+        "scope.path_within_declared_scope"
+      ],
+      "subject": {
+        "kind": "change_groups",
+        "groups": [
+          {
+            "change_group_id": "cg_497ff29f1ed2641e959310fcc596066f484a0aac036a77eb2dceb3dc8c838e76",
+            "paths": [
+              {
+                "path": "src/legacy.ts",
+                "reason_codes": [
+                  "scope.deletion_denied_path",
+                  "scope.path_within_declared_scope"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "outcome": {
+        "kind": "no_policy_configured"
+      },
+      "findings": []
+    },
+    {
+      "report_id": "sess_01KDVDNA00BZYA8KS027KPF7N4",
+      "source_contribution_sha256": "8c035c06c615979c42a52f425a279f5e6d3fbe57da2b84218b2ec791b1f69bd5",
+      "initial_authority_digest": "f9cf53f555ee23a7c17c1b0717355c3c107dfc246e51fd9af1c721de2e7a6011",
+      "governing_scope_digest": "cee4263b4bc9f1879712bb7e38b41bae59ea53ea97b1379a831e8ad7799fd809",
+      "evaluated_at": "2026-01-01T00:00:00Z",
+      "capability_timing": "post_write",
+      "enforcement_effect": "detected_after_write",
+      "reason_codes": [
+        "scope.path_outside_declared_scope"
+      ],
+      "subject": {
+        "kind": "change_groups",
+        "groups": [
+          {
+            "change_group_id": "cg_db5f1f1e97ac9c04476a61450fb3af9909bcdf15c32eddb9113c5a3bf057e050",
+            "paths": [
+              {
+                "path": "docs/notes.txt",
+                "reason_codes": [
+                  "scope.path_outside_declared_scope"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "outcome": {
+        "kind": "no_policy_configured"
+      },
+      "findings": []
+    },
+    {
+      "report_id": "sess_01KDVDNA00BZYA8KS027KPF7N4",
+      "source_contribution_sha256": "8c035c06c615979c42a52f425a279f5e6d3fbe57da2b84218b2ec791b1f69bd5",
+      "initial_authority_digest": "f9cf53f555ee23a7c17c1b0717355c3c107dfc246e51fd9af1c721de2e7a6011",
+      "governing_scope_digest": "cee4263b4bc9f1879712bb7e38b41bae59ea53ea97b1379a831e8ad7799fd809",
+      "evaluated_at": "2026-01-01T00:00:00Z",
+      "capability_timing": "post_write",
+      "enforcement_effect": "detected_after_write",
+      "reason_codes": [
+        "scope.path_protected"
+      ],
+      "subject": {
+        "kind": "change_groups",
+        "groups": [
+          {
+            "change_group_id": "cg_fe218c22d64a74887157aad6a506a1d4a2edfb09a972be8cbf132ca640e3af0c",
+            "paths": [
+              {
+                "path": "vendor/lib.ts",
+                "reason_codes": [
+                  "scope.path_protected"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "outcome": {
+        "kind": "no_policy_configured"
+      },
+      "findings": []
+    },
+    {
+      "report_id": "sess_01KDVDNA00BZYA8KS027KPF7N4",
+      "source_contribution_sha256": "8c035c06c615979c42a52f425a279f5e6d3fbe57da2b84218b2ec791b1f69bd5",
+      "initial_authority_digest": "f9cf53f555ee23a7c17c1b0717355c3c107dfc246e51fd9af1c721de2e7a6011",
+      "governing_scope_digest": "cee4263b4bc9f1879712bb7e38b41bae59ea53ea97b1379a831e8ad7799fd809",
+      "evaluated_at": "2026-01-01T00:00:00Z",
+      "capability_timing": "post_write",
+      "enforcement_effect": "detected_after_write",
+      "reason_codes": [
+        "scope.path_within_declared_scope"
+      ],
+      "subject": {
+        "kind": "change_groups",
+        "groups": [
+          {
+            "change_group_id": "cg_dde7d3811aa00255a8713f64a763fa320d4c23d261e49a68b2114f94689ab619",
+            "paths": [
+              {
+                "path": "src/app.ts",
+                "reason_codes": [
+                  "scope.path_within_declared_scope"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "outcome": {
+        "kind": "no_policy_configured"
+      },
+      "findings": []
+    }
+  ],
+  "authority_evaluation_binding": {
+    "initial_authority_digest": "f9cf53f555ee23a7c17c1b0717355c3c107dfc246e51fd9af1c721de2e7a6011",
+    "governing_scope_digest": "cee4263b4bc9f1879712bb7e38b41bae59ea53ea97b1379a831e8ad7799fd809",
+    "applied_authority_events": []
+  }
+}

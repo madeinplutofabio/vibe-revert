@@ -53,7 +53,8 @@
 
 import { z } from "zod";
 import { isSortedUniqueStringArray } from "./atoms.js";
-import { SCOPE_CONSTRAINT_FIELDS } from "./scope-contract.js";
+import type { ScopeClassification } from "./scope-contract.js";
+import { SCOPE_CONSTRAINT_FIELDS, worstScopeClassification } from "./scope-contract.js";
 
 // =============================================================================
 // The registry
@@ -84,6 +85,95 @@ export const REASON_CODES = [
 
 export const ReasonCodeSchema = z.enum(REASON_CODES);
 export type ReasonCode = z.infer<typeof ReasonCodeSchema>;
+
+// =============================================================================
+// Carrier: WHERE a code may be stored
+// =============================================================================
+//
+// M 0.9.0 step 12. Before this, both reason-code positions in a persisted
+// report accepted the whole registry, so a path could carry
+// `expansion.cli_denied` and a schema-valid report could say something no
+// renderer and no consumer could explain. Subtracting the inadmissible codes in
+// the RENDERER would not have fixed that: it would have left the artifact able
+// to state it and only the presentation unable to read it.
+//
+// So each code declares its NARROWEST carrier, and the two stored positions
+// derive their domains from this one table. A code added to the registry
+// without a carrier fails the build, and a code whose carrier moves moves both
+// domains at once.
+
+/**
+ * Where one reason code may be stored.
+ *
+ *   - `path`: on one alias of a change group, in `PathEvidence.reason_codes`.
+ *     Also admissible at event level, because an event summarizes its paths.
+ *   - `event`: at event level ONLY. A budget is not a property of a path, and
+ *     a rule match is not either: both describe the subject as a whole, and
+ *     storing one per alias would be a claim about the wrong thing.
+ *   - `expansion_outcome`: on an expansion DECISION record, which is a
+ *     different artifact family. Never inside a report.
+ */
+export type ReasonCodeCarrier = "path" | "event" | "expansion_outcome";
+
+/**
+ * The narrowest carrier of every code.
+ *
+ * NARROWEST, not "every position it may appear in": a `path` code is
+ * admissible at event level too, and that widening is DERIVED below rather
+ * than restated here. One fact per code, so the two domains cannot drift.
+ */
+export const REASON_CODE_CARRIER: Readonly<Record<ReasonCode, ReasonCodeCarrier>> = {
+  "expansion.cli_allowed": "expansion_outcome",
+  "expansion.cli_denied": "expansion_outcome",
+  "policy.not_evaluable_without_scope": "event",
+  "policy.rule_matched": "event",
+  "scope.budget_change_groups_exceeded": "event",
+  "scope.budget_files_exceeded": "event",
+  "scope.deletion_denied_path": "path",
+  "scope.deletion_limit_exceeded": "event",
+  "scope.path_denied": "path",
+  "scope.path_outside_declared_scope": "path",
+  "scope.path_protected": "path",
+  "scope.path_unclassified": "path",
+  "scope.path_within_declared_scope": "path",
+};
+
+function codesWithCarrier(carrier: ReasonCodeCarrier): readonly ReasonCode[] {
+  return REASON_CODES.filter((code) => REASON_CODE_CARRIER[code] === carrier);
+}
+
+/**
+ * The codes `PathEvidence.reason_codes` admits. Six.
+ *
+ * The five classification codes plus `scope.deletion_denied_path`. That last
+ * one is why this set is not simply "the classification codes": a deletion
+ * denial is a per-path fact on an ORTHOGONAL axis to classification, so it is
+ * stored per path and deliberately ignored by
+ * `classificationFromPathCodes`.
+ */
+export const PATH_EVIDENCE_REASON_CODES: readonly ReasonCode[] = codesWithCarrier("path");
+
+/**
+ * The codes that may appear at event level and NOWHERE narrower. Five.
+ *
+ * Exported for the partition assertion rather than for a consumer: the
+ * admissible event domain is the union below, not this set.
+ */
+export const EVENT_ONLY_REASON_CODES: readonly ReasonCode[] = codesWithCarrier("event");
+
+/**
+ * The codes `IntegrityEvent.reason_codes` admits. Eleven.
+ *
+ * A UNION, not a third list: an event summarizes its paths, so every path code
+ * is admissible here, and the event-only codes are admissible here and nowhere
+ * else. `PATH_EVIDENCE_REASON_CODES` is therefore a strict SUBSET of this, and
+ * a test asserts both the 6/5/2 carrier partition of the registry and that
+ * subset relationship. Stating them as unrelated hand-maintained lists is what
+ * this derivation exists to avoid.
+ */
+export const INTEGRITY_EVENT_REASON_CODES: readonly ReasonCode[] = REASON_CODES.filter(
+  (code) => REASON_CODE_CARRIER[code] !== "expansion_outcome",
+);
 
 /**
  * A non-empty, sorted, deduped code list.
@@ -119,6 +209,93 @@ export const sortedUniqueReasonCodes = z.array(ReasonCodeSchema).refine(isSorted
   message: "must be sorted ascending and contain no duplicates",
 });
 
+function carrierBoundedCodes(
+  admissible: readonly ReasonCode[],
+  position: string,
+): z.ZodType<readonly ReasonCode[]> {
+  const allowed = new Set<ReasonCode>(admissible);
+  return z
+    .array(ReasonCodeSchema)
+    .refine(isSortedUniqueStringArray, {
+      message: "must be sorted ascending and contain no duplicates",
+    })
+    .refine((codes) => codes.every((code) => allowed.has(code)), {
+      message: `${position} admits only these reason codes: ${admissible.join(", ")}`,
+    });
+}
+
+/**
+ * A code list admissible on ONE PATH. MAY be empty.
+ *
+ * Empty is the honest representation of a session with no bound scope, and of
+ * a policy-only session where nothing classified the path. See
+ * `sortedUniqueReasonCodes` for why emptiness is not refined per outcome.
+ */
+export const sortedUniquePathEvidenceCodes = carrierBoundedCodes(
+  PATH_EVIDENCE_REASON_CODES,
+  "path evidence",
+);
+
+/** A code list admissible at EVENT level. MAY be empty, for the same reason. */
+export const sortedUniqueIntegrityEventCodes = carrierBoundedCodes(
+  INTEGRITY_EVENT_REASON_CODES,
+  "an integrity event",
+);
+
+// =============================================================================
+// Classification, recovered from stored path codes
+// =============================================================================
+
+/**
+ * The classification one path's stored codes describe, or `undefined` when
+ * nothing classified it.
+ *
+ * `PathEvidence` deliberately does not store the classification, because it is
+ * a total function of these codes and a second serialization of one fact is a
+ * chance for the two to disagree. This is that function, with ONE owner, so a
+ * reporter and the evaluator cannot answer differently.
+ *
+ * ## `scope.deletion_denied_path` is IGNORED, deliberately
+ *
+ * Classification and violation candidacy are different axes, and conflating
+ * them was the sharpest defect the step-12 design review caught. An in-scope
+ * deletion of a `deletion_denied` path classifies `within_scope` on this axis
+ * and is nonetheless a scope violation on the other one, which
+ * `authorityViolationCandidacy` answers. A deletion denial is not evidence
+ * about where a path sits in the envelope, so it contributes nothing here.
+ *
+ * `undefined` rather than a `within_scope` default: with no bound scope the
+ * evaluator emits no classification code at all, and defaulting would assert
+ * the path was declared in scope when nothing declared anything.
+ */
+export function classificationFromPathCodes(
+  codes: readonly ReasonCode[],
+): ScopeClassification | undefined {
+  const classifications: ScopeClassification[] = [];
+  for (const code of codes) {
+    switch (code) {
+      case "scope.path_protected":
+        classifications.push("protected");
+        break;
+      case "scope.path_denied":
+      case "scope.path_outside_declared_scope":
+        classifications.push("outside_scope");
+        break;
+      case "scope.path_unclassified":
+        classifications.push("unclassified");
+        break;
+      case "scope.path_within_declared_scope":
+        classifications.push("within_scope");
+        break;
+      default:
+        // Every other code is either orthogonal to the envelope
+        // (`scope.deletion_denied_path`) or inadmissible on a path at all.
+        break;
+    }
+  }
+  return classifications.length === 0 ? undefined : worstScopeClassification(classifications);
+}
+
 /**
  * `policy.not_evaluable_without_scope`, named as a constant because it carries
  * a rule rather than just a label: a scope-dependent predicate evaluated with
@@ -143,10 +320,15 @@ export const NOT_EVALUABLE_WITHOUT_SCOPE: ReasonCode = "policy.not_evaluable_wit
  * authenticates whoever invoked the command, and they say ALLOWED and DENIED
  * rather than approved and refused: approval terminology belonged to the record
  * that was removed. See `DecisionSourceSchema`.
+ *
+ * M 0.9.0 step 12 moved this from a NAMESPACE filter to the carrier table, so
+ * all three stored domains come from one declaration instead of two unrelated
+ * derivations. The namespace property is still true and is asserted as a
+ * cross-check rather than relied on: a code could be named outside the
+ * `expansion.` namespace and still belong to a decision record, and the
+ * carrier is the fact that matters.
  */
-export const EXPANSION_OUTCOME_CODES: readonly ReasonCode[] = REASON_CODES.filter((code) =>
-  code.startsWith("expansion."),
-);
+export const EXPANSION_OUTCOME_CODES: readonly ReasonCode[] = codesWithCarrier("expansion_outcome");
 
 // =============================================================================
 // Coverage, WITHOUT claiming a one-to-one mapping

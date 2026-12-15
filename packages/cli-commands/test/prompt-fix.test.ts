@@ -205,6 +205,8 @@ function makeReportFileJson(opts: {
     },
     // M 0.9.0 step 13. Derived from `results`, which these builders vary by a
     // flag, so a hardcoded array would be invalid for one branch.
+    // M 0.9.0 step 12. These fixtures carry no task.
+    task_provenance: { source: "none" } as const,
     rule_provenance: [...new Set(results.map((r) => r.id))].sort().map((rule_id) => ({
       kind: "detector_rule",
       rule_id,

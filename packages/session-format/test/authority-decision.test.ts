@@ -319,6 +319,9 @@ describe("the report wrapper binds its events", () => {
       written_at: NOW,
       report: INNER_REPORT,
       rule_provenance: [],
+      // M 0.9.0 step 12. This wrapper carries no task, and the schema
+      // admits `none` exactly then.
+      task_provenance: { source: "none" },
       integrity_events: [event()],
       // M 0.9.0 step 10b: present IFF `integrity_events` is, so a report that
       // was evaluated can always say what it was evaluated against.
@@ -379,7 +382,7 @@ describe("the report wrapper binds its events", () => {
     expect(ReportFileSchema.safeParse(wrapper({ integrity_events: [waived] })).success).toBe(false);
   });
 
-  it("accepts a waived_by_sequence that names an applied event", () => {
+  it("accepts a waived_by_sequence that names an applied ALLOW_ONCE", () => {
     const waived = event({
       subject: {
         kind: "change_groups",
@@ -398,7 +401,12 @@ describe("the report wrapper binds its events", () => {
           integrity_events: [waived],
           authority_evaluation_binding: {
             initial_authority_digest: DIGEST,
-            applied_authority_events: [{ sequence: 3, event_digest: "a".repeat(64) }],
+            // M 0.9.0 step 12 strengthened this refine from "names an applied
+            // event" to "names an applied ALLOW_ONCE". An expansion waives
+            // nothing, so a group citing one would point at the wrong record.
+            applied_authority_events: [
+              { sequence: 3, event_digest: "a".repeat(64), application: "ALLOW_ONCE" },
+            ],
           },
         }),
       ).success,
@@ -427,7 +435,12 @@ describe("the report wrapper binds its events", () => {
           integrity_events: [waived],
           authority_evaluation_binding: {
             initial_authority_digest: DIGEST,
-            applied_authority_events: [{ sequence: 3, event_digest: "a".repeat(64) }],
+            // M 0.9.0 step 12 strengthened this refine from "names an applied
+            // event" to "names an applied ALLOW_ONCE". An expansion waives
+            // nothing, so a group citing one would point at the wrong record.
+            applied_authority_events: [
+              { sequence: 3, event_digest: "a".repeat(64), application: "ALLOW_ONCE" },
+            ],
           },
         }),
       ).success,

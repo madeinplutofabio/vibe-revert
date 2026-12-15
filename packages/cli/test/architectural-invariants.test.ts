@@ -3684,17 +3684,42 @@ describe("Architectural invariants -- M G1a Step 2 D99.M @viberevert/mcp boundar
     }
   });
 
-  it("M 0.9.0 step 11: the classification-precedence reduce has exactly ONE implementation", () => {
-    // It had TWO before this step, in `evaluateScope` and in
-    // `classifyChangeGroups`, and the hypothetical-subject builder would have
-    // been a third. Three implementations of a precedence rule is three chances
-    // to disagree about which classification governs a rename group.
-    const source = stripTsComments(readSource("packages/cli-commands/src/scope-evaluator.ts"));
-    const occurrences = source.match(/CLASSIFICATION_SEVERITY\[/g) ?? [];
+  it("M 0.9.0 step 11, corrected in step 12: the classification-severity table has exactly ONE declaration", () => {
+    // The precedence reduce had TWO implementations before step 11, in
+    // `evaluateScope` and in `classifyChangeGroups`, and the
+    // hypothetical-subject builder would have been a third. Step 12 then needed
+    // it in the REPORTERS too, so the table and its reduce moved into
+    // `@viberevert/session-format` beside the classification vocabulary.
+    //
+    // ## Why this asserts a DECLARATION and not an occurrence count
+    //
+    // The step-11 form counted occurrences of `CLASSIFICATION_SEVERITY[` and
+    // required exactly 2. That was wrong in a way that only showed up once a
+    // second package needed the table: any new legitimate IMPORTER, or any
+    // extra read inside the one owner, would fail a test about there being one
+    // owner. Counting uses to prove single ownership is the wrong measurement;
+    // counting DECLARATIONS is the right one, and it does not care how many
+    // call sites exist.
+    const declaration = /(?:^|\n)\s*(?:export\s+)?const\s+CLASSIFICATION_SEVERITY\b/g;
+    const owner = stripTsComments(readSource("packages/session-format/src/scope-contract.ts"));
     expect(
-      occurrences.length,
-      "the protected-beats-outside precedence must live only in `worstClassification` (M 0.9.0 step 11). Route the new call site through it instead of adding a copy.",
-    ).toBe(2);
+      (owner.match(declaration) ?? []).length,
+      "`CLASSIFICATION_SEVERITY` must be declared exactly once, in scope-contract.ts beside the vocabulary it orders.",
+    ).toBe(1);
+
+    // And nowhere else. Enumerated rather than globbed so a new package has to
+    // be added here deliberately, with the reason stated.
+    for (const path of [
+      "packages/cli-commands/src/scope-evaluator.ts",
+      "packages/reporters/src/authority-section.ts",
+      "packages/reporters/src/terminal.ts",
+      "packages/reporters/src/markdown.ts",
+    ]) {
+      expect(
+        (stripTsComments(readSource(path)).match(declaration) ?? []).length,
+        `${path} must not declare its own severity table: import \`worstScopeClassification\` instead (M 0.9.0 step 12).`,
+      ).toBe(0);
+    }
   });
 
   // ===========================================================================

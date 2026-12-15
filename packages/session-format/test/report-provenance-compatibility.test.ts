@@ -101,6 +101,12 @@ describe("the any-version reader normalizes 1.0 upward", () => {
     const real1_1 = {
       ...legacy,
       schema_version: REPORT_FILE_SCHEMA_VERSION,
+      // M 0.9.0 step 12. The committed 0.8.0 fixture DOES carry a task, so
+      // `none` is refused here and that refusal is the biconditional working:
+      // a report with a task must say where it came from. On a synthetic 1.1
+      // wrapper built from a legacy body, the honest source is the
+      // check-time one, because no stored intent travels with it.
+      task_provenance: { source: "explicit_check_task" } as const,
       rule_provenance: ruleIds.map((rule_id) => ({
         kind: "detector_rule" as const,
         rule_id,
@@ -153,6 +159,7 @@ describe("rule_provenance coverage is exact in both directions", () => {
   const as1_1 = (provenance: unknown) => ({
     ...legacy,
     schema_version: REPORT_FILE_SCHEMA_VERSION,
+    task_provenance: { source: "explicit_check_task" },
     rule_provenance: provenance,
   });
 

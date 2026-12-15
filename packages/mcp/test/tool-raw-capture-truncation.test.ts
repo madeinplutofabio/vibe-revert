@@ -99,8 +99,11 @@ describe("explain_diff D99.W: stdoutTruncated -> MCP_COMMAND_OUTPUT_TOO_LARGE", 
     const validReport = {
       // The WRAPPER version. M 0.9.0 step 13 bumped it to 1.1 and added the
       // required rule_provenance array; the inner body below is unchanged.
+      // M 0.9.0 step 12 added a second required field, `task_provenance`.
       schema_version: "1.1" as const,
       rule_provenance: [],
+      // This body carries no task, and the wrapper admits `none` exactly then.
+      task_provenance: { source: "none" } as const,
       kind: "ad_hoc" as const,
       report_id: "rpt_01ABCDEFGHJKMNPQRSTVWXYZ12",
       since_kind: "git_ref" as const,
@@ -183,9 +186,11 @@ describe("list_risky_files D99.W: stdoutTruncated -> MCP_COMMAND_OUTPUT_TOO_LARG
 
 describe("stderr-only truncation does NOT fail any tool", () => {
   const validReport = {
-    // Wrapper at 1.1 with its required provenance array; inner body unchanged.
+    // Wrapper at 1.1 with its two required provenance fields; inner body
+    // unchanged. `task_provenance` arrived with M 0.9.0 step 12.
     schema_version: "1.1" as const,
     rule_provenance: [],
+    task_provenance: { source: "none" } as const,
     kind: "ad_hoc" as const,
     report_id: "rpt_01ABCDEFGHJKMNPQRSTVWXYZ12",
     since_kind: "git_ref" as const,

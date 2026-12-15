@@ -79,6 +79,9 @@ function makeReportFile(opts: {
     // "1.0", which M 0.9.0 step 13 did not touch: only the wrapper bumped.
     schema_version: "1.1",
     rule_provenance: [],
+    // M 0.9.0 step 12. These fixtures carry no task, so `none` is the only
+    // provenance the schema admits for them.
+    task_provenance: { source: "none" },
     kind: opts.kind,
     report_id: opts.reportId,
     since_kind: opts.sinceKind,
@@ -421,7 +424,10 @@ describe("resolveReportPaths — legacy 1.0 wrapper compatibility", () => {
       kind: "session_bound",
       sinceKind: "session_id",
     }) as Record<string, unknown>;
-    const { rule_provenance: _dropped, ...rest } = current;
+    // M 0.9.0 step 12 added a second required 1.1 field, so the legacy shape
+    // drops BOTH. A "1.0" report still carrying `task_provenance` would be a
+    // shape no released writer ever produced.
+    const { rule_provenance: _dropped, task_provenance: _alsoDropped, ...rest } = current;
     const legacy = { ...rest, schema_version: "1.0" };
     const abs = join(dir, "report.json");
     await writeFile(abs, `${JSON.stringify(legacy, null, 2)}\n`, "utf8");

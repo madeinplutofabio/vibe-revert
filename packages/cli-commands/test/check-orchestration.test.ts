@@ -462,12 +462,26 @@ const FIXED_NOW_ENV = { [VIBEREVERT_TEST_FIXED_NOW]: FIXED_NOW };
  */
 const LIVE_DIFF = { kind: "live_diff" } as const;
 
+/**
+ * Task provenance for a fixture with NO task at all (M 0.9.0 step 12).
+ *
+ * Stated per call rather than defaulted, because the schema refines provenance
+ * against `report.task` in both directions: `none` holds exactly when the task
+ * and the stored intent are both absent. A fixture that supplies a task has to
+ * say so, which is what makes these constants assertions rather than filler.
+ */
+const NO_TASK_PROVENANCE = { source: "none" } as const;
+
+/** Provenance for a fixture whose task was given explicitly at check time. */
+const EXPLICIT_TASK_PROVENANCE = { source: "explicit_check_task" } as const;
+
 /** A valid lowercase 64-hex digest, shaped like a real contribution digest. */
 const CONTRIBUTION_DIGEST = "a".repeat(64);
 
 describe("buildReportFile: the evaluation source governs the report binding", () => {
   it("writes source_contribution_sha256 from the verified_contribution arm", () => {
     const file = buildReportFile({
+      taskProvenance: NO_TASK_PROVENANCE,
       ctx: makeCtx(),
       raw: { entries: [] },
       runResult: makeRunResult(),
@@ -481,6 +495,7 @@ describe("buildReportFile: the evaluation source governs the report binding", ()
 
   it("omits the key entirely on the live_diff arm, rather than writing undefined", () => {
     const file = buildReportFile({
+      taskProvenance: NO_TASK_PROVENANCE,
       ctx: makeCtx(),
       raw: { entries: [] },
       runResult: makeRunResult(),
@@ -500,6 +515,7 @@ describe("buildReportFile: the evaluation source governs the report binding", ()
     // the verified_contribution arm for a session-bound base. Asserted here so
     // the producer is known not to depend on the schema refine as its guard.
     const file = buildReportFile({
+      taskProvenance: NO_TASK_PROVENANCE,
       ctx: makeCtx(),
       raw: { entries: [] },
       runResult: makeRunResult(),
@@ -516,6 +532,7 @@ describe("buildReportFile: the evaluation source governs the report binding", ()
 describe("buildReportFile", () => {
   it("session_bound happy path: report_id === report.session_id === sess_id", () => {
     const file = buildReportFile({
+      taskProvenance: NO_TASK_PROVENANCE,
       ctx: makeCtx(),
       raw: { entries: [] },
       runResult: makeRunResult(),
@@ -532,6 +549,7 @@ describe("buildReportFile", () => {
 
   it("ad_hoc happy path: report_id === report.session_id === rpt_id", () => {
     const file = buildReportFile({
+      taskProvenance: NO_TASK_PROVENANCE,
       ctx: makeCtx(),
       raw: { entries: [] },
       runResult: makeRunResult(),
@@ -547,6 +565,7 @@ describe("buildReportFile", () => {
 
   it("staged_only: true emitted in output (literal-true semantics)", () => {
     const file = buildReportFile({
+      taskProvenance: NO_TASK_PROVENANCE,
       ctx: makeCtx(),
       raw: { entries: [] },
       runResult: makeRunResult(),
@@ -560,6 +579,7 @@ describe("buildReportFile", () => {
 
   it("staged_only NOT set -> key absent from output (present-iff-true)", () => {
     const file = buildReportFile({
+      taskProvenance: NO_TASK_PROVENANCE,
       ctx: makeCtx(),
       raw: { entries: [] },
       runResult: makeRunResult(),
@@ -574,6 +594,7 @@ describe("buildReportFile", () => {
   it("staged_only + session_bound -> ReportFileSchema.parse throws (D31 refine)", () => {
     expect(() =>
       buildReportFile({
+        taskProvenance: NO_TASK_PROVENANCE,
         ctx: makeCtx(),
         raw: { entries: [] },
         runResult: makeRunResult(),
@@ -587,6 +608,7 @@ describe("buildReportFile", () => {
 
   it("VIBEREVERT_TEST_FIXED_SHA env override applied to since_resolved_sha", () => {
     const file = buildReportFile({
+      taskProvenance: NO_TASK_PROVENANCE,
       ctx: makeCtx(),
       raw: { entries: [] },
       runResult: makeRunResult(),
@@ -609,6 +631,7 @@ describe("buildReportFile", () => {
     // timestamp upstream and hands the same value to both producers. The env
     // override still governs the clock, in `check`, one level up.
     const file = buildReportFile({
+      taskProvenance: NO_TASK_PROVENANCE,
       ctx: makeCtx(),
       raw: { entries: [] },
       runResult: makeRunResult(),
@@ -625,6 +648,7 @@ describe("buildReportFile", () => {
     // The discriminating case: if the builder still resolved its own clock,
     // these two values would disagree and this would fail.
     const file = buildReportFile({
+      taskProvenance: NO_TASK_PROVENANCE,
       ctx: makeCtx(),
       raw: { entries: [] },
       runResult: makeRunResult(),
@@ -639,6 +663,7 @@ describe("buildReportFile", () => {
 
   it("task drift guard: sinceMeta.task and ctx.task AGREE -> no throw, value used", () => {
     const file = buildReportFile({
+      taskProvenance: EXPLICIT_TASK_PROVENANCE,
       ctx: makeCtx({ task: "do the thing" }),
       raw: { entries: [] },
       runResult: makeRunResult(),
@@ -653,6 +678,7 @@ describe("buildReportFile", () => {
   it("task drift guard: sinceMeta.task and ctx.task DISAGREE -> throws", () => {
     expect(() =>
       buildReportFile({
+        taskProvenance: EXPLICIT_TASK_PROVENANCE,
         ctx: makeCtx({ task: "task A" }),
         raw: { entries: [] },
         runResult: makeRunResult(),
@@ -666,6 +692,7 @@ describe("buildReportFile", () => {
 
   it("task only on sinceMeta -> used", () => {
     const file = buildReportFile({
+      taskProvenance: EXPLICIT_TASK_PROVENANCE,
       ctx: makeCtx(),
       raw: { entries: [] },
       runResult: makeRunResult(),
@@ -679,6 +706,7 @@ describe("buildReportFile", () => {
 
   it("task only on ctx -> used", () => {
     const file = buildReportFile({
+      taskProvenance: EXPLICIT_TASK_PROVENANCE,
       ctx: makeCtx({ task: "from ctx" }),
       raw: { entries: [] },
       runResult: makeRunResult(),
@@ -692,6 +720,7 @@ describe("buildReportFile", () => {
 
   it("task absent from both -> omitted from report (key absent)", () => {
     const file = buildReportFile({
+      taskProvenance: NO_TASK_PROVENANCE,
       ctx: makeCtx(),
       raw: { entries: [] },
       runResult: makeRunResult(),
@@ -709,6 +738,7 @@ describe("buildReportFile", () => {
       ["src/foo.ts", ["zebra", "apple", "apple", "mango"]],
     ]);
     const file = buildReportFile({
+      taskProvenance: NO_TASK_PROVENANCE,
       ctx: makeCtx(),
       raw,
       runResult: makeRunResult({ riskTagsByPath }),
@@ -726,6 +756,7 @@ describe("buildReportFile", () => {
     };
     const riskLevelByPath = new Map<string, RiskLevel>([["src/known.ts", "high"]]);
     const file = buildReportFile({
+      taskProvenance: NO_TASK_PROVENANCE,
       ctx: makeCtx(),
       raw,
       runResult: makeRunResult({ riskLevelByPath }),

@@ -178,6 +178,8 @@ function makeReportFileJson(opts: {
     // M 0.9.0 step 13. Empty because this builder's report carries no
     // findings, which is the correct value: an empty array means "no
     // findings", never "provenance unknown".
+    // M 0.9.0 step 12. This fixture carries no task.
+    task_provenance: { source: "none" } as const,
     rule_provenance: [],
   });
   return JSON.stringify(file);

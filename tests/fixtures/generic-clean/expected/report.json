@@ -17,5 +17,8 @@
     "results": [],
     "rollback_available": false
   },
-  "rule_provenance": []
+  "rule_provenance": [],
+  "task_provenance": {
+    "source": "none"
+  }
 }

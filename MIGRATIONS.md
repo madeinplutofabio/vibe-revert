@@ -398,6 +398,100 @@ set is correct, and it keeps working unchanged. The repair is not widened to
 cover facetless entries in general: an entry claiming `modified` with no facet
 and no worktree-presence change is not that defect, no released producer could
 write one, and it is refused rather than guessed at.
+## 0.9.0: reports say where their task came from
+
+The report wrapper gained a second required field on `1.1`, `task_provenance`:
+
+```json
+"task_provenance": {
+  "source": "session_intent",
+  "session_intent": { "channel": "cli", "text": "add rate limiting" }
+}
+```
+
+`source` is one of three values:
+
+| `source` | What it means |
+|---|---|
+| `session_intent` | The task IS the session's stored intent, verbatim |
+| `explicit_check_task` | The task was given at check time with `--task` |
+| `none` | The report has no task, and the session stored none |
+
+**Why it is required rather than optional.** A report's `task` field could hold
+either of the first two things, and nothing in the artifact told them apart, so
+a report presented a `--task` argument as if it were what the session had been
+asked to do. An optional field would have let a new writer reproduce that
+ambiguity. `docs/project-policy-contract.md` recorded the obligation as owed
+before 0.9.0 ships; this closes it.
+
+When a task was given at check time on a session that HAD stored intent, both
+are recorded: `source` is `explicit_check_task` and `session_intent` carries the
+record anyway, because an override does not rewrite stored intent and a report
+that dropped the record would hide what the session was actually asked for.
+
+**Nothing to do.** 0.9.0 reads a `1.0` report and normalizes
+`task_provenance` to `null`, meaning "this report predates provenance". That is
+deliberately not `{ "source": "none" }`, which would claim no task came from
+anywhere on exactly the legacy reports that carry one. Same treatment as
+`rule_provenance`, for the same reason.
+
+---
+
+## 0.9.0: an applied authority record states whether it widened the scope
+
+`authority_evaluation_binding.applied_authority_events` gained a third field:
+
+```json
+"applied_authority_events": [
+  { "sequence": 3, "event_digest": "...", "application": "ALLOW_ONCE" },
+  { "sequence": 6, "event_digest": "...", "application": "EXPAND_SESSION_SCOPE" }
+]
+```
+
+**Why.** The list holds applied expansions AND applied waivers, because both
+change what an evaluation is judged against and either can make a report stale.
+With only a sequence and a digest, a reader could not tell the two apart, so a
+report could not state that the declared scope had been widened at all.
+
+Subtracting the waivers was not an available workaround. A waiver surfaces in a
+report only through a group's `waived_by_sequence`, and an `ALLOW_ONCE` covering
+change groups that are absent from a given report leaves no trace in that
+report. The cited sequences are therefore a lower bound, and
+`length - waivers` would have overstated the widening count on real artifacts.
+
+**One rule got stricter with it.** A group's `waived_by_sequence` must now name
+an applied `ALLOW_ONCE`, not merely any applied event. The weaker form was all
+the schema could express while the list carried no mode, and it accepted a group
+citing an `EXPAND_SESSION_SCOPE` sequence as the record that waived it. An
+expansion waives nothing, so that citation pointed at the wrong record.
+
+**Nothing to do.** Both fields are inside the unreleased `1.1` report wrapper,
+and no published version wrote the two-field form.
+
+---
+
+## 0.9.0: two reason-code positions narrowed to what they can explain
+
+A report stores reason codes in two places, and both accepted the whole
+13-code registry. They now accept only the codes whose carrier matches:
+
+| Position | Admits | Count |
+|---|---|---:|
+| `PathEvidence.reason_codes` | codes that describe one path | 6 |
+| `IntegrityEvent.reason_codes` | those, plus the event-level ones | 11 |
+
+So a path can no longer carry `scope.budget_files_exceeded` (a budget is not a
+property of one alias) or `expansion.cli_allowed` (an expansion outcome belongs
+to a decision record in another artifact family).
+
+Empty lists stay valid in both positions. Emptiness means "no bound scope" or
+"a policy-only evaluation", which is a different statement from a narrowed
+domain, and narrowing the domain must not narrow the cardinality.
+
+**Nothing to do** unless you WROTE a report programmatically and put a code in
+a position it did not belong in. No VibeRevert version ever produced one: the
+evaluator emits exactly the six path codes per alias and keeps the three budget
+codes on budget events.
 
 ---
 

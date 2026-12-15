@@ -84,6 +84,10 @@
 
 import type { ChangedFile, CheckResult, Evidence, ReportFile } from "@viberevert/session-format";
 
+import { violationSummarySentence } from "./authority-copy.js";
+import type { AuthorityGroupRow, AuthorityView } from "./authority-section.js";
+import { buildAuthorityView } from "./authority-section.js";
+import { inlineCode, inlineMarkdown } from "./markdown-escape.js";
 import { applyThreshold } from "./threshold.js";
 import type { RenderInput } from "./types.js";
 
@@ -107,40 +111,19 @@ function statusCode(status: string): string {
 // Escaping + fencing helpers
 // =============================================================================
 
-/**
- * Escape a string for safe inline placement inside a markdown
- * paragraph, bullet, heading, or emphasis context. Handles:
- *   - Newlines → space (prevents paragraph splits + block-level
- *     re-parsing on subsequent lines).
- *   - Backslash → `\\` (MUST be escaped first; later escapes add
- *     backslashes that must not be doubled).
- *   - Backtick, asterisk, underscore, brackets → backslash-prefixed
- *     (prevents inline code, emphasis, and link formation).
- *   - `<` / `>` → HTML entities (prevents raw-HTML injection per
- *     the no-HTML D45 lock).
- *
- * Known limitation: does NOT escape leading block-level characters
- * (`#`, `-`, `>`, `+`, `1.`, etc.). When the escaped value is
- * placed mid-line (e.g., after `**Label:**`), this is fine — block
- * constructs only trigger at line start. The message paragraph is
- * the one place where escaped content sits at start-of-line; no
- * current M C detector produces messages beginning with block-level
- * chars, so the risk is accepted and documented. If future detectors
- * produce such messages, extend this helper or wrap the message in
- * a list/blockquote.
- */
-function inlineMarkdown(text: string): string {
-  return text
-    .replace(/\r?\n/g, " ")
-    .replace(/\\/g, "\\\\")
-    .replace(/`/g, "\\`")
-    .replace(/\*/g, "\\*")
-    .replace(/_/g, "\\_")
-    .replace(/\[/g, "\\[")
-    .replace(/\]/g, "\\]")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
+// `inlineMarkdown` was DEFINED HERE, byte-identical to the copy in
+// `markdown-escape.ts`, which is the one owner. That module's header recorded
+// the consolidation as deliberately incomplete: the receipt renderers moved to
+// it in M 0.8.0 step 12 and this one was left behind as "a mechanical
+// follow-up, not part of that rung".
+//
+// M 0.9.0 step 12 is the rung that needed it. Adding an authority section to
+// BOTH renderers with two copies of one escaping rule in play is the exact
+// shape the shared module exists to prevent: a fix lands in one copy, the
+// other keeps emitting the unsafe output, and nothing fails.
+//
+// The imported function is byte-identical to the one it replaces, so no
+// markdown golden moves.
 
 /**
  * Return the length of the longest run of backtick characters in
@@ -329,6 +312,142 @@ function buildChangedFilesSection(changedFiles: readonly ChangedFile[]): string[
 }
 
 // =============================================================================
+// The authority section (M 0.9.0 step 12)
+// =============================================================================
+//
+// Same facts as the terminal section, through `buildAuthorityView`. Only the
+// layout and the escaping differ. A path goes through `inlineCode`, never
+// `inlineMarkdown` composed with it: code-span content does not honor
+// backslash escapes per CommonMark section 6.1, so composing them would render
+// the escapes as literal text.
+
+function buildAuthorityRowBullets(row: AuthorityGroupRow): string[] {
+  const state = !row.faulted
+    ? "not a violation"
+    : row.waivedBy === undefined
+      ? "unresolved"
+      : "cleared by a waiver";
+  const lines: string[] = [
+    // A colon, not the em dash the changed-files bullets use. That separator
+    // predates this section and migrating it would rewrite every Markdown
+    // golden in the repository, so it is left alone and tracked separately;
+    // this bullet is new and does not need to inherit it.
+    `- ${inlineCode(row.changeGroupId)}: ${inlineMarkdown(state)}`,
+    `  - Paths: ${row.paths.map(inlineCode).join(", ")}`,
+    `  - Standing: ${inlineMarkdown(row.classificationText)}`,
+    `  - Policy: ${inlineMarkdown(row.outcomeText)}`,
+  ];
+  if (row.eligibleRuleIds.length > 0) {
+    lines.push(`  - Signals: ${row.eligibleRuleIds.map(inlineCode).join(", ")}`);
+  }
+  if (row.contextOnlyRuleIds.length > 0) {
+    lines.push(`  - Context only: ${row.contextOnlyRuleIds.map(inlineCode).join(", ")}`);
+  }
+  return lines;
+}
+
+function buildAuthoritySection(view: AuthorityView): string[] {
+  const lines: string[] = ["## Authority", ""];
+  lines.push(`- **Scope:** ${view.scopeDeclared ? "declared" : "not declared"}`);
+  lines.push(`- **Change groups evaluated:** ${view.groupCount}`);
+  // The widening and waiver SENTENCES are byte-identical to the terminal
+  // renderer's, not reworded as bullet fields. A test asserts both renderers
+  // state the same facts, and two spellings of one claim is how the two
+  // surfaces come to disagree about what happened.
+  if (view.wideningCount > 0) {
+    const times = view.wideningCount === 1 ? "once" : `${view.wideningCount} times`;
+    lines.push("");
+    lines.push(`The declared scope was widened ${times} during this session.`);
+  }
+  if (view.waiverCount > 0) {
+    const noun = view.waiverCount === 1 ? "waiver" : "waivers";
+    lines.push("");
+    lines.push(`You recorded ${view.waiverCount} ${noun} after the session ended.`);
+  }
+  lines.push("");
+
+  lines.push("### Where the changes sit");
+  lines.push("");
+  const order: readonly [keyof AuthorityView["classificationCounts"], string][] = [
+    ["protected", "in an area you marked as protected"],
+    ["outside_scope", "outside the scope you declared"],
+    ["unclassified", "in an area your scope does not mention"],
+    ["within_scope", "inside the scope you declared"],
+  ];
+  let anyBucket = false;
+  for (const [key, text] of order) {
+    const count = view.classificationCounts[key];
+    if (count === 0) continue;
+    anyBucket = true;
+    lines.push(`- ${count} ${inlineMarkdown(text)}`);
+  }
+  if (view.notClassifiedCount > 0) {
+    anyBucket = true;
+    lines.push(`- ${view.notClassifiedCount} not classified, no scope was declared`);
+  }
+  if (!anyBucket) lines.push("No change groups.");
+  lines.push("");
+
+  // Byte-identical to the terminal renderer's, from the same function: the two
+  // surfaces must not drift, and the sentence names a CONSTRAINT rather than the
+  // scope because a faulted group can sit inside the declared paths.
+  lines.push(violationSummarySentence(view.violationCount));
+  if (view.waivedViolationCount > 0) {
+    // Byte-identical to the terminal renderer's sentence. See the widening
+    // statement above for why.
+    const noun = view.waivedViolationCount === 1 ? "change group" : "change groups";
+    const verb = view.waivedViolationCount === 1 ? "was" : "were";
+    lines.push("");
+    lines.push(`${view.waivedViolationCount} ${noun} ${verb} cleared by a waiver you recorded.`);
+  }
+
+  for (const budget of view.budgets) {
+    lines.push("");
+    lines.push(
+      `Limit ${inlineCode(budget.constraint)}: you allowed ${budget.limit}, the session produced ${budget.actual} across ${budget.contributingGroupCount} change group(s).`,
+    );
+  }
+
+  if (view.rows.length > 0) {
+    lines.push("");
+    lines.push("### Change groups");
+    lines.push("");
+    for (const row of view.rows) {
+      for (const line of buildAuthorityRowBullets(row)) lines.push(line);
+    }
+  }
+  if (view.hiddenRowCount > 0) {
+    lines.push("");
+    lines.push(
+      `... and ${view.hiddenRowCount} more change groups. Use \`--json\` for all of them.`,
+    );
+  }
+
+  const recovery = view.recovery;
+  if (recovery.kind !== "nothing_to_recover") {
+    lines.push("");
+    lines.push("### Suggested next action");
+    lines.push("");
+    if (recovery.kind === "rollback_unavailable") {
+      lines.push("Recovery is not available for this report's base.");
+    } else if (recovery.kind === "not_exact") {
+      lines.push("No exact selector reaches these change groups, so no command is suggested.");
+      lines.push("");
+      lines.push(`Use ${inlineCode("viberevert rollback --dry-run")} and select them by hand.`);
+    } else {
+      // The selectors are proven safe to print unquoted by
+      // `isExactSelector`, so the fenced command is the same string on every
+      // shell. See `authority-selector.ts`.
+      const selectors = recovery.selectors.map((s) => `--only ${s}`).join(" ");
+      for (const line of buildFencedBlock([`viberevert rollback --apply ${selectors}`])) {
+        lines.push(line);
+      }
+    }
+  }
+  return lines;
+}
+
+// =============================================================================
 // renderMarkdown
 // =============================================================================
 
@@ -360,9 +479,19 @@ export function renderMarkdown(input: RenderInput): string {
     buildFindingsSection(file.report.results),
     [""],
     buildChangedFilesSection(file.report.changed_files),
-    [""],
-    [`Generated by VibeRevert v${inlineMarkdown(input.productVersion)}.`],
   ];
+
+  // M 0.9.0 step 12. Conditional for the same reason as the terminal section:
+  // a report with no bound authority gets no heading (release gate 9). Placed
+  // BEFORE the locked footer, which stays last.
+  const view = buildAuthorityView(file);
+  if (view !== undefined) {
+    sections.push([""]);
+    sections.push(buildAuthoritySection(view));
+  }
+
+  sections.push([""]);
+  sections.push([`Generated by VibeRevert v${inlineMarkdown(input.productVersion)}.`]);
 
   return `${sections.flat().join("\n")}\n`;
 }

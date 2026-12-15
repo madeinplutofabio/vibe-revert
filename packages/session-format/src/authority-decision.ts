@@ -100,8 +100,16 @@
 
 import { z } from "zod";
 import { nonBlankString, sha256ObjectRef, sortedUniquePathArray } from "./atoms.js";
+// No cycle: `authority-expansion.ts` does not import this module. The applied
+// event list reuses that module's application vocabulary rather than restating
+// it (M 0.9.0 step 12).
+import { ExpansionApplicationSchema } from "./authority-expansion.js";
 import { PolicyDecisionSchema, ResolvedRuleProvenanceSchema } from "./policy-decision.js";
-import { type ReasonCode, sortedUniqueReasonCodes } from "./reason-codes.js";
+import {
+  type ReasonCode,
+  sortedUniqueIntegrityEventCodes,
+  sortedUniquePathEvidenceCodes,
+} from "./reason-codes.js";
 
 const isoTimestamp = z.iso.datetime({ offset: true, precision: 0 });
 
@@ -186,14 +194,19 @@ export type EventFinding = z.infer<typeof EventFindingSchema>;
  * One alias of a change group, with what the scope said about it.
  *
  * The group's CLASSIFICATION is deliberately not stored. It is a total function
- * of these codes (`scope.path_protected` to protected, `scope.path_denied` and
- * `scope.path_outside_declared_scope` to outside_scope, and so on), so storing
- * it would be a second serialization of one fact. With no bound scope there are
- * no codes, which is the honest representation of "nothing classified it".
+ * of these codes, computed by `classificationFromPathCodes`, which owns that
+ * mapping; storing it here would be a second serialization of one fact. With no
+ * bound scope there are no codes, which is the honest representation of
+ * "nothing classified it".
+ *
+ * M 0.9.0 step 12 narrowed `reason_codes` from the whole registry to the six
+ * codes whose carrier is a path. Before that a schema-valid report could put a
+ * budget code, a rule-match code or an expansion outcome on an individual
+ * alias, and no consumer could explain what it meant.
  */
 export const PathEvidenceSchema = z.strictObject({
   path: nonBlankString,
-  reason_codes: sortedUniqueReasonCodes,
+  reason_codes: sortedUniquePathEvidenceCodes,
 });
 export type PathEvidence = z.infer<typeof PathEvidenceSchema>;
 
@@ -425,8 +438,12 @@ const INTEGRITY_EVENT_SHAPE = {
   /**
    * MAY be empty. See `sortedUniqueReasonCodes` for the measured case that
    * reaches empty, and for why this is not refined per outcome.
+   *
+   * M 0.9.0 step 12 narrowed this to `INTEGRITY_EVENT_REASON_CODES`, the union
+   * of the path codes and the event-only ones. An expansion outcome belongs to
+   * a decision record in another artifact family and was never meaningful here.
    */
-  reason_codes: sortedUniqueReasonCodes,
+  reason_codes: sortedUniqueIntegrityEventCodes,
   subject: EventSubjectSchema,
   outcome: EventOutcomeSchema,
   /** Each raw finding once, with its eligibility and the groups it reached. */
@@ -496,16 +513,36 @@ export type IntegrityEvents = z.infer<typeof IntegrityEventsSchema>;
 // =============================================================================
 
 /**
- * One applied authority event, by POSITION AND CONTENTS.
+ * One applied authority event, by POSITION, CONTENTS AND MODE.
  *
  * M 0.9.0 step 10b. A sequence number identifies a position, not what is in it,
  * so a list of sequences could not detect that a record at a known position had
  * been replaced. The digest supplies the contents, and the sequence is what
  * lets `GroupEvidence.waived_by_sequence` be checked against this list.
+ *
+ * ## Why `application` is stored and not inferred (M 0.9.0 step 12)
+ *
+ * This list holds applied EXPANSIONS and applied WAIVERS together, because both
+ * move what an evaluation is judged against and either can make a report stale.
+ * With only a sequence and a digest, a reader could not tell the two apart, so
+ * a report could not state that the declared scope was widened at all.
+ *
+ * Subtracting the waivers was not an available workaround. Waivers surface only
+ * through `GroupEvidence.waived_by_sequence`, and an `ALLOW_ONCE` that waived
+ * groups absent from THIS report leaves no trace in it, so the cited sequences
+ * are a lower bound. `length - waivers` would therefore have overstated the
+ * widening count on a real artifact.
+ *
+ * Reuses `ExpansionApplicationSchema` rather than adding a parallel enum: this
+ * is the same vocabulary the application record itself carries, and a second
+ * spelling of it could drift. The digest already covers the mode, so this field
+ * adds no integrity guarantee; what it adds is the ability to READ the mode
+ * without holding the chain.
  */
 export const AppliedAuthorityEventSchema = z.strictObject({
   sequence: z.int().positive(),
   event_digest: sha256ObjectRef,
+  application: ExpansionApplicationSchema,
 });
 export type AppliedAuthorityEvent = z.infer<typeof AppliedAuthorityEventSchema>;
 

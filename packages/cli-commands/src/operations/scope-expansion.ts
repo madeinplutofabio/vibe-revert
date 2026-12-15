@@ -72,6 +72,7 @@ import {
   requiredExpansionCode,
   type SessionContributionFile,
   type SessionScopeContract,
+  sameAppliedAuthority,
   waiversForContribution,
 } from "@viberevert/session-format";
 import { resolveNowForCliTimestamp } from "../runtime-env.js";
@@ -551,14 +552,11 @@ async function verifyWaiverReportBytes(args: {
   // has landed since. Requests and denials never make a report stale.
   const actualApplied = appliedAuthorityEvents(ctx.events);
   const recorded = binding.applied_authority_events;
-  const sameApplied =
-    recorded.length === actualApplied.length &&
-    recorded.every(
-      (event, index) =>
-        event.sequence === actualApplied[index]?.sequence &&
-        event.event_digest === actualApplied[index]?.event_digest,
-    );
-  if (!sameApplied) {
+  // M 0.9.0 step 12 routed this through the shared comparison instead of a
+  // second inline copy. The copy compared two of the record's three fields, and
+  // adding `application` to the record would have left it silently weaker than
+  // the staleness check it sits next to.
+  if (!sameAppliedAuthority(recorded, actualApplied)) {
     return {
       ok: false,
       refusal: refuse("report_binding_mismatch", {

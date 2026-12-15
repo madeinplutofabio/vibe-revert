@@ -110,8 +110,8 @@ import type {
   SelectiveRollbackReceipt,
   VerifyCommandRecord,
 } from "@viberevert/session-format";
-
 import type { SelectiveReceiptRenderInput } from "./selective-receipt-types.js";
+import { sanitizeTerminalText } from "./terminal-sanitize.js";
 
 const RULE_HEAVY = "=".repeat(80);
 const RULE_LIGHT = "-".repeat(80);
@@ -160,9 +160,19 @@ function resultLines(results: readonly (DryRunPathResult | ApplyPathResult)[]): 
   if (results.length === 0) return ["(none)", ""];
   const lines: string[] = [];
   for (const result of results) {
-    lines.push(`${token(result.outcome)}  ${result.path}`);
-    lines.push(`  Change group: ${result.change_group_id}`);
-    if (result.reason !== undefined) lines.push(`  Reason: ${result.reason}`);
+    // UNTRUSTED. A path comes from the repository and a reason can embed one, so
+    // both go through the shared sanitizer before interpolation. It is identity
+    // on clean input, which is why every golden here is byte-unchanged, and
+    // omitting it is the defect rather than applying it the cost.
+    //
+    // The change-group id is a derived `cg_<64 hex>` the schema pins, so it
+    // carries nothing to escape; it is sanitized anyway so a reader does not
+    // have to work out which interpolations were judged safe.
+    lines.push(`${token(result.outcome)}  ${sanitizeTerminalText(result.path)}`);
+    lines.push(`  Change group: ${sanitizeTerminalText(result.change_group_id)}`);
+    if (result.reason !== undefined) {
+      lines.push(`  Reason: ${sanitizeTerminalText(result.reason)}`);
+    }
     lines.push("");
   }
   return lines;
