@@ -433,7 +433,11 @@ function buildAuthoritySection(view: AuthorityView): string[] {
     } else if (recovery.kind === "not_exact") {
       lines.push("No exact selector reaches these change groups, so no command is suggested.");
       lines.push("");
-      lines.push(`Use ${inlineCode("viberevert rollback --dry-run")} and select them by hand.`);
+      // See the terminal renderer: the preview is the default, and `--dry-run`
+      // is not an option this command registers.
+      lines.push(
+        `Run ${inlineCode("viberevert rollback")} without ${inlineCode("--apply")} to preview the rollback, then narrow it with the available selectors.`,
+      );
     } else {
       // The selectors are proven safe to print unquoted by
       // `isExactSelector`, so the fenced command is the same string on every

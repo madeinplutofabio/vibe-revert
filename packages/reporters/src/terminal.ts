@@ -392,7 +392,10 @@ function buildAuthorityRecovery(view: AuthorityView): string[] {
       // selector that provably reaches exactly them.
       return [
         "No exact selector reaches these change groups, so no command is suggested.",
-        "Use `viberevert rollback --dry-run` and select them by hand.",
+        // The preview is rollback's DEFAULT, reached by omitting `--apply`.
+        // There is no `--dry-run` option on this command, and recommending one
+        // made a refusal name a next action the CLI rejects.
+        "Run `viberevert rollback` without `--apply` to preview the rollback, then narrow it with the available selectors.",
       ];
     default: {
       const selectors = recovery.selectors.map((s) => `--only ${s}`).join(" ");

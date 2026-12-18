@@ -418,6 +418,23 @@ describe("the printed selector must be provably exact", () => {
     expect(out).not.toContain("viberevert rollback --apply");
   });
 
+  it("REGRESSION: recommends a preview the CLI actually accepts, never --dry-run", () => {
+    // `rollback` registers --apply, --force, --json, --markdown, --only,
+    // --except, --finding and --risk. It has NO --dry-run, so the previous
+    // copy named a next action Clipanion rejects, which is a gate 11 failure:
+    // a refusal has to name an action the user can run.
+    const hostile: Group = {
+      change_group_id: "cg_preview",
+      paths: [{ path: "src/a[1].ts", reason_codes: ["scope.path_outside_declared_scope"] }],
+    };
+    const file = makeReport({ groups: [hostile] });
+    expect(recoveryAssessment(file).kind).toBe("not_exact");
+    const out = terminal(file);
+    expect(out).not.toContain("--dry-run");
+    expect(out).toContain("without `--apply`");
+    expect(out).toContain("narrow it with the available selectors");
+  });
+
   it("refuses an alias that names TWO groups", () => {
     // The allowlist alone does not establish uniqueness: path uniqueness is
     // refined WITHIN a group, and nothing forbids the same alias appearing in
@@ -684,5 +701,20 @@ describe("the two human renderers state the same facts", () => {
     expect(md).toContain("`src/a_b*c.ts`");
     // And no command, because the alias is not an exact selector.
     expect(md).toContain("No exact selector reaches these change groups");
+  });
+
+  it("REGRESSION: recommends a preview the CLI actually accepts, never --dry-run", () => {
+    // The terminal half of this is asserted beside the other `not_exact`
+    // cases. Both renderers carried the same wrong option, so both are pinned:
+    // one renderer corrected alone would make the two reports disagree about
+    // what the user should run.
+    const hostile: Group = {
+      change_group_id: "cg_md_preview",
+      paths: [{ path: "src/a[1].ts", reason_codes: ["scope.path_outside_declared_scope"] }],
+    };
+    const md = markdown(makeReport({ groups: [hostile] }));
+    expect(md).not.toContain("--dry-run");
+    expect(md).toContain("without `--apply`");
+    expect(md).toContain("narrow it with the available selectors");
   });
 });
