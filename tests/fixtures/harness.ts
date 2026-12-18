@@ -45,6 +45,19 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
+import {
+  EXPANSION_CAPABILITIES,
+  type ExpansionCapability,
+  POLICY_CAPABILITIES,
+  type PolicyCapability,
+  SCOPE_CAPABILITIES,
+  type ScopeCapability,
+  SESSION_CAPABILITIES,
+  type SessionCapability,
+  unknownCapabilityKeys,
+  WAIVER_CAPABILITIES,
+  type WaiverCapability,
+} from "./capabilities.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -95,6 +108,74 @@ export interface FixtureSessionScope {
   readonly protected?: readonly string[];
   readonly deletion_denied?: readonly string[];
   readonly max_files?: number;
+  readonly max_change_groups?: number;
+}
+
+/**
+ * A project policy, as a fixture states it (M 0.9.0 step 15).
+ *
+ * Written into `.viberevert.yml` and validated by the real loader, exactly as
+ * the scope is. The eight representative policies release gate 12 requires are
+ * pinned at UNIT level in `project-policy-fixtures.test.ts`; a fixture declares
+ * one representative rule so a golden can pin the Policy subsection's decided
+ * branch, and deliberately does not duplicate that matrix.
+ */
+export interface FixtureProjectPolicyRule {
+  readonly id: string;
+  readonly decision: string;
+  readonly when: Readonly<Record<string, unknown>>;
+}
+
+export interface FixtureProjectPolicy {
+  readonly rules: readonly FixtureProjectPolicyRule[];
+}
+
+/**
+ * An expansion applied WHILE the session is active (M 0.9.0 step 15).
+ *
+ * Runs `scope request` then `scope decide`, both real commands, between `start`
+ * and `end`, so the expansion is applied while the session is ACTIVE. That is
+ * what this capability exists to produce and what its lifecycle test asserts.
+ * What a decision taken after `end` does instead is not claimed here: the
+ * waiver capability below needs report and group binding of its own, so the two
+ * are not one mechanism distinguished only by timing.
+ *
+ * The request digest is NOT declared here. It is captured from the command's
+ * own `--json` output, because a fixture stating a digest would be injecting
+ * the identifier the command exists to produce.
+ */
+export interface FixtureExpansion {
+  readonly allow?: readonly string[];
+  readonly max_files?: number;
+  readonly max_change_groups?: number;
+  /** `allow` permits the request, `deny` refuses it. Default `allow`. */
+  readonly decision?: "allow" | "deny";
+}
+
+/**
+ * A post-session waiver clearing named groups (M 0.9.0 step 15).
+ *
+ * Runs after the FIRST check, because `scope decide --report` needs a report
+ * that exists. The golden therefore pins the SECOND report, which is the only
+ * one that can show a group as cleared.
+ *
+ * Groups are named by PATH, never by `change_group_id`: a group id is a digest
+ * the fixture cannot know, and stating one would inject the identifier the
+ * contribution exists to derive. The harness resolves each path against the
+ * first report and requires EXACTLY ONE matching group, so an ambiguous or
+ * absent path fails the fixture instead of silently waiving the wrong thing.
+ */
+export interface FixtureWaiver {
+  readonly groups_by_path: readonly string[];
+  /**
+   * What the PRE-waiver check is expected to exit with.
+   *
+   * Separate from `FixtureSetup.expected_check_exit_code`, which keeps its
+   * meaning as the check whose report the goldens pin. A waiver fixture exists
+   * because the first check found a violation, so a non-zero first check is the
+   * normal case and must not be read as a harness failure.
+   */
+  readonly expected_first_check_exit_code: 0 | 2;
 }
 
 /**
@@ -116,7 +197,38 @@ export interface FixtureSessionScope {
 export interface FixtureSession {
   readonly scope: FixtureSessionScope;
   readonly intent?: string;
+  readonly policy?: FixtureProjectPolicy;
+  readonly expansion?: FixtureExpansion;
+  readonly waiver?: FixtureWaiver;
 }
+
+// =============================================================================
+// The registry tie, enforced by `pnpm typecheck`
+// =============================================================================
+//
+// `capabilities.ts` is the ONE registry, and these assertions are what make it
+// one rather than a second list. Adding a field to an interface above without
+// adding it to the registry, or the reverse, fails compilation here with the
+// mismatching key named. Without them the registry would be a copy, and a copy
+// is what let `denied` and `max_files` sit unused and unnoticed.
+//
+// `Exclude` in both directions rather than a single equality: the error then
+// says WHICH side is missing the key, which is the difference between a
+// one-line fix and a hunt.
+
+type MustBeNever<T extends never> = T;
+type _ScopeKeysAreDeclared = MustBeNever<Exclude<keyof FixtureSessionScope, ScopeCapability>>;
+type _DeclaredScopeKeysExist = MustBeNever<Exclude<ScopeCapability, keyof FixtureSessionScope>>;
+type _PolicyKeysAreDeclared = MustBeNever<Exclude<keyof FixtureProjectPolicy, PolicyCapability>>;
+type _DeclaredPolicyKeysExist = MustBeNever<Exclude<PolicyCapability, keyof FixtureProjectPolicy>>;
+type _ExpansionKeysAreDeclared = MustBeNever<Exclude<keyof FixtureExpansion, ExpansionCapability>>;
+type _DeclaredExpansionKeysExist = MustBeNever<
+  Exclude<ExpansionCapability, keyof FixtureExpansion>
+>;
+type _WaiverKeysAreDeclared = MustBeNever<Exclude<keyof FixtureWaiver, WaiverCapability>>;
+type _DeclaredWaiverKeysExist = MustBeNever<Exclude<WaiverCapability, keyof FixtureWaiver>>;
+type _SessionKeysAreDeclared = MustBeNever<Exclude<keyof FixtureSession, SessionCapability>>;
+type _DeclaredSessionKeysExist = MustBeNever<Exclude<SessionCapability, keyof FixtureSession>>;
 
 export interface FixtureSetup {
   readonly files: readonly FixtureFile[];
@@ -225,6 +337,12 @@ export async function runFixture(opts: RunFixtureOptions): Promise<void> {
     // an uncommitted change and land inside the session's own contribution.
     if (setup.session !== undefined) {
       await patchSessionScopeInConfig(repoRoot, setup.session.scope);
+      // Same placement and the same reason as the scope: a policy written after
+      // the commit would be an uncommitted change inside the session's own
+      // contribution, so the session would report on its own configuration.
+      if (setup.session.policy !== undefined) {
+        await patchProjectPolicyInConfig(repoRoot, setup.session.policy);
+      }
     }
     await runGitInRepo(repoRoot, ["add", "."], FIXED_GIT_COMMIT_ENV);
     await runGitInRepo(repoRoot, ["commit", "-q", "-m", "initial"], FIXED_GIT_COMMIT_ENV);
@@ -265,6 +383,20 @@ export async function runFixture(opts: RunFixtureOptions): Promise<void> {
         );
       }
       sessionId = await findStartedSessionId(repoRoot);
+
+      // An expansion is applied HERE, while the session is active, which is
+      // what `FixtureExpansion` exists to produce. The documented constraint
+      // behind the placement is that a budget can only be widened while a
+      // session is active; what a decision taken after `end` does instead is
+      // the waiver capability's business, not an inference drawn here.
+      if (setup.session.expansion !== undefined) {
+        await applySessionExpansion({
+          cliBinAbsPath: opts.cliBinAbsPath,
+          repoRoot,
+          sessionId,
+          expansion: setup.session.expansion,
+        });
+      }
     }
 
     // Apply diff.patch ONLY when non-empty. Whitespace-only or
@@ -293,6 +425,36 @@ export async function runFixture(opts: RunFixtureOptions): Promise<void> {
     // compared to any expected/* artifact (the locked design has
     // `viberevert report` produce the terminal/markdown views).
     const checkArgs = buildCheckArgs(setup, sessionId);
+    const waiver = setup.session?.waiver;
+    // A waiver fixture runs check TWICE. The first run exists because
+    // `scope decide --report` needs a report that exists, and that first run is
+    // EXPECTED to find the violation the waiver then clears, so its non-zero
+    // exit is the normal case rather than a harness failure. The goldens pin the
+    // SECOND report, which is the only one that can show a group as cleared.
+    // `expected_check_exit_code` therefore keeps its meaning throughout: it is
+    // asserted on the check whose report the goldens pin.
+    if (waiver !== undefined) {
+      if (sessionId === undefined) {
+        throw new Error("Fixture setup: `session.waiver` requires session mode.");
+      }
+      const firstCheck = await runCliInRepo(opts.cliBinAbsPath, repoRoot, checkArgs);
+      if (firstCheck.exitCode !== waiver.expected_first_check_exit_code) {
+        throw new Error(
+          `\`viberevert ${checkArgs.join(" ")}\` (pre-waiver) exited ${firstCheck.exitCode}, ` +
+            `expected ${waiver.expected_first_check_exit_code}.\n` +
+            `stdout:\n${firstCheck.stdout}\nstderr:\n${firstCheck.stderr}`,
+        );
+      }
+      const firstReportJson = await readFile(await findPersistedReport(repoRoot), "utf8");
+      await applySessionWaiver({
+        cliBinAbsPath: opts.cliBinAbsPath,
+        repoRoot,
+        sessionId,
+        reportJson: firstReportJson,
+        waiver,
+      });
+    }
+
     const checkResult = await runCliInRepo(opts.cliBinAbsPath, repoRoot, checkArgs);
     if (checkResult.exitCode !== setup.expected_check_exit_code) {
       throw new Error(
@@ -833,13 +995,424 @@ async function patchSessionScopeInConfig(
       for (const pattern of patterns ?? []) lines.push(`      - ${JSON.stringify(pattern)}`);
     }
   }
-  const hasLimits = scope.deletion_denied !== undefined || scope.max_files !== undefined;
+  const hasLimits =
+    scope.deletion_denied !== undefined ||
+    scope.max_files !== undefined ||
+    scope.max_change_groups !== undefined;
   if (hasLimits) {
     lines.push("  limits:");
     if (scope.max_files !== undefined) lines.push(`    max_files: ${String(scope.max_files)}`);
+    if (scope.max_change_groups !== undefined) {
+      lines.push(`    max_change_groups: ${String(scope.max_change_groups)}`);
+    }
     if (scope.deletion_denied !== undefined) {
       lines.push("    deletion_denied:");
       for (const pattern of scope.deletion_denied) lines.push(`      - ${JSON.stringify(pattern)}`);
+    }
+  }
+  const prefix = existing.length === 0 || existing.endsWith("\n") ? existing : `${existing}\n`;
+  await writeFile(configPath, `${prefix}${lines.join("\n")}\n`);
+}
+
+/**
+ * Request an expansion and decide it, both through the real commands.
+ *
+ * Two invocations rather than one because that is what the product exposes:
+ * requesting and deciding are separate operations, and the digest that binds
+ * them is produced by the first and consumed by the second. A fixture that
+ * stated the digest would be asserting an identifier it cannot compute.
+ *
+ * RETURNS the canonical request digest. Nothing in the fixture path needs it,
+ * but a denial leaves no applied expansion and no digest change, so without the
+ * request's own identifier a test cannot distinguish a recorded refusal from a
+ * helper that never ran.
+ */
+async function applySessionExpansion(args: {
+  readonly cliBinAbsPath: string;
+  readonly repoRoot: string;
+  readonly sessionId: string;
+  readonly expansion: FixtureExpansion;
+}): Promise<{ readonly requestDigest: string }> {
+  const requestArgs = ["scope", "request", "--session", args.sessionId, "--json"];
+  for (const pattern of args.expansion.allow ?? []) requestArgs.push("--allow", pattern);
+  if (args.expansion.max_files !== undefined) {
+    requestArgs.push("--max-files", String(args.expansion.max_files));
+  }
+  if (args.expansion.max_change_groups !== undefined) {
+    requestArgs.push("--max-change-groups", String(args.expansion.max_change_groups));
+  }
+  const requestResult = await runCliInRepo(args.cliBinAbsPath, args.repoRoot, requestArgs);
+  if (requestResult.exitCode !== 0) {
+    throw new Error(
+      `Fixture setup: \`viberevert ${requestArgs.join(" ")}\` failed (exit ${requestResult.exitCode}).\n` +
+        `stdout:\n${requestResult.stdout}\nstderr:\n${requestResult.stderr}`,
+    );
+  }
+  const digest = requestDigestFromJson(requestResult.stdout, "Fixture setup");
+
+  const decideArgs = [
+    "scope",
+    "decide",
+    "--session",
+    args.sessionId,
+    "--request",
+    digest,
+    args.expansion.decision === "deny" ? "--deny" : "--allow",
+  ];
+  const decideResult = await runCliInRepo(args.cliBinAbsPath, args.repoRoot, decideArgs);
+  if (decideResult.exitCode !== 0) {
+    throw new Error(
+      `Fixture setup: \`viberevert scope decide\` failed (exit ${decideResult.exitCode}).\n` +
+        `stdout:\n${decideResult.stdout}\nstderr:\n${decideResult.stderr}`,
+    );
+  }
+  return { requestDigest: digest };
+}
+
+/**
+ * Grant a post-session waiver against a report that already exists.
+ *
+ * Group ids come from `changeGroupIdForPath`, which requires exactly one match
+ * per declared path. The report id comes from the persisted report rather than
+ * from the fixture, for the same reason.
+ */
+async function applySessionWaiver(args: {
+  readonly cliBinAbsPath: string;
+  readonly repoRoot: string;
+  readonly sessionId: string;
+  readonly reportJson: string;
+  readonly waiver: FixtureWaiver;
+}): Promise<void> {
+  // ONE parse, shared with group resolution below. See `parsePersistedReport`.
+  const report = parsePersistedReport(args.reportJson, "Fixture setup (waiver)");
+
+  // Resolve every group BEFORE issuing any command, so a fixture naming two
+  // aliases of one group fails before a request exists rather than after. Two
+  // `--group` flags carrying one id would ask the product to waive the same
+  // group twice, which is a fixture mistake, not a product question.
+  const groupIds: string[] = [];
+  for (const path of args.waiver.groups_by_path) {
+    const id = changeGroupIdForPath(report, path, "Fixture setup");
+    if (groupIds.includes(id)) {
+      throw new Error(
+        `Fixture setup: \`session.waiver.groups_by_path\` names more than one path in change ` +
+          `group ${id}, so \`--group\` would be passed twice for it.\n` +
+          "Selection is group-atomic: name ONE path per group.",
+      );
+    }
+    groupIds.push(id);
+  }
+
+  const requestArgs = ["scope", "request", "--session", args.sessionId, "--json"];
+  // A waiver still goes through a request, because a decision answers a
+  // request. The groups it waives are named on the DECISION rather than here.
+  // Whether this request also widens anything is not asserted by the helper; the
+  // lifecycle test measures the effective-scope digest across the waiver to
+  // establish that it does not.
+  for (const path of args.waiver.groups_by_path) requestArgs.push("--allow", path);
+  const requestResult = await runCliInRepo(args.cliBinAbsPath, args.repoRoot, requestArgs);
+  if (requestResult.exitCode !== 0) {
+    throw new Error(
+      `Fixture setup: \`viberevert scope request\` for the waiver failed (exit ${requestResult.exitCode}).\n` +
+        `stdout:\n${requestResult.stdout}\nstderr:\n${requestResult.stderr}`,
+    );
+  }
+  const digest = requestDigestFromJson(requestResult.stdout, "Fixture setup (waiver)");
+
+  const decideArgs = [
+    "scope",
+    "decide",
+    "--session",
+    args.sessionId,
+    "--request",
+    digest,
+    "--allow",
+    "--report",
+    report.reportId,
+  ];
+  for (const id of groupIds) decideArgs.push("--group", id);
+  const decideResult = await runCliInRepo(args.cliBinAbsPath, args.repoRoot, decideArgs);
+  if (decideResult.exitCode !== 0) {
+    throw new Error(
+      `Fixture setup: \`viberevert scope decide\` for the waiver failed (exit ${decideResult.exitCode}).\n` +
+        `stdout:\n${decideResult.stdout}\nstderr:\n${decideResult.stderr}`,
+    );
+  }
+}
+
+/**
+ * The persisted digest representation: 64 lowercase hex characters.
+ *
+ * Duplicated rather than imported. `DIGEST_PATTERN` in
+ * `packages/core/src/object-store.ts` is the owner and says the same thing, but
+ * this file carries a DESIGN LOCK against pulling workspace dependencies: it
+ * lives outside every package and hand-rolls its validation precisely so the
+ * fixture machinery does not acquire transitive deps. A duplicated four-token
+ * regex is the cheaper of the two prices, and this comment is what keeps the
+ * duplication honest.
+ */
+const CANONICAL_DIGEST = /^[0-9a-f]{64}$/;
+
+/**
+ * The request digest, read STRUCTURALLY from `scope request --json`.
+ *
+ * Parsed as JSON and type-checked, never matched as text. A regex over stdout
+ * would silently pick up a digest-shaped substring from a warning or a path,
+ * and the fixture would then decide a request that does not exist.
+ *
+ * Fails closed: anything other than one CANONICALLY FORMED digest at
+ * `request_digest`, meaning 64 lowercase hex characters, throws with the
+ * payload attached. A fixture that cannot name its own request must stop rather
+ * than guess, and a malformed value would be diagnosed much later by `scope
+ * decide` as a request that does not exist.
+ */
+function requestDigestFromJson(stdout: string, context: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch (error) {
+    throw new Error(
+      `${context}: \`scope request --json\` did not emit JSON.\n` +
+        `${error instanceof Error ? error.message : String(error)}\nstdout:\n${stdout}`,
+    );
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(
+      `${context}: \`scope request --json\` emitted a non-object.\nstdout:\n${stdout}`,
+    );
+  }
+  const digest = (parsed as { request_digest?: unknown }).request_digest;
+  // EXACT, not merely non-blank. A malformed digest returned here would be
+  // handed to `scope decide`, which would refuse it with a message about a
+  // request that does not exist, and the fixture author would go looking for a
+  // missing request rather than for a broken parse. Validate at the boundary
+  // where the fact is known.
+  if (typeof digest !== "string" || !CANONICAL_DIGEST.test(digest)) {
+    throw new Error(
+      `${context}: \`scope request --json\` emitted no usable \`request_digest\`.\n` +
+        "Expected 64 lowercase hex characters; a fixture never states a digest, " +
+        `so there is nothing to fall back to.\nstdout:\n${stdout}`,
+    );
+  }
+  return digest;
+}
+
+/**
+ * The ONE change group a path belongs to, resolved from a persisted report.
+ *
+ * A fixture names a path because it cannot know a `change_group_id`: the id is
+ * a digest the contribution derives, and stating one would inject the very
+ * identifier the pipeline exists to produce.
+ *
+ * Requires EXACTLY ONE match and fails closed otherwise. Zero means the fixture
+ * names a path no group covers, which usually means the diff and the waiver
+ * disagree. More than one means the path is ambiguous, and waiving an
+ * arbitrarily chosen group would make the golden pin whichever one the
+ * iteration order happened to reach. Both messages name the path and what was
+ * found, because the person reading them is editing a fixture.
+ */
+/**
+ * A persisted report, parsed ONCE and validated contextually.
+ *
+ * One parse rather than two. `applySessionWaiver` needs `report_id` and
+ * `changeGroupIdForPath` needs the group index, and parsing separately in each
+ * meant two different validation strengths over one document: a report that was
+ * structurally broken could satisfy one reader and silently read as empty to the
+ * other.
+ */
+interface ParsedReport {
+  readonly reportId: string;
+  /** Path to the distinct change groups covering it. */
+  readonly groupsByPath: ReadonlyMap<string, ReadonlySet<string>>;
+}
+
+/**
+ * Parse and index a persisted report, failing CONTEXTUALLY.
+ *
+ * Malformed evidence must never read as "no group covers this path". That
+ * conflation is the dangerous one: the waiver would then report a fixture
+ * authoring mistake when the real fault is a broken or unexpected report, and
+ * the author would go edit a correct `groups_by_path`.
+ */
+function parsePersistedReport(reportJson: string, context: string): ParsedReport {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(reportJson);
+  } catch (error) {
+    throw new Error(
+      `${context}: the persisted report is not valid JSON.\n` +
+        `${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`${context}: the persisted report is not a JSON object.`);
+  }
+  const root = parsed as { report_id?: unknown; integrity_events?: unknown };
+  if (typeof root.report_id !== "string" || root.report_id.trim().length === 0) {
+    throw new Error(`${context}: the persisted report carries no \`report_id\`.`);
+  }
+  // ABSENT is legal and means no authority was evaluated. PRESENT-but-not-an-
+  // array is malformed and must say so rather than index to nothing.
+  const events = root.integrity_events;
+  if (events !== undefined && !Array.isArray(events)) {
+    throw new Error(
+      `${context}: the persisted report's \`integrity_events\` is ${
+        events === null ? "null" : typeof events
+      }, not an array.`,
+    );
+  }
+  const groupsByPath = new Map<string, Set<string>>();
+  for (const [index, rawEvent] of (events ?? []).entries()) {
+    if (typeof rawEvent !== "object" || rawEvent === null || Array.isArray(rawEvent)) {
+      throw new Error(`${context}: \`integrity_events[${String(index)}]\` is not an object.`);
+    }
+    const subject = (rawEvent as { subject?: unknown }).subject;
+    if (subject === undefined) continue;
+    if (typeof subject !== "object" || subject === null || Array.isArray(subject)) {
+      throw new Error(
+        `${context}: \`integrity_events[${String(index)}].subject\` is not an object.`,
+      );
+    }
+    const typed = subject as { kind?: unknown; groups?: unknown };
+    if (typed.kind !== "change_groups") continue;
+    if (!Array.isArray(typed.groups)) {
+      throw new Error(
+        `${context}: \`integrity_events[${String(index)}].subject\` is a change_groups subject ` +
+          "with no `groups` array.",
+      );
+    }
+    for (const [groupIndex, rawGroup] of typed.groups.entries()) {
+      const where = `integrity_events[${String(index)}].subject.groups[${String(groupIndex)}]`;
+      if (typeof rawGroup !== "object" || rawGroup === null || Array.isArray(rawGroup)) {
+        throw new Error(`${context}: \`${where}\` is not an object.`);
+      }
+      const group = rawGroup as { change_group_id?: unknown; paths?: unknown };
+      if (typeof group.change_group_id !== "string" || group.change_group_id.length === 0) {
+        throw new Error(`${context}: \`${where}.change_group_id\` is missing or not a string.`);
+      }
+      if (!Array.isArray(group.paths)) {
+        throw new Error(`${context}: \`${where}.paths\` is missing or not an array.`);
+      }
+      for (const [pathIndex, rawPath] of group.paths.entries()) {
+        if (typeof rawPath !== "object" || rawPath === null || Array.isArray(rawPath)) {
+          throw new Error(`${context}: \`${where}.paths[${String(pathIndex)}]\` is not an object.`);
+        }
+        const value = (rawPath as { path?: unknown }).path;
+        if (typeof value !== "string" || value.length === 0) {
+          throw new Error(
+            `${context}: \`${where}.paths[${String(pathIndex)}].path\` is missing or not a string.`,
+          );
+        }
+        const existing = groupsByPath.get(value);
+        if (existing === undefined) groupsByPath.set(value, new Set([group.change_group_id]));
+        else existing.add(group.change_group_id);
+      }
+    }
+  }
+  return { reportId: root.report_id, groupsByPath };
+}
+
+function changeGroupIdForPath(report: ParsedReport, path: string, context: string): string {
+  const found = [...(report.groupsByPath.get(path) ?? [])];
+  if (found.length === 1) return found[0] as string;
+  if (found.length === 0) {
+    throw new Error(
+      `${context}: no change group in the report covers \`${path}\`.\n` +
+        "A waiver names a path the session actually changed; check `diff.patch` against `session.waiver.groups_by_path`.",
+    );
+  }
+  throw new Error(
+    `${context}: \`${path}\` is covered by ${String(found.length)} change groups (${found.join(", ")}).\n` +
+      "Waiving one of several would make the golden depend on iteration order. Name a path that belongs to exactly one group.",
+  );
+}
+
+/**
+ * Append a `project_policy:` block to the config `init` wrote.
+ *
+ * Follows `patchSessionScopeInConfig` exactly, for the same reason: emit YAML
+ * and let the real loader validate it, so a malformed policy fails at
+ * `viberevert start` with the message a user would see rather than being
+ * accepted by a schema the fixture bypassed.
+ *
+ * `when` is emitted generically from its own keys rather than field by field.
+ * The alternative, a typed emitter per predicate, would be a second copy of
+ * `project_policy.rules[].when` that drifts from the schema; emitting whatever
+ * the fixture declared and letting the strict loader refuse an unknown
+ * predicate keeps the loader the only authority on what a predicate is.
+ *
+ * LOSSLESS OR REFUSE. Every key and every string goes through
+ * `JSON.stringify`, which YAML 1.2 reads as a quoted scalar, so a value can
+ * never change the document's STRUCTURE on its way to the loader. A value this
+ * emitter cannot represent exactly is refused rather than coerced: a nested
+ * object would otherwise serialize as `[object Object]` and the fixture would
+ * silently test a predicate nobody wrote.
+ *
+ * NON-FINITE NUMBERS ARE REFUSED for the same reason, and they are the case
+ * "lossless" would otherwise have been wrong about: `JSON.stringify(NaN)` and
+ * `JSON.stringify(Infinity)` both yield `null`, so emitting them would quietly
+ * substitute a different value rather than fail.
+ *
+ * A quoted scalar is not a weaker statement than a bare one. `"DENY"` and
+ * `DENY` both parse to the string `DENY`, and the enum accepts either.
+ */
+async function patchProjectPolicyInConfig(
+  repoRoot: string,
+  policy: FixtureProjectPolicy,
+): Promise<void> {
+  const configPath = join(repoRoot, ".viberevert.yml");
+  const existing = await readFile(configPath, "utf8");
+  // A duplicate root key is ambiguous or outright invalid depending on the
+  // parser, so what the fixture ends up declaring is not something this emitter
+  // can state. Refuse rather than guess which block wins.
+  if (/^project_policy:/m.test(existing)) {
+    throw new Error(
+      `Fixture setup: \`${configPath}\` already declares \`project_policy\`.\n` +
+        "A duplicate root key is ambiguous or invalid, so a second block is refused.",
+    );
+  }
+  /** A value this emitter can write WITHOUT changing it. */
+  const isEmittableScalar = (v: unknown): v is string | number | boolean =>
+    typeof v === "string" ||
+    typeof v === "boolean" ||
+    // Finite only. `JSON.stringify` maps NaN and both infinities to `null`, so
+    // emitting one would substitute a different value silently.
+    (typeof v === "number" && Number.isFinite(v));
+
+  const describe = (v: unknown): string => {
+    if (v === null) return "null";
+    if (typeof v === "number") return Number.isNaN(v) ? "NaN" : String(v);
+    return typeof v;
+  };
+
+  const lines: string[] = ["project_policy:", "  rules:"];
+  for (const rule of policy.rules) {
+    lines.push(`    - id: ${JSON.stringify(rule.id)}`);
+    lines.push(`      decision: ${JSON.stringify(rule.decision)}`);
+    lines.push("      when:");
+    for (const [predicate, value] of Object.entries(rule.when)) {
+      if (Array.isArray(value)) {
+        lines.push(`        ${JSON.stringify(predicate)}:`);
+        for (const item of value) {
+          if (!isEmittableScalar(item)) {
+            throw new Error(
+              `Fixture setup.json: \`session.policy\` rule \`${rule.id}\` predicate ` +
+                `\`${predicate}\` has a list item of ${describe(item)}, which this emitter ` +
+                "cannot write without changing it.",
+            );
+          }
+          lines.push(`          - ${JSON.stringify(item)}`);
+        }
+      } else if (isEmittableScalar(value)) {
+        lines.push(`        ${JSON.stringify(predicate)}: ${JSON.stringify(value)}`);
+      } else {
+        throw new Error(
+          `Fixture setup.json: \`session.policy\` rule \`${rule.id}\` predicate \`${predicate}\` ` +
+            `is ${describe(value)}, which this emitter cannot write without changing it.\n` +
+            "Predicates take finite scalars or lists of them; an object becomes [object Object] " +
+            "and NaN or Infinity becomes null.",
+        );
+      }
     }
   }
   const prefix = existing.length === 0 || existing.endsWith("\n") ? existing : `${existing}\n`;
@@ -1019,6 +1592,27 @@ interface RawFixtureSetup {
 interface RawFixtureSession {
   scope?: unknown;
   intent?: unknown;
+  policy?: unknown;
+  expansion?: unknown;
+  waiver?: unknown;
+}
+
+interface RawFixtureProjectPolicyRule {
+  id?: unknown;
+  decision?: unknown;
+  when?: unknown;
+}
+
+interface RawFixtureExpansion {
+  allow?: unknown;
+  max_files?: unknown;
+  max_change_groups?: unknown;
+  decision?: unknown;
+}
+
+interface RawFixtureWaiver {
+  groups_by_path?: unknown;
+  expected_first_check_exit_code?: unknown;
 }
 
 interface RawFixtureSessionScope {
@@ -1027,6 +1621,7 @@ interface RawFixtureSessionScope {
   protected?: unknown;
   deletion_denied?: unknown;
   max_files?: unknown;
+  max_change_groups?: unknown;
 }
 
 function validatePatternArray(value: unknown, label: string): readonly string[] {
@@ -1036,15 +1631,234 @@ function validatePatternArray(value: unknown, label: string): readonly string[] 
   return value as readonly string[];
 }
 
+/**
+ * Reject a key the capability registry does not declare.
+ *
+ * The reason this exists at all: a misspelled `protcted` used to be ignored,
+ * so a fixture written to pin protected-path behavior would silently declare
+ * nothing and its golden would pin the ABSENCE of the thing it was written for.
+ * A green suite would then be evidence of nothing.
+ */
+function rejectUnknownCapabilities(
+  value: object,
+  declared: readonly string[],
+  label: string,
+  sourcePath: string,
+): void {
+  const unknown = unknownCapabilityKeys(value, declared);
+  if (unknown.length > 0) {
+    throw new Error(
+      `Fixture setup.json: \`${label}\` declares unknown ${unknown.length === 1 ? "key" : "keys"} ` +
+        `${unknown.map((k) => `\`${k}\``).join(", ")} at ${sourcePath}.\n` +
+        `Declared: ${declared.join(", ")}. Add the capability to \`tests/fixtures/capabilities.ts\` if it is real.`,
+    );
+  }
+}
+
+/**
+ * Reject a key outside an exact STRUCTURAL field set.
+ *
+ * Separate from `rejectUnknownCapabilities` because the remediation differs and
+ * the wrong one sends people to the wrong file. A policy rule's fields are
+ * structure within a capability, not capabilities, so "add it to
+ * capabilities.ts" would be actively misleading advice.
+ */
+function rejectUnknownFields(
+  value: object,
+  declared: readonly string[],
+  label: string,
+  sourcePath: string,
+): void {
+  const unknown = unknownCapabilityKeys(value, declared);
+  if (unknown.length > 0) {
+    throw new Error(
+      `Fixture setup.json: \`${label}\` declares unknown ${unknown.length === 1 ? "field" : "fields"} ` +
+        `${unknown.map((k) => `\`${k}\``).join(", ")} at ${sourcePath}.\n` +
+        `This object takes exactly: ${declared.join(", ")}. These are structural fields rather than ` +
+        "fixture capabilities, so they are NOT declared in `tests/fixtures/capabilities.ts`; " +
+        "widen `POLICY_RULE_FIELDS` in this file if the field is real.",
+    );
+  }
+}
+
+/**
+ * A policy rule's exact fields.
+ *
+ * Deliberately NOT in `capabilities.ts`. The census answers "is this fixture
+ * capability exercised by some fixture", and a rule's fields are structure
+ * within one capability rather than capabilities themselves. They still have to
+ * be checked, because an unchecked misspelling is discarded before the real
+ * loader can refuse it.
+ */
+const POLICY_RULE_FIELDS = ["id", "decision", "when"] as const;
+
+/**
+ * A non-negative integer. Zero is ACCEPTED and is a real constraint.
+ *
+ * `max_deletions: 0` means no deletion is permitted, which is different from
+ * declaring no budget at all, so zero must not be rejected or treated as
+ * absent.
+ *
+ * `Number.isSafeInteger` rather than `Number.isInteger`: a budget beyond
+ * 2^53-1 cannot round-trip through JSON, so the value the loader reads would
+ * not be the value the fixture wrote. `isInteger` accepts those silently.
+ */
+function validateNonNegativeInteger(value: unknown, label: string, sourcePath: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error(
+      `Fixture setup.json: \`${label}\` must be a non-negative safe integer at ${sourcePath}`,
+    );
+  }
+  return value;
+}
+
+function validateFixtureProjectPolicy(value: unknown, sourcePath: string): FixtureProjectPolicy {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error(`Fixture setup.json: \`session.policy\` must be an object at ${sourcePath}`);
+  }
+  rejectUnknownCapabilities(value, POLICY_CAPABILITIES, "session.policy", sourcePath);
+  const rules = (value as { rules?: unknown }).rules;
+  if (!Array.isArray(rules) || rules.length === 0) {
+    throw new Error(
+      `Fixture setup.json: \`session.policy.rules\` must be a non-empty array at ${sourcePath}`,
+    );
+  }
+  return {
+    rules: rules.map((rule, index) => {
+      if (typeof rule !== "object" || rule === null || Array.isArray(rule)) {
+        throw new Error(
+          `Fixture setup.json: \`session.policy.rules[${String(index)}]\` must be an object at ${sourcePath}`,
+        );
+      }
+      // An exact key set, NOT a capability: a rule's fields are not something
+      // the census counts, but a misspelled one must still fail. Without this
+      // the destructure below would silently discard `decison` and the fixture
+      // would declare a rule the loader never sees the decision for.
+      rejectUnknownFields(
+        rule,
+        POLICY_RULE_FIELDS,
+        `session.policy.rules[${String(index)}]`,
+        sourcePath,
+      );
+      const { id, decision, when } = rule as RawFixtureProjectPolicyRule;
+      if (typeof id !== "string" || id.trim().length === 0) {
+        throw new Error(
+          `Fixture setup.json: \`session.policy.rules[${String(index)}].id\` must be a non-empty string at ${sourcePath}`,
+        );
+      }
+      if (typeof decision !== "string" || decision.trim().length === 0) {
+        throw new Error(
+          `Fixture setup.json: \`session.policy.rules[${String(index)}].decision\` must be a non-empty string at ${sourcePath}`,
+        );
+      }
+      if (typeof when !== "object" || when === null || Array.isArray(when)) {
+        throw new Error(
+          `Fixture setup.json: \`session.policy.rules[${String(index)}].when\` must be an object at ${sourcePath}`,
+        );
+      }
+      // `decision` and the `when` predicates are NOT validated against an enum
+      // here on purpose: the real loader owns that vocabulary, and a second
+      // copy would drift from it. A bad value fails at `viberevert start`.
+      return { id, decision, when: when as Readonly<Record<string, unknown>> };
+    }),
+  };
+}
+
+function validateFixtureExpansion(value: unknown, sourcePath: string): FixtureExpansion {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error(`Fixture setup.json: \`session.expansion\` must be an object at ${sourcePath}`);
+  }
+  rejectUnknownCapabilities(value, EXPANSION_CAPABILITIES, "session.expansion", sourcePath);
+  const raw = value as RawFixtureExpansion;
+  const decision = raw.decision;
+  if (decision !== undefined && decision !== "allow" && decision !== "deny") {
+    throw new Error(
+      `Fixture setup.json: \`session.expansion.decision\` must be "allow" or "deny" at ${sourcePath}`,
+    );
+  }
+  const expansion: FixtureExpansion = {
+    ...(raw.allow !== undefined
+      ? { allow: validatePatternArray(raw.allow, "session.expansion.allow") }
+      : {}),
+    ...(raw.max_files !== undefined
+      ? {
+          max_files: validateNonNegativeInteger(
+            raw.max_files,
+            "session.expansion.max_files",
+            sourcePath,
+          ),
+        }
+      : {}),
+    ...(raw.max_change_groups !== undefined
+      ? {
+          max_change_groups: validateNonNegativeInteger(
+            raw.max_change_groups,
+            "session.expansion.max_change_groups",
+            sourcePath,
+          ),
+        }
+      : {}),
+    ...(decision !== undefined ? { decision } : {}),
+  };
+  // `scope request` requires something to request. An expansion declaring only
+  // a decision would refuse at the command with a message about flags, which
+  // points at the harness rather than at the fixture.
+  if (
+    expansion.allow === undefined &&
+    expansion.max_files === undefined &&
+    expansion.max_change_groups === undefined
+  ) {
+    throw new Error(
+      `Fixture setup.json: \`session.expansion\` must request at least one of ` +
+        `\`allow\`, \`max_files\` or \`max_change_groups\` at ${sourcePath}`,
+    );
+  }
+  return expansion;
+}
+
+function validateFixtureWaiver(value: unknown, sourcePath: string): FixtureWaiver {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error(`Fixture setup.json: \`session.waiver\` must be an object at ${sourcePath}`);
+  }
+  rejectUnknownCapabilities(value, WAIVER_CAPABILITIES, "session.waiver", sourcePath);
+  const raw = value as RawFixtureWaiver;
+  const groups = validatePatternArray(raw.groups_by_path, "session.waiver.groups_by_path");
+  if (groups.length === 0) {
+    throw new Error(
+      `Fixture setup.json: \`session.waiver.groups_by_path\` must name at least one path at ${sourcePath}`,
+    );
+  }
+  // A repeated path would pass `--group <id>` twice for one group. Caught here
+  // for the literal case; two DIFFERENT paths resolving to the same group is
+  // only knowable once a report exists, and `applySessionWaiver` refuses it
+  // there.
+  const duplicate = groups.find((path, index) => groups.indexOf(path) !== index);
+  if (duplicate !== undefined) {
+    throw new Error(
+      `Fixture setup.json: \`session.waiver.groups_by_path\` repeats \`${duplicate}\` at ${sourcePath}.`,
+    );
+  }
+  const first = raw.expected_first_check_exit_code;
+  if (first !== 0 && first !== 2) {
+    throw new Error(
+      `Fixture setup.json: \`session.waiver.expected_first_check_exit_code\` must be 0 or 2 at ${sourcePath}.\n` +
+        "Exit 1 is never a valid fixture-expected outcome; it indicates a tool bug.",
+    );
+  }
+  return { groups_by_path: groups, expected_first_check_exit_code: first };
+}
+
 function validateFixtureSession(value: unknown, sourcePath: string): FixtureSession {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new Error(`Fixture setup.json: \`session\` must be an object at ${sourcePath}`);
   }
+  rejectUnknownCapabilities(value, SESSION_CAPABILITIES, "session", sourcePath);
   const raw = value as RawFixtureSession;
   const scopeValue = raw.scope;
   if (typeof scopeValue !== "object" || scopeValue === null || Array.isArray(scopeValue)) {
     throw new Error(`Fixture setup.json: \`session.scope\` must be an object at ${sourcePath}`);
   }
+  rejectUnknownCapabilities(scopeValue, SCOPE_CAPABILITIES, "session.scope", sourcePath);
   const rawScope = scopeValue as RawFixtureSessionScope;
   const scope: FixtureSessionScope = {
     ...(rawScope.allowed !== undefined
@@ -1076,6 +1890,15 @@ function validateFixtureSession(value: unknown, sourcePath: string): FixtureSess
           })(),
         }
       : {}),
+    ...(rawScope.max_change_groups !== undefined
+      ? {
+          max_change_groups: validateNonNegativeInteger(
+            rawScope.max_change_groups,
+            "session.scope.max_change_groups",
+            sourcePath,
+          ),
+        }
+      : {}),
   };
   if (Object.keys(scope).length === 0) {
     // The real loader refuses a scope that declares nothing, so a fixture
@@ -1094,7 +1917,22 @@ function validateFixtureSession(value: unknown, sourcePath: string): FixtureSess
       `Fixture setup.json: \`session.intent\` must be a non-empty string when set at ${sourcePath}`,
     );
   }
-  return { scope, ...(typeof intentValue === "string" ? { intent: intentValue } : {}) };
+  const policyValue = raw.policy;
+  const expansionValue = raw.expansion;
+  const waiverValue = raw.waiver;
+  return {
+    scope,
+    ...(typeof intentValue === "string" ? { intent: intentValue } : {}),
+    ...(policyValue !== undefined
+      ? { policy: validateFixtureProjectPolicy(policyValue, sourcePath) }
+      : {}),
+    ...(expansionValue !== undefined
+      ? { expansion: validateFixtureExpansion(expansionValue, sourcePath) }
+      : {}),
+    ...(waiverValue !== undefined
+      ? { waiver: validateFixtureWaiver(waiverValue, sourcePath) }
+      : {}),
+  };
 }
 
 function validateFixtureSetup(parsed: unknown, sourcePath: string): FixtureSetup {
@@ -2436,3 +3274,40 @@ function validateRollbackInvocation(
     ...(risk !== undefined ? { risk } : {}),
   };
 }
+
+// =============================================================================
+// Test-only exports
+// =============================================================================
+//
+// M 0.9.0 step 15 slice 3. The harness is consumed by fixture runners, which
+// call `runFixture` and `runReceiptFixture` and nothing else, so none of the
+// symbols below are part of that surface and all carry the `_*ForTests` suffix
+// the rest of the repo uses.
+//
+// The validators exist here because proving validation through a golden is
+// impossible: a fixture that fails to load produces no golden to compare. The
+// rejection paths are the point, so they are reachable directly.
+
+export const _validateFixtureSessionForTests = validateFixtureSession;
+export const _requestDigestFromJsonForTests = requestDigestFromJson;
+export const _parsePersistedReportForTests = parsePersistedReport;
+export const _changeGroupIdForPathForTests = changeGroupIdForPath;
+
+// The lifecycle helpers, exported so their LIFECYCLE tests drive the shipped
+// code rather than a reconstruction of it. A test that rebuilds the command
+// sequence proves the reconstruction, which is the one thing nobody runs.
+export const _patchProjectPolicyInConfigForTests = patchProjectPolicyInConfig;
+export const _patchSessionScopeInConfigForTests = patchSessionScopeInConfig;
+export const _applySessionExpansionForTests = applySessionExpansion;
+export const _applySessionWaiverForTests = applySessionWaiver;
+
+// Primitives a lifecycle test needs to stand a real repo up, reused rather than
+// re-implemented so the test's environment matches a fixture's exactly:
+// identical determinism env vars, identical git identity, identical discovery.
+// `runCliInRepo` is already public and needs no alias.
+export const _runGitInRepoForTests = runGitInRepo;
+export const _initGitRepoForTests = initGitRepo;
+export const _writeFixtureFilesForTests = writeFixtureFiles;
+export const _findStartedSessionIdForTests = findStartedSessionId;
+export const _findPersistedReportForTests = findPersistedReport;
+export const _fixedGitCommitEnvForTests = FIXED_GIT_COMMIT_ENV;
