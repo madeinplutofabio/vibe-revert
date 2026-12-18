@@ -113,5 +113,8 @@ via [SECURITY.md](../SECURITY.md).
   [prompt-fix](prompt-fix-contract.md), [git hook](hook-contract.md),
   [installers](installers-contract.md), [integrations](integrations.md),
   [MCP](mcp-contract.md).
+- Authority contracts: [scope](scope-contract.md),
+  [project policy](project-policy-contract.md),
+  [authority reporting](authority-reporting-contract.md).
 - Policy and security: [Compatibility](compatibility.md),
   [threat model](../THREAT_MODEL.md), [SECURITY.md](../SECURITY.md).
