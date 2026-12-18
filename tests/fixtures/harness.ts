@@ -328,7 +328,13 @@ export async function runFixture(opts: RunFixtureOptions): Promise<void> {
 
     const expectedDir = join(opts.fixtureDir, "expected");
     await mkdir(expectedDir, { recursive: true });
-    await verifyOrWrite(join(expectedDir, "report.json"), actualReportJson, opts.mode);
+    // The digest is the one value a report cannot pin across platforms. See
+    // `redactReportContributionDigest`; everything else stays byte-exact.
+    await verifyOrWrite(
+      join(expectedDir, "report.json"),
+      redactReportContributionDigest(actualReportJson),
+      opts.mode,
+    );
     await verifyOrWrite(join(expectedDir, "report.terminal.txt"), actualTerminal, opts.mode);
     await verifyOrWrite(join(expectedDir, "report.markdown.md"), actualMarkdown, opts.mode);
 
@@ -1870,6 +1876,49 @@ const CONTRIBUTION_DIGEST_PLACEHOLDER = "<contribution-sha256>";
  * exact and needs no per-format knowledge of how each renderer labels the
  * field. A label change cannot silently stop it working.
  */
+/**
+ * Redact `source_contribution_sha256` from a REPORT before it becomes a golden.
+ *
+ * Same hazard and same placeholder as the receipt redaction below, reached by a
+ * different field on a different artifact, which is why this is a sibling
+ * rather than a second caller: a report carries
+ * `source_contribution_sha256` in its own bytes, while a receipt carries
+ * `contribution_sha256` and is compared against a separately persisted file.
+ *
+ * Only a SESSION-bound report has one at all, because only a session produces a
+ * contribution. That is why no report golden needed this before step 12 added
+ * session mode, and why the first session fixture was unverifiable on POSIX the
+ * moment it existed: the digest covers every entry's `PathState`, including the
+ * executable bit, which is a real boolean on POSIX and `null` on Windows.
+ *
+ * FAIL CLOSED, like its sibling. A report that declares the field and does not
+ * contain its value is a redaction that silently did nothing, which would leave
+ * a golden that merely happens to be stable today.
+ */
+function redactReportContributionDigest(reportJson: string): string {
+  let digest: unknown;
+  try {
+    digest = (JSON.parse(reportJson) as { source_contribution_sha256?: unknown })
+      .source_contribution_sha256;
+  } catch {
+    // An unparseable report is a failure the caller reports on its own terms.
+    return reportJson;
+  }
+
+  // Checkpoint-based fixtures have no contribution, so there is nothing to
+  // redact and nothing to complain about.
+  if (typeof digest !== "string") return reportJson;
+
+  const redacted = reportJson.split(digest).join(CONTRIBUTION_DIGEST_PLACEHOLDER);
+  if (redacted === reportJson) {
+    throw new Error(
+      `Report declares source_contribution_sha256 ${digest} but does not contain its value, ` +
+        `so the golden cannot be made platform-stable.`,
+    );
+  }
+  return redacted;
+}
+
 function redactContributionDigest(
   rendered: string,
   persistedBytes: string,

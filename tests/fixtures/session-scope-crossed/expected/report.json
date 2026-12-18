@@ -5,7 +5,7 @@
   "since_kind": "session_id",
   "since_ref": "sess_01KDVDNA00BZYA8KS027KPF7N4",
   "since_resolved_sha": "0000000000000000000000000000000000000000",
-  "source_contribution_sha256": "8c035c06c615979c42a52f425a279f5e6d3fbe57da2b84218b2ec791b1f69bd5",
+  "source_contribution_sha256": "<contribution-sha256>",
   "written_at": "2026-01-01T00:00:00Z",
   "report": {
     "schema_version": "1.0",
@@ -56,7 +56,7 @@
   "integrity_events": [
     {
       "report_id": "sess_01KDVDNA00BZYA8KS027KPF7N4",
-      "source_contribution_sha256": "8c035c06c615979c42a52f425a279f5e6d3fbe57da2b84218b2ec791b1f69bd5",
+      "source_contribution_sha256": "<contribution-sha256>",
       "initial_authority_digest": "f9cf53f555ee23a7c17c1b0717355c3c107dfc246e51fd9af1c721de2e7a6011",
       "governing_scope_digest": "cee4263b4bc9f1879712bb7e38b41bae59ea53ea97b1379a831e8ad7799fd809",
       "evaluated_at": "2026-01-01T00:00:00Z",
@@ -90,7 +90,7 @@
     },
     {
       "report_id": "sess_01KDVDNA00BZYA8KS027KPF7N4",
-      "source_contribution_sha256": "8c035c06c615979c42a52f425a279f5e6d3fbe57da2b84218b2ec791b1f69bd5",
+      "source_contribution_sha256": "<contribution-sha256>",
       "initial_authority_digest": "f9cf53f555ee23a7c17c1b0717355c3c107dfc246e51fd9af1c721de2e7a6011",
       "governing_scope_digest": "cee4263b4bc9f1879712bb7e38b41bae59ea53ea97b1379a831e8ad7799fd809",
       "evaluated_at": "2026-01-01T00:00:00Z",
@@ -122,7 +122,7 @@
     },
     {
       "report_id": "sess_01KDVDNA00BZYA8KS027KPF7N4",
-      "source_contribution_sha256": "8c035c06c615979c42a52f425a279f5e6d3fbe57da2b84218b2ec791b1f69bd5",
+      "source_contribution_sha256": "<contribution-sha256>",
       "initial_authority_digest": "f9cf53f555ee23a7c17c1b0717355c3c107dfc246e51fd9af1c721de2e7a6011",
       "governing_scope_digest": "cee4263b4bc9f1879712bb7e38b41bae59ea53ea97b1379a831e8ad7799fd809",
       "evaluated_at": "2026-01-01T00:00:00Z",
@@ -154,7 +154,7 @@
     },
     {
       "report_id": "sess_01KDVDNA00BZYA8KS027KPF7N4",
-      "source_contribution_sha256": "8c035c06c615979c42a52f425a279f5e6d3fbe57da2b84218b2ec791b1f69bd5",
+      "source_contribution_sha256": "<contribution-sha256>",
       "initial_authority_digest": "f9cf53f555ee23a7c17c1b0717355c3c107dfc246e51fd9af1c721de2e7a6011",
       "governing_scope_digest": "cee4263b4bc9f1879712bb7e38b41bae59ea53ea97b1379a831e8ad7799fd809",
       "evaluated_at": "2026-01-01T00:00:00Z",
