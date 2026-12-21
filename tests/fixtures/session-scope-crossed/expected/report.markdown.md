@@ -37,19 +37,19 @@ No findings.
 
 ### Change groups
 
-- `cg_497ff29f1ed2641e959310fcc596066f484a0aac036a77eb2dceb3dc8c838e76`: unresolved
+- `cg_497ff29f1ed2641e959310fcc596066f484a0aac036a77eb2dceb3dc8c838e76`: unresolved scope-constraint violation
   - Paths: `src/legacy.ts`
   - Standing: inside the scope you declared
   - Policy: you have not configured a project policy
-- `cg_db5f1f1e97ac9c04476a61450fb3af9909bcdf15c32eddb9113c5a3bf057e050`: unresolved
+- `cg_db5f1f1e97ac9c04476a61450fb3af9909bcdf15c32eddb9113c5a3bf057e050`: unresolved scope-constraint violation
   - Paths: `docs/notes.txt`
   - Standing: outside the scope you declared
   - Policy: you have not configured a project policy
-- `cg_fe218c22d64a74887157aad6a506a1d4a2edfb09a972be8cbf132ca640e3af0c`: unresolved
+- `cg_fe218c22d64a74887157aad6a506a1d4a2edfb09a972be8cbf132ca640e3af0c`: unresolved scope-constraint violation
   - Paths: `vendor/lib.ts`
   - Standing: in an area you marked as protected
   - Policy: you have not configured a project policy
-- `cg_dde7d3811aa00255a8713f64a763fa320d4c23d261e49a68b2114f94689ab619`: not a violation
+- `cg_dde7d3811aa00255a8713f64a763fa320d4c23d261e49a68b2114f94689ab619`: not a scope-constraint violation
   - Paths: `src/app.ts`
   - Standing: inside the scope you declared
   - Policy: you have not configured a project policy

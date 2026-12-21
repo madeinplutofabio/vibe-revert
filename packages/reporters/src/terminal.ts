@@ -131,7 +131,7 @@
 
 import type { ChangedFile, CheckResult, Evidence, ReportFile } from "@viberevert/session-format";
 
-import { violationSummarySentence } from "./authority-copy.js";
+import { changeGroupNoun, violationSummarySentence } from "./authority-copy.js";
 import type { AuthorityGroupRow, AuthorityView } from "./authority-section.js";
 import { buildAuthorityView } from "./authority-section.js";
 import { sanitizeTerminalText as safe } from "./terminal-sanitize.js";
@@ -411,7 +411,7 @@ function buildAuthorityRecovery(view: AuthorityView): string[] {
 function buildAuthoritySection(view: AuthorityView): string[] {
   const lines: string[] = [];
   lines.push(RULE_SINGLE);
-  lines.push(`Authority (${view.groupCount} change groups)`);
+  lines.push(`Authority (${view.groupCount} ${changeGroupNoun(view.groupCount)})`);
   lines.push(RULE_SINGLE);
   lines.push("");
   lines.push(headerLine("Scope", view.scopeDeclared ? "declared" : "not declared"));
@@ -439,7 +439,7 @@ function buildAuthoritySection(view: AuthorityView): string[] {
     // No "more than that": with no unresolved violations there is nothing for
     // "more" to be more than, and the sentence has to read correctly on its
     // own because the two counts are independent.
-    const noun = view.waivedViolationCount === 1 ? "change group" : "change groups";
+    const noun = changeGroupNoun(view.waivedViolationCount);
     const verb = view.waivedViolationCount === 1 ? "was" : "were";
     lines.push(
       `${String(view.waivedViolationCount)} ${noun} ${verb} cleared by a waiver you recorded.`,
@@ -463,7 +463,7 @@ function buildAuthoritySection(view: AuthorityView): string[] {
   if (view.hiddenRowCount > 0) {
     lines.push("");
     lines.push(
-      `... and ${String(view.hiddenRowCount)} more change groups. Use --json for all of them.`,
+      `... and ${String(view.hiddenRowCount)} more ${changeGroupNoun(view.hiddenRowCount)}. Use --json for all of them.`,
     );
   }
 

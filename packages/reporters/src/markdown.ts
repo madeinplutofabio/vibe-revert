@@ -84,7 +84,11 @@
 
 import type { ChangedFile, CheckResult, Evidence, ReportFile } from "@viberevert/session-format";
 
-import { violationSummarySentence } from "./authority-copy.js";
+import {
+  changeGroupNoun,
+  scopeViolationStandingCopy,
+  violationSummarySentence,
+} from "./authority-copy.js";
 import type { AuthorityGroupRow, AuthorityView } from "./authority-section.js";
 import { buildAuthorityView } from "./authority-section.js";
 import { inlineCode, inlineMarkdown } from "./markdown-escape.js";
@@ -322,11 +326,10 @@ function buildChangedFilesSection(changedFiles: readonly ChangedFile[]): string[
 // the escapes as literal text.
 
 function buildAuthorityRowBullets(row: AuthorityGroupRow): string[] {
-  const state = !row.faulted
-    ? "not a violation"
-    : row.waivedBy === undefined
-      ? "unresolved"
-      : "cleared by a waiver";
+  const state = scopeViolationStandingCopy({
+    faulted: row.faulted,
+    waived: row.waivedBy !== undefined,
+  });
   const lines: string[] = [
     // A colon, not the em dash the changed-files bullets use. That separator
     // predates this section and migrating it would rewrite every Markdown
@@ -395,7 +398,7 @@ function buildAuthoritySection(view: AuthorityView): string[] {
   if (view.waivedViolationCount > 0) {
     // Byte-identical to the terminal renderer's sentence. See the widening
     // statement above for why.
-    const noun = view.waivedViolationCount === 1 ? "change group" : "change groups";
+    const noun = changeGroupNoun(view.waivedViolationCount);
     const verb = view.waivedViolationCount === 1 ? "was" : "were";
     lines.push("");
     lines.push(`${view.waivedViolationCount} ${noun} ${verb} cleared by a waiver you recorded.`);
@@ -419,7 +422,7 @@ function buildAuthoritySection(view: AuthorityView): string[] {
   if (view.hiddenRowCount > 0) {
     lines.push("");
     lines.push(
-      `... and ${view.hiddenRowCount} more change groups. Use \`--json\` for all of them.`,
+      `... and ${view.hiddenRowCount} more ${changeGroupNoun(view.hiddenRowCount)}. Use \`--json\` for all of them.`,
     );
   }
 

@@ -121,3 +121,43 @@ export function violationSummarySentence(count: number): string {
     ? "1 change group violated a constraint in the scope you declared, and nothing has cleared it."
     : `${String(count)} change groups violated constraints in the scope you declared, and nothing has cleared them.`;
 }
+
+/**
+ * "change group" or "change groups", by count.
+ *
+ * ONE owner, for the same reason `violationSummarySentence` is one: the phrase
+ * appeared in five places across the two renderers and three of them hardcoded
+ * the plural, so a single-group report said "Authority (1 change groups)" and
+ * a report hiding one row said "1 more change groups". Each site choosing its
+ * own noun is how two of five came out right and three did not.
+ */
+export function changeGroupNoun(count: number): string {
+  return count === 1 ? "change group" : "change groups";
+}
+
+/**
+ * What a group's standing on the SCOPE-CONSTRAINT axis is, in Markdown.
+ *
+ * Named for the axis rather than left bare. `not a violation` beside a line
+ * reading `Policy: your policy does not allow it` says two things that sound
+ * contradictory and are not: a policy DENY and a scope-constraint violation are
+ * orthogonal, so a denied group genuinely is not a violation OF THE SCOPE. The
+ * bare wording made the reader guess which system was meant, and the terminal
+ * has no equivalent problem because it marks the axis with `[ ]` and `[!]`
+ * rather than with a word.
+ *
+ * All THREE states name the axis, including the waived one. A bare `cleared by
+ * a waiver` beside a policy DENY invites the reader to conclude the DENY was
+ * cleared, which is false: `ALLOW_ONCE` clears scope-violation candidacy and
+ * explicitly does not override an independently matched policy decision. The
+ * group keeps its reason codes and the policy rule may still deny it.
+ */
+export function scopeViolationStandingCopy(args: {
+  readonly faulted: boolean;
+  readonly waived: boolean;
+}): string {
+  if (!args.faulted) return "not a scope-constraint violation";
+  return args.waived
+    ? "scope-constraint violation cleared by a waiver"
+    : "unresolved scope-constraint violation";
+}

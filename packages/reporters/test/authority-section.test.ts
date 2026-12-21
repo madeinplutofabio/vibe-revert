@@ -179,6 +179,64 @@ describe("a report with no bound authority gets no section", () => {
     expect(markdown(file)).not.toContain("## Authority");
   });
 
+  it("says 'change group' for ONE and 'change groups' otherwise", () => {
+    // `Authority (1 change groups)` shipped in the first authority golden. The
+    // noun has one owner now, so this pins both arms of it rather than the one
+    // that was wrong.
+    const one = makeReport({
+      groups: [
+        {
+          change_group_id: "cg_single",
+          paths: [{ path: "src/a.ts", reason_codes: ["scope.path_within_declared_scope"] }],
+        },
+      ],
+    });
+    expect(terminal(one)).toContain("Authority (1 change group)");
+    expect(terminal(one)).not.toContain("1 change groups");
+
+    const two = makeReport({
+      groups: [
+        {
+          change_group_id: "cg_one",
+          paths: [{ path: "src/a.ts", reason_codes: ["scope.path_within_declared_scope"] }],
+        },
+        {
+          change_group_id: "cg_two",
+          paths: [{ path: "src/b.ts", reason_codes: ["scope.path_within_declared_scope"] }],
+        },
+      ],
+    });
+    expect(terminal(two)).toContain("Authority (2 change groups)");
+  });
+
+  it("says 'more change group' when exactly ONE row is hidden", () => {
+    // The display cap is 20, so 21 groups hide exactly one. The plural was
+    // hardcoded here too.
+    const groups: Group[] = Array.from({ length: 21 }, (_, i) => ({
+      change_group_id: `cg_${String(i).padStart(3, "0")}`,
+      paths: [{ path: `src/f${String(i)}.ts`, reason_codes: ["scope.path_within_declared_scope"] }],
+    }));
+    const file = makeReport({ groups });
+    expect(terminal(file)).toContain("... and 1 more change group.");
+    expect(terminal(file)).not.toContain("1 more change groups");
+    expect(markdown(file)).toContain("... and 1 more change group.");
+    expect(markdown(file)).not.toContain("1 more change groups");
+
+    // Built explicitly rather than spread from `groups[0]`: indexed access is
+    // `T | undefined` here, so the spread would make `paths` optional and the
+    // result is not a `Group`.
+    const twoHidden = makeReport({
+      groups: [
+        ...groups,
+        {
+          change_group_id: "cg_x",
+          paths: [{ path: "src/x.ts", reason_codes: ["scope.path_within_declared_scope"] }],
+        },
+      ],
+    });
+    expect(terminal(twoHidden)).toContain("... and 2 more change groups.");
+  });
+
   it("prints the section for an evaluation that found nothing", () => {
     // The OTHER state: binding present with `integrity_events: []` means
     // authority was evaluated and had no subjects, which is a fact worth
@@ -689,6 +747,36 @@ describe("the two human renderers state the same facts", () => {
       );
       expect(out).toContain("--only src/migrations/0001.sql --only vendor/b.ts");
     }
+  });
+
+  it("NAMES the axis a group is or is not violating, in markdown", () => {
+    // `: not a violation` beside `Policy: your policy does not allow it` reads
+    // as a contradiction until you know the two are orthogonal. The axis is
+    // named now, which is what makes both lines readable together.
+    const clean = makeReport({
+      groups: [
+        {
+          change_group_id: "cg_clean",
+          paths: [{ path: "src/a.ts", reason_codes: ["scope.path_within_declared_scope"] }],
+        },
+      ],
+    });
+    expect(markdown(clean)).toContain("not a scope-constraint violation");
+    expect(markdown(clean)).not.toMatch(/: not a violation$/m);
+
+    const faulted = makeReport({ groups: [OUTSIDE] });
+    expect(markdown(faulted)).toContain("unresolved scope-constraint violation");
+    expect(markdown(faulted)).not.toMatch(/: unresolved$/m);
+
+    // The third state names the axis too. Bare `cleared by a waiver` beside a
+    // policy line invites the reader to think the DECISION was cleared, which
+    // `ALLOW_ONCE` explicitly does not do.
+    const waived = makeReport({
+      groups: [{ ...OUTSIDE, waived_by_sequence: 3 }],
+      applied: [{ sequence: 3, event_digest: WAIVER_DIGEST, application: "ALLOW_ONCE" }],
+    });
+    expect(markdown(waived)).toContain("scope-constraint violation cleared by a waiver");
+    expect(markdown(waived)).not.toMatch(/: cleared by a waiver$/m);
   });
 
   it("escapes a path in markdown as a code span, never as escaped prose", () => {
