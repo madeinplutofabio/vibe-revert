@@ -40,7 +40,19 @@ export default defineProject({
     // step 15 benchmarks, not by this number. Raising it does mean a test
     // silently degrading from ~1.4s to ~19s would not be caught here; that is
     // the accepted cost of not encoding an arbitrary allowlist.
+    //
+    // `hookTimeout` MATCHES it, and was missing until M 0.9.0 step 15. Vitest
+    // defaults hooks to 10s independently of `testTimeout`, so the `beforeEach`
+    // blocks in this package ran on half the budget of the tests they serve
+    // while doing the same class of work: `scope-expansion-real-journey` sets up
+    // a repo with four `git` process spawns before each of its 39 tests, and on
+    // Windows that crossed 10s on a loaded CI runner while five other cells
+    // passed. At least a dozen test files here pair `beforeEach` with
+    // `mkdtemp`, so the exposure was never specific to one file. The split was
+    // an omission rather than a decision: nothing above argues hooks should get
+    // less, and the same hang-guard reasoning applies to both.
     testTimeout: 20000,
+    hookTimeout: 20_000,
     passWithNoTests: true,
     server: {
       deps: {
