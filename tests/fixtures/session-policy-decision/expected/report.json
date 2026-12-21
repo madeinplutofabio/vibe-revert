@@ -1,0 +1,80 @@
+{
+  "schema_version": "1.1",
+  "kind": "session_bound",
+  "report_id": "sess_01KDVDNA00BZYA8KS027KPF7N4",
+  "since_kind": "session_id",
+  "since_ref": "sess_01KDVDNA00BZYA8KS027KPF7N4",
+  "since_resolved_sha": "0000000000000000000000000000000000000000",
+  "source_contribution_sha256": "<contribution-sha256>",
+  "written_at": "2026-01-01T00:00:00Z",
+  "report": {
+    "schema_version": "1.0",
+    "session_id": "sess_01KDVDNA00BZYA8KS027KPF7N4",
+    "started_at": "2026-01-01T00:00:00Z",
+    "ended_at": "2026-01-01T00:00:00Z",
+    "detected_frameworks": [],
+    "checkpoint_id": "cp_01KDVDNA00HMDCQ95QZSDQBCYC",
+    "risk_level": "low",
+    "changed_files": [
+      {
+        "path": "src/internal/notes.ts",
+        "status": "modified",
+        "risk_tags": [],
+        "risk_level": "low"
+      }
+    ],
+    "results": [],
+    "rollback_available": true
+  },
+  "rule_provenance": [],
+  "task_provenance": {
+    "source": "none"
+  },
+  "integrity_events": [
+    {
+      "report_id": "sess_01KDVDNA00BZYA8KS027KPF7N4",
+      "source_contribution_sha256": "<contribution-sha256>",
+      "initial_authority_digest": "a81d1029ca6e2ed542d22b7f21310faad98e87ee849373b5a5fffa79d709b117",
+      "governing_scope_digest": "ab588329d95f301d45b47efe409bbf6d6dc1fcb0378c3c99d6c5627372735cfc",
+      "evaluated_at": "2026-01-01T00:00:00Z",
+      "capability_timing": "post_write",
+      "enforcement_effect": "detected_after_write",
+      "reason_codes": [
+        "policy.rule_matched",
+        "scope.path_within_declared_scope"
+      ],
+      "subject": {
+        "kind": "change_groups",
+        "groups": [
+          {
+            "change_group_id": "cg_c76166d28965cb44852c1086db5d445f0410c0242f9cc4185e1efd3c8afa59cb",
+            "paths": [
+              {
+                "path": "src/internal/notes.ts",
+                "reason_codes": [
+                  "scope.path_within_declared_scope"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "outcome": {
+        "kind": "decided",
+        "decision": "DENY",
+        "rule": {
+          "rule_id": "project.deny-internal",
+          "origin": "local_project",
+          "layer": "project",
+          "priority": 100
+        }
+      },
+      "findings": []
+    }
+  ],
+  "authority_evaluation_binding": {
+    "initial_authority_digest": "a81d1029ca6e2ed542d22b7f21310faad98e87ee849373b5a5fffa79d709b117",
+    "governing_scope_digest": "ab588329d95f301d45b47efe409bbf6d6dc1fcb0378c3c99d6c5627372735cfc",
+    "applied_authority_events": []
+  }
+}

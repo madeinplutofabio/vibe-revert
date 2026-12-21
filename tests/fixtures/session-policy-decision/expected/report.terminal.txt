@@ -1,0 +1,40 @@
+================================================================================
+VibeRevert Report
+================================================================================
+
+Report ID:    sess_01KDVDNA00BZYA8KS027KPF7N4
+Kind:         session_bound
+Since:        sess_01KDVDNA00BZYA8KS027KPF7N4 (kind: session_id)
+Resolved SHA: 0000000000000000000000000000000000000000
+Written at:   2026-01-01T00:00:00Z
+Frameworks:   (none)
+
+Risk Level:   LOW
+
+--------------------------------------------------------------------------------
+Findings (0)
+--------------------------------------------------------------------------------
+
+(none)
+
+--------------------------------------------------------------------------------
+Changed Files (1)
+--------------------------------------------------------------------------------
+
+M  src/internal/notes.ts  []  LOW
+
+--------------------------------------------------------------------------------
+Authority (1 change group)
+--------------------------------------------------------------------------------
+
+Scope:        declared
+
+Where the changes sit:
+  1 inside the scope you declared
+
+No change group violated a constraint in the scope you declared.
+
+[ ] cg_c76166d28965cb44852c1086db5d445f0410c0242f9cc4185e1efd3c8afa59cb
+    Paths: src/internal/notes.ts
+    Standing: inside the scope you declared
+    Policy: your policy does not allow it (rule project.deny-internal)

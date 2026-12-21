@@ -1,0 +1,36 @@
+{
+  "files": [
+    {
+      "path": "package.json",
+      "content": "{\n  \"name\": \"policy-fixture\",\n  \"private\": true,\n  \"version\": \"1.0.0\"\n}\n"
+    },
+    {
+      "path": "src/app.ts",
+      "content": "export function app(): string {\n  return \"ok\";\n}\n"
+    },
+    {
+      "path": "src/internal/notes.ts",
+      "content": "export const NOTES = 1;\n"
+    }
+  ],
+  "git_init": true,
+  "checkpoint": false,
+  "session": {
+    "scope": {
+      "allowed": ["src/**"]
+    },
+    "policy": {
+      "rules": [
+        {
+          "id": "deny-internal",
+          "decision": "DENY",
+          "when": {
+            "paths": ["src/internal/**"]
+          }
+        }
+      ]
+    }
+  },
+  "frameworks": [],
+  "expected_check_exit_code": 0
+}

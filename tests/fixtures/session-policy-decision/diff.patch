@@ -1,0 +1,8 @@
+diff --git a/src/internal/notes.ts b/src/internal/notes.ts
+index 47c27a8..c887907 100644
+--- a/src/internal/notes.ts
++++ b/src/internal/notes.ts
+@@ -1 +1,2 @@
+-export const NOTES = 1;
++export const NOTES = 2;
++export const REVISED = true;
