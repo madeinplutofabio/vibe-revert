@@ -420,6 +420,113 @@ describe("the widening sentence", () => {
 // The selector guard
 // =============================================================================
 
+describe("the violation summary states which of FOUR histories happened", () => {
+  // `violationCount` and `waivedViolationCount` are independent, so four
+  // combinations exist and each is a different fact. The sentence took ONE
+  // count until M 0.9.0 step 15, which made a cleared violation read as "no
+  // change group violated a constraint" directly above "1 change group was
+  // cleared by a waiver you recorded": two statements that contradict.
+  const CLEAN: Group = {
+    change_group_id: "cg_clean",
+    paths: [{ path: "src/ok.ts", reason_codes: ["scope.path_within_declared_scope"] }],
+  };
+  const SECOND_OUTSIDE: Group = {
+    change_group_id: "cg_outside_two",
+    paths: [{ path: "vendor/c.ts", reason_codes: ["scope.path_outside_declared_scope"] }],
+  };
+  const WAIVED = { ...OUTSIDE, waived_by_sequence: 3 };
+  const APPLIED = [
+    { sequence: 3, event_digest: WAIVER_DIGEST, application: "ALLOW_ONCE" },
+  ] as const;
+
+  const NONE = "No change group violated a constraint in the scope you declared.";
+  const ALL_CLEARED = "No scope-constraint violations remain unresolved.";
+
+  it("0 unresolved, 0 waived: nothing violated anything", () => {
+    const file = makeReport({ groups: [CLEAN] });
+    for (const out of [terminal(file), markdown(file)]) {
+      expect(out).toContain(NONE);
+      expect(out).not.toContain(ALL_CLEARED);
+      expect(out).not.toContain("cleared by a waiver you recorded");
+    }
+  });
+
+  it("0 unresolved, 1 waived: nothing REMAINS, and the history is kept", () => {
+    const file = makeReport({ groups: [WAIVED], applied: [...APPLIED] });
+    for (const out of [terminal(file), markdown(file)]) {
+      // The false sentence must be absent: a violation DID occur here.
+      expect(out).not.toContain(NONE);
+      expect(out).toContain(ALL_CLEARED);
+      // And the cleared count still explains the history beside it.
+      expect(out).toContain("1 change group was cleared by a waiver you recorded.");
+    }
+  });
+
+  it("2 unresolved, 0 waived: the existing wording, unchanged", () => {
+    const file = makeReport({ groups: [OUTSIDE, SECOND_OUTSIDE] });
+    for (const out of [terminal(file), markdown(file)]) {
+      expect(out).toContain(
+        "2 change groups violated constraints in the scope you declared, and nothing has cleared them.",
+      );
+      expect(out).not.toContain("cleared by a waiver you recorded");
+    }
+  });
+
+  it("1 unresolved, 1 waived: states what is OPEN, not what nothing cleared", () => {
+    const file = makeReport({ groups: [WAIVED, SECOND_OUTSIDE], applied: [...APPLIED] });
+    for (const out of [terminal(file), markdown(file)]) {
+      expect(out).toContain("1 change group still has an unresolved scope-constraint violation.");
+      expect(out).toContain("1 change group was cleared by a waiver you recorded.");
+      // "nothing has cleared them" is true only of the unresolved groups and
+      // reads as a contradiction beside a cleared count, so the mixed case must
+      // not use it.
+      expect(out).not.toContain("nothing has cleared");
+      expect(out).not.toContain(NONE);
+      expect(out).not.toContain(ALL_CLEARED);
+    }
+  });
+
+  it("pluralizes the mixed case", () => {
+    const third: Group = {
+      change_group_id: "cg_outside_three",
+      paths: [{ path: "vendor/d.ts", reason_codes: ["scope.path_outside_declared_scope"] }],
+    };
+    // Sorted by `change_group_id` ascending, which the schema REFUSES to
+    // accept otherwise: `cg_outside_three` sorts before `cg_outside_two`.
+    const file = makeReport({
+      groups: [WAIVED, third, SECOND_OUTSIDE],
+      applied: [...APPLIED],
+    });
+    expect(terminal(file)).toContain(
+      "2 change groups still have unresolved scope-constraint violations.",
+    );
+  });
+
+  it("offers recovery for ONLY the unresolved group in a mixed history", () => {
+    const file = makeReport({ groups: [WAIVED, SECOND_OUTSIDE], applied: [...APPLIED] });
+    const recovery = recoveryAssessment(file);
+    expect(recovery.kind).toBe("offerable");
+    if (recovery.kind !== "offerable") return;
+    // The waived group's alias must NOT be selectable: a waiver removes
+    // recovery candidacy without rewriting history.
+    expect(recovery.groups).toEqual(["cg_outside_two"]);
+    expect(recovery.selectors).toEqual(["vendor/c.ts"]);
+    expect(terminal(file)).toContain("--only vendor/c.ts");
+    // The waived group still gets its own ROW, correctly: a waiver clears
+    // recovery candidacy, it does not hide what happened. What it must not do
+    // is appear in the suggested command.
+    expect(terminal(file)).toContain("vendor/b.ts");
+    expect(terminal(file)).not.toContain("--only vendor/b.ts");
+  });
+
+  it("offers NO command when every violation is waived", () => {
+    const file = makeReport({ groups: [WAIVED], applied: [...APPLIED] });
+    expect(recoveryAssessment(file).kind).toBe("nothing_to_recover");
+    expect(terminal(file)).not.toContain("Next: viberevert rollback");
+    expect(markdown(file)).not.toContain("viberevert rollback --apply");
+  });
+});
+
 describe("the printed selector must be provably exact", () => {
   it("accepts an ordinary repository path", () => {
     expect(isExactSelector("src/auth/login.ts")).toBe(true);

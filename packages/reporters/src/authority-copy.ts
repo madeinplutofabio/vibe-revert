@@ -115,11 +115,31 @@ export const DECISION_COPY: Readonly<Record<PolicyDecision, string>> = {
  *
  * HISTORICAL, like everything else here: nothing was blocked or prevented.
  */
-export function violationSummarySentence(count: number): string {
-  if (count === 0) return "No change group violated a constraint in the scope you declared.";
-  return count === 1
-    ? "1 change group violated a constraint in the scope you declared, and nothing has cleared it."
-    : `${String(count)} change groups violated constraints in the scope you declared, and nothing has cleared them.`;
+export function violationSummarySentence(counts: {
+  readonly unresolved: number;
+  readonly waived: number;
+}): string {
+  const { unresolved, waived } = counts;
+  if (unresolved === 0) {
+    // The two zero-unresolved histories are DIFFERENT facts. Saying nothing
+    // violated a constraint when something did and was cleared is false, and it
+    // contradicts the cleared-count sentence printed beside it.
+    return waived === 0
+      ? "No change group violated a constraint in the scope you declared."
+      : "No scope-constraint violations remain unresolved.";
+  }
+  if (waived === 0) {
+    return unresolved === 1
+      ? "1 change group violated a constraint in the scope you declared, and nothing has cleared it."
+      : `${String(unresolved)} change groups violated constraints in the scope you declared, and nothing has cleared them.`;
+  }
+  // MIXED. The unchanged wording above ends "nothing has cleared them", which
+  // is true of the unresolved groups and misleading next to a cleared count, so
+  // the mixed case states only what is still open and leaves the history to the
+  // cleared-count sentence.
+  return unresolved === 1
+    ? "1 change group still has an unresolved scope-constraint violation."
+    : `${String(unresolved)} change groups still have unresolved scope-constraint violations.`;
 }
 
 /**
