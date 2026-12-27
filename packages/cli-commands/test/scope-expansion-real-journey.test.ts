@@ -33,7 +33,13 @@ import { dirname, join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { promisify } from "node:util";
 
-import { ReportFileSchema, SessionStateSchema } from "@viberevert/session-format";
+import { getObject } from "@viberevert/core";
+import {
+  type AllowOnceBinding,
+  AuthorityExpansionEventSchema,
+  ReportFileSchema,
+  SessionStateSchema,
+} from "@viberevert/session-format";
 import { Cli, type Command } from "clipanion";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -1074,6 +1080,172 @@ describe("authority stays bound to session start", () => {
     const after = SessionStateSchema.parse(JSON.parse(await readFile(statePath, "utf8")));
     expect(after.authority_snapshot).toEqual(before.authority_snapshot);
     await run(EndCommand, "end");
+  });
+
+  it("a post-session WAIVER does not rewrite the authority snapshot either", async () => {
+    // M 0.9.0 step 15. The case above proves the snapshot survives an
+    // EXPAND_SESSION_SCOPE. It says nothing about ALLOW_ONCE, which takes a
+    // different route: a waiver binds a report and named groups, and is decided
+    // after `end` rather than during the session. Fixture 3 pins the rendered
+    // result of that route, so the invariant underneath it is measured here
+    // rather than inferred from the expansion case.
+    const sessionId = await endedSessionWithOutsideEdit();
+    await attempt(CheckCommand, "check", "--since", sessionId);
+    const first = await readReport(sessionId);
+    const outsideGroup = outsideGroupId(first);
+
+    // The BEFORE side of the transition: no waiver has been applied yet, so a
+    // later assertion that exactly one exists is measuring a change rather than
+    // a standing condition.
+    expect(
+      (first.authority_evaluation_binding?.applied_authority_events ?? []).filter(
+        (event) => event.application === "ALLOW_ONCE",
+      ),
+    ).toHaveLength(0);
+
+    // The report's EXACT persisted bytes, captured before anything can overwrite
+    // them. A session-bound report lives at one path that every later `check`
+    // replaces, which is precisely why the waiver preserves a copy, and the only
+    // way to prove the copy is of THIS report is to hold the original bytes.
+    const reportPath = join(tmpRoot, ".viberevert", "sessions", sessionId, "report.json");
+    const firstBytes = await readFile(reportPath);
+
+    const statePath = join(tmpRoot, ".viberevert", "sessions", sessionId, "session.json");
+    const before = SessionStateSchema.parse(JSON.parse(await readFile(statePath, "utf8")));
+
+    // PRESENT before compared. `toEqual(undefined, undefined)` passes, so a
+    // session that never recorded authority would satisfy the comparison below
+    // while proving nothing at all.
+    expect(before.authority_snapshot).toBeDefined();
+    expect(before.authority_snapshot?.scope?.contract.paths.allowed).toEqual(["src/**"]);
+
+    const requested = await run(
+      ScopeRequestCommand,
+      "scope",
+      "request",
+      "--session",
+      sessionId,
+      "--allow",
+      "docs/**",
+      "--json",
+    );
+    await run(
+      ScopeDecideCommand,
+      "scope",
+      "decide",
+      "--session",
+      sessionId,
+      "--request",
+      requestDigestFrom(requested.stdout),
+      "--allow",
+      "--report",
+      first.report_id,
+      "--group",
+      outsideGroup,
+    );
+
+    const after = SessionStateSchema.parse(JSON.parse(await readFile(statePath, "utf8")));
+    expect(after.authority_snapshot).toEqual(before.authority_snapshot);
+
+    // The waiver REALLY LANDED, so the comparison above cannot pass by the
+    // decision having done nothing. A no-op would leave the snapshot equal too.
+    await attempt(CheckCommand, "check", "--since", sessionId);
+    const second = await readReport(sessionId);
+    const applied = second.authority_evaluation_binding?.applied_authority_events ?? [];
+    const waivers = applied.filter((event) => event.application === "ALLOW_ONCE");
+    expect(waivers).toHaveLength(1);
+
+    // BOUND to the intended group, at the sequence of the event that applied
+    // it. Presence alone would not distinguish this waiver from an unrelated
+    // one that happened to produce similar output.
+    const groups = (second.integrity_events ?? []).flatMap((event) =>
+      event.subject.kind === "change_groups" ? event.subject.groups : [],
+    );
+    // EXISTS before compared, both sides.
+    const waived = groups.find((g) => g.change_group_id === outsideGroup);
+    expect(waived).toBeDefined();
+    expect(waived?.waived_by_sequence).toBeDefined();
+    expect(waivers[0]?.sequence).toBeDefined();
+    expect(waived?.waived_by_sequence).toBe(waivers[0]?.sequence);
+
+    // THE PERSISTED RECORD, not the argument. Passing `--report` proves what was
+    // requested; only the chain says what was recorded. `AllowOnceBindingSchema`
+    // retains the report id, the preserved report bytes, the contribution digest
+    // and the covered groups, so all of it is assertable here.
+    const chainDir = join(tmpRoot, ".viberevert", "sessions", sessionId, "expansions");
+    const records = [];
+    for (const name of (await readdir(chainDir)).slice().sort()) {
+      records.push(
+        AuthorityExpansionEventSchema.parse(
+          JSON.parse(await readFile(join(chainDir, name), "utf8")),
+        ),
+      );
+    }
+    // `intended_application` is a discriminated union on `application`, so the
+    // ALLOW_ONCE arm is reached by narrowing rather than by optional access:
+    // the EXPAND_SESSION_SCOPE arm carries no binding at all.
+    // Narrowed explicitly: `intended_application` is OPTIONAL, because a DENY
+    // decision intends no application at all, and its ALLOW arm is a union on
+    // `application` where only the ALLOW_ONCE member carries a binding.
+    const bindings: AllowOnceBinding[] = [];
+    for (const record of records) {
+      if (record.event.kind !== "decision") continue;
+      const intended = record.event.intended_application;
+      if (intended === undefined) continue;
+      if (intended.application !== "ALLOW_ONCE") continue;
+      bindings.push(intended.allow_once);
+    }
+    expect(bindings).toHaveLength(1);
+    const allowOnce = bindings[0];
+    expect(allowOnce).toBeDefined();
+    expect(allowOnce?.report_id).toBe(first.report_id);
+    expect(allowOnce?.change_group_ids).toEqual([outsideGroup]);
+    expect(allowOnce?.source_contribution_sha256).toBe(first.source_contribution_sha256);
+    // IDENTITY, not merely well-formedness. `toMatch(/^[0-9a-f]{64}$/)` would
+    // pass for any unrelated valid digest, so the preserved object is retrieved
+    // and compared BYTE FOR BYTE with the original report captured above.
+    // `getObject` rehashes on read, so this also re-verifies the stored copy.
+    const preserved = await getObject(tmpRoot, allowOnce?.source_report_sha256 ?? "");
+    expect(preserved.equals(firstBytes)).toBe(true);
+
+    // And the comparison means something only because the live report really was
+    // replaced: if the second check had left it alone, the preserved copy would
+    // trivially equal a file that never moved.
+    const currentBytes = await readFile(reportPath);
+    expect(currentBytes.equals(firstBytes)).toBe(false);
+
+    // And bound to the REPORT it was granted against, over the same
+    // contribution the second report was computed from.
+    //
+    // PRESENT before compared, for the same reason the snapshot was: every
+    // comparison below reads an optional field through `?.` on BOTH sides, so
+    // two absent values would satisfy it while proving nothing.
+    expect(first.source_contribution_sha256).toBeDefined();
+    expect(second.source_contribution_sha256).toBe(first.source_contribution_sha256);
+
+    const firstBinding = first.authority_evaluation_binding;
+    const secondBinding = second.authority_evaluation_binding;
+    expect(firstBinding).toBeDefined();
+    expect(secondBinding).toBeDefined();
+    expect(firstBinding?.governing_scope_digest).toBeDefined();
+
+    // The governing scope did not move: a waiver clears candidacy and widens
+    // nothing, which is the other half of "does not rewrite authority".
+    expect(secondBinding?.initial_authority_digest).toBe(firstBinding?.initial_authority_digest);
+    expect(secondBinding?.governing_scope_digest).toBe(firstBinding?.governing_scope_digest);
+
+    // No expansion was applied by the waiver, which is what makes the two
+    // digest comparisons above meaningful rather than incidental.
+    expect(
+      (firstBinding?.applied_authority_events ?? []).filter(
+        (event) => event.application === "EXPAND_SESSION_SCOPE",
+      ),
+    ).toHaveLength(0);
+    expect(
+      (secondBinding?.applied_authority_events ?? []).filter(
+        (event) => event.application === "EXPAND_SESSION_SCOPE",
+      ),
+    ).toHaveLength(0);
   });
 });
 
