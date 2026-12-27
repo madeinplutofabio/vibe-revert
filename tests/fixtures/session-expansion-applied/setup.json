@@ -1,0 +1,28 @@
+{
+  "files": [
+    {
+      "path": "package.json",
+      "content": "{\n  \"name\": \"expansion-fixture\",\n  \"private\": true,\n  \"version\": \"1.0.0\"\n}\n"
+    },
+    {
+      "path": "src/app.ts",
+      "content": "export function app(): string {\n  return \"ok\";\n}\n"
+    },
+    {
+      "path": "vendor/lib.ts",
+      "content": "export const VENDOR = 1;\n"
+    }
+  ],
+  "git_init": true,
+  "checkpoint": false,
+  "session": {
+    "scope": {
+      "allowed": ["src/**"]
+    },
+    "expansion": {
+      "allow": ["vendor/**"]
+    }
+  },
+  "frameworks": [],
+  "expected_check_exit_code": 0
+}

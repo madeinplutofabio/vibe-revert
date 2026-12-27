@@ -1,0 +1,8 @@
+diff --git a/vendor/lib.ts b/vendor/lib.ts
+index 94e2b73..a10f251 100644
+--- a/vendor/lib.ts
++++ b/vendor/lib.ts
+@@ -1 +1,2 @@
+-export const VENDOR = 1;
++export const VENDOR = 2;
++export const PATCHED = true;
