@@ -1,0 +1,21 @@
+diff --git a/src/alpha.ts b/src/alpha.ts
+index 8932eb6..55f262d 100644
+--- a/src/alpha.ts
++++ b/src/alpha.ts
+@@ -1 +1,2 @@
+ export const ALPHA = 1;
++export const ALPHA_EXTRA = true;
+diff --git a/src/beta.ts b/src/beta.ts
+index 1c97ebc..7296506 100644
+--- a/src/beta.ts
++++ b/src/beta.ts
+@@ -1 +1,2 @@
+ export const BETA = 1;
++export const BETA_EXTRA = true;
+diff --git a/src/gamma.ts b/src/gamma.ts
+index 8a2852d..a7d7825 100644
+--- a/src/gamma.ts
++++ b/src/gamma.ts
+@@ -1 +1,2 @@
+ export const GAMMA = 1;
++export const GAMMA_EXTRA = true;

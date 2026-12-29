@@ -1,0 +1,31 @@
+{
+  "files": [
+    {
+      "path": "package.json",
+      "content": "{\n  \"name\": \"budget-fixture\",\n  \"private\": true,\n  \"version\": \"1.0.0\"\n}\n"
+    },
+    {
+      "path": "src/alpha.ts",
+      "content": "export const ALPHA = 1;\n"
+    },
+    {
+      "path": "src/beta.ts",
+      "content": "export const BETA = 1;\n"
+    },
+    {
+      "path": "src/gamma.ts",
+      "content": "export const GAMMA = 1;\n"
+    }
+  ],
+  "git_init": true,
+  "checkpoint": false,
+  "session": {
+    "scope": {
+      "allowed": ["src/**"],
+      "max_files": 1,
+      "max_change_groups": 2
+    }
+  },
+  "frameworks": [],
+  "expected_check_exit_code": 0
+}

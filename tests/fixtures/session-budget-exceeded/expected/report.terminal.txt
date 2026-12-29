@@ -1,0 +1,56 @@
+================================================================================
+VibeRevert Report
+================================================================================
+
+Report ID:    sess_01KDVDNA00BZYA8KS027KPF7N4
+Kind:         session_bound
+Since:        sess_01KDVDNA00BZYA8KS027KPF7N4 (kind: session_id)
+Resolved SHA: 0000000000000000000000000000000000000000
+Written at:   2026-01-01T00:00:00Z
+Frameworks:   (none)
+
+Risk Level:   LOW
+
+--------------------------------------------------------------------------------
+Findings (0)
+--------------------------------------------------------------------------------
+
+(none)
+
+--------------------------------------------------------------------------------
+Changed Files (3)
+--------------------------------------------------------------------------------
+
+M  src/alpha.ts  []  LOW
+M  src/beta.ts  []  LOW
+M  src/gamma.ts  []  LOW
+
+--------------------------------------------------------------------------------
+Authority (3 change groups)
+--------------------------------------------------------------------------------
+
+Scope:        declared
+
+Where the changes sit:
+  3 inside the scope you declared
+
+No individual change group violated a scope constraint, but the session exceeded its declared limits.
+
+Limit max_files: you allowed 1, the session produced 3 across 3 change groups.
+
+Limit max_change_groups: you allowed 2, the session produced 3 across 3 change groups.
+
+[ ] cg_55757d265e86b5049b0f5ba34001d97b78d7c76e496e703f084110128d40ae78
+    Paths: src/alpha.ts
+    Standing: inside the scope you declared
+    Policy: you have not configured a project policy
+
+[ ] cg_8fc5a7e2912489559c27b53a7f4530b9bdb9d117672bfe9a14bbb639ae356c8e
+    Paths: src/beta.ts
+    Standing: inside the scope you declared
+    Policy: you have not configured a project policy
+
+[ ] cg_c00814854fa8159a26dcccb1bb936d24c03d11db2287fd9693e5ae76ee5b9bef
+    Paths: src/gamma.ts
+    Standing: inside the scope you declared
+    Policy: you have not configured a project policy
