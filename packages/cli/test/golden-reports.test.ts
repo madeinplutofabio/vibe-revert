@@ -62,7 +62,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { beforeAll, describe, expect, it } from "vitest";
-
+import { verifyAndNormalizeAllowOnceDigests } from "../../../tests/fixtures/allow-once-digest.js";
 import {
   BEFORE_ALL_TIMEOUT_MS,
   CLI_BIN_ABS_PATH,
@@ -171,6 +171,10 @@ describe("golden-fixture reports", () => {
             fixtureDir,
             cliBinAbsPath: CLI_BIN_ABS_PATH,
             mode: "verify",
+            // The SAME verifier the regen path injects. Two different ones, or
+            // one here and none there, would let verify and regen disagree
+            // about the bytes they each consider correct.
+            verifyAllowOnceDigest: verifyAndNormalizeAllowOnceDigests,
           });
         },
         FIXTURE_TIMEOUT_MS,

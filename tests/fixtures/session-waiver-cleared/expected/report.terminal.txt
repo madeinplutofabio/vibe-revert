@@ -1,0 +1,42 @@
+================================================================================
+VibeRevert Report
+================================================================================
+
+Report ID:    sess_01KDVDNA00BZYA8KS027KPF7N4
+Kind:         session_bound
+Since:        sess_01KDVDNA00BZYA8KS027KPF7N4 (kind: session_id)
+Resolved SHA: 0000000000000000000000000000000000000000
+Written at:   2026-01-01T00:00:00Z
+Frameworks:   (none)
+
+Risk Level:   LOW
+
+--------------------------------------------------------------------------------
+Findings (0)
+--------------------------------------------------------------------------------
+
+(none)
+
+--------------------------------------------------------------------------------
+Changed Files (1)
+--------------------------------------------------------------------------------
+
+M  vendor/lib.ts  []  LOW
+
+--------------------------------------------------------------------------------
+Authority (1 change group)
+--------------------------------------------------------------------------------
+
+Scope:        declared
+You recorded 1 waiver after the session ended.
+
+Where the changes sit:
+  1 outside the scope you declared
+
+No scope-constraint violations remain unresolved.
+1 change group was cleared by a waiver you recorded.
+
+[~] cg_fe218c22d64a74887157aad6a506a1d4a2edfb09a972be8cbf132ca640e3af0c
+    Paths: vendor/lib.ts
+    Standing: outside the scope you declared
+    Policy: you have not configured a project policy

@@ -434,7 +434,12 @@ function buildAuthoritySection(view: AuthorityView): string[] {
   // count is of faulted groups, and a group can sit inside the declared paths
   // while violating a limit the same scope declares. HISTORICAL wording lives
   // with the sentence in `authority-copy.ts`.
-  lines.push(violationSummarySentence(view.violationCount));
+  lines.push(
+    violationSummarySentence({
+      unresolved: view.violationCount,
+      waived: view.waivedViolationCount,
+    }),
+  );
   if (view.waivedViolationCount > 0) {
     // No "more than that": with no unresolved violations there is nothing for
     // "more" to be more than, and the sentence has to read correctly on its

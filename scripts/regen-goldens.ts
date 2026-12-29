@@ -97,6 +97,7 @@ import { lstat, readdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { verifyAndNormalizeAllowOnceDigests } from "../tests/fixtures/allow-once-digest.js";
 import { runFixture, runReceiptFixture } from "../tests/fixtures/harness.js";
 
 // =============================================================================
@@ -195,6 +196,9 @@ async function main(): Promise<number> {
             fixtureDir: entry.dir,
             cliBinAbsPath: CLI_BIN_ABS_PATH,
             mode: "regen",
+            // The SAME verifier `golden-reports.test.ts` injects, so a golden is
+            // written under exactly the checks it will later be compared under.
+            verifyAllowOnceDigest: verifyAndNormalizeAllowOnceDigests,
           });
           break;
         case "receipt":

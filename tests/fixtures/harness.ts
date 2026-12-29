@@ -257,7 +257,31 @@ export interface RunFixtureOptions {
   readonly cliBinAbsPath: string;
   /** "verify" → compare actual to expected/*; "regen" → write expected/*. */
   readonly mode: FixtureMode;
+  /**
+   * Verifies and normalizes the ALLOW_ONCE applied digest, injected.
+   *
+   * A FUNCTION rather than an import, because this file carries a design lock
+   * against workspace dependencies and recomputing that digest needs the
+   * production one. `tests/fixtures/allow-once-digest.ts` holds the
+   * implementation; both the verify and regen callers inject the same one, which
+   * is what keeps the two byte-identical.
+   *
+   * Optional in the TYPE and mandatory in EFFECT: a fixture that declares a
+   * waiver and reaches this code without a verifier throws. An optional verifier
+   * must never become optional verification, because the unverified fallback
+   * would redact exactly the evidence the check exists to protect.
+   */
+  readonly verifyAllowOnceDigest?: AllowOnceDigestVerifier;
 }
+
+/** See `tests/fixtures/allow-once-digest.ts`. Declared structurally so this
+ * file imports nothing from it. */
+export type AllowOnceDigestVerifier = (args: {
+  readonly repoRoot: string;
+  readonly sessionId: string;
+  readonly reportJson: string;
+  readonly waiverExpected: boolean;
+}) => Promise<string>;
 
 // =============================================================================
 // Locked constants
@@ -490,11 +514,43 @@ export async function runFixture(opts: RunFixtureOptions): Promise<void> {
 
     const expectedDir = join(opts.fixtureDir, "expected");
     await mkdir(expectedDir, { recursive: true });
-    // The digest is the one value a report cannot pin across platforms. See
-    // `redactReportContributionDigest`; everything else stays byte-exact.
+    // Two values a report cannot pin across platforms, and NOTHING else. The
+    // contribution digest, and the ALLOW_ONCE applied digest that embeds it.
+    // See `redactReportContributionDigest` and `allow-once-digest.ts`.
+    //
+    // ORDER: the ALLOW_ONCE verifier runs on the ORIGINAL report, before any
+    // redaction, so it recomputes against exactly what the product wrote.
+    // Contribution redaction follows, and the two substitute disjoint values.
+    const waiverExpected = setup.session?.waiver !== undefined;
+    let verifiedReportJson = actualReportJson;
+    if (opts.verifyAllowOnceDigest !== undefined) {
+      // UNCONDITIONAL when supplied. The verifier decides whether anything needs
+      // normalizing, which keeps that judgement in one place rather than
+      // duplicating a weaker version of it here.
+      if (sessionId === undefined && waiverExpected) {
+        throw new Error("Fixture setup: `session.waiver` requires session mode.");
+      }
+      if (sessionId !== undefined) {
+        verifiedReportJson = await opts.verifyAllowOnceDigest({
+          repoRoot,
+          sessionId,
+          reportJson: actualReportJson,
+          waiverExpected,
+        });
+      }
+    } else if (requiresAllowOnceVerification(actualReportJson, waiverExpected)) {
+      // MANDATORY IN EFFECT. Falling back to unverified redaction would erase
+      // the evidence of a wrong digest, which is the one outcome the verifier
+      // exists to prevent, so a missing verifier is a hard failure.
+      throw new Error(
+        "Fixture setup: this report carries an ALLOW_ONCE application and no " +
+          "`verifyAllowOnceDigest` was injected. The digest is platform-dependent and must be " +
+          "VERIFIED before it is normalized; unverified redaction is never acceptable.",
+      );
+    }
     await verifyOrWrite(
       join(expectedDir, "report.json"),
-      redactReportContributionDigest(actualReportJson),
+      redactReportContributionDigest(verifiedReportJson),
       opts.mode,
     );
     await verifyOrWrite(join(expectedDir, "report.terminal.txt"), actualTerminal, opts.mode);
@@ -1138,6 +1194,43 @@ async function applySessionWaiver(args: {
         `stdout:\n${decideResult.stdout}\nstderr:\n${decideResult.stderr}`,
     );
   }
+}
+
+/**
+ * Whether a report needs ALLOW_ONCE verification, decided STRUCTURALLY.
+ *
+ * Parsed rather than searched. An earlier version tested the serialized text for
+ * `"application": "ALLOW_ONCE"`, which depends on whitespace: compact or
+ * differently formatted JSON would have slipped past the guard and taken the
+ * fail-closed guarantee with it.
+ *
+ * Hand-rolled to respect this file's design lock. It answers only "is there an
+ * ALLOW_ONCE application here", which needs no schema; the verifier module owns
+ * everything that does.
+ */
+function requiresAllowOnceVerification(reportJson: string, waiverExpected: boolean): boolean {
+  if (waiverExpected) return true;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(reportJson);
+  } catch {
+    // An unparseable report is not evidence of absence. Requiring verification
+    // makes the next step fail loudly rather than writing a golden nobody checked.
+    return true;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return true;
+  const binding = (parsed as { authority_evaluation_binding?: unknown })
+    .authority_evaluation_binding;
+  if (typeof binding !== "object" || binding === null || Array.isArray(binding)) return false;
+  const applied = (binding as { applied_authority_events?: unknown }).applied_authority_events;
+  if (!Array.isArray(applied)) return false;
+  return applied.some(
+    (event) =>
+      typeof event === "object" &&
+      event !== null &&
+      !Array.isArray(event) &&
+      (event as { application?: unknown }).application === "ALLOW_ONCE",
+  );
 }
 
 /**
@@ -3292,6 +3385,7 @@ export const _validateFixtureSessionForTests = validateFixtureSession;
 export const _requestDigestFromJsonForTests = requestDigestFromJson;
 export const _parsePersistedReportForTests = parsePersistedReport;
 export const _changeGroupIdForPathForTests = changeGroupIdForPath;
+export const _requiresAllowOnceVerificationForTests = requiresAllowOnceVerification;
 
 // The lifecycle helpers, exported so their LIFECYCLE tests drive the shipped
 // code rather than a reconstruction of it. A test that rebuilds the command

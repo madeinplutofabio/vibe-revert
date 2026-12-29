@@ -394,7 +394,12 @@ function buildAuthoritySection(view: AuthorityView): string[] {
   // Byte-identical to the terminal renderer's, from the same function: the two
   // surfaces must not drift, and the sentence names a CONSTRAINT rather than the
   // scope because a faulted group can sit inside the declared paths.
-  lines.push(violationSummarySentence(view.violationCount));
+  lines.push(
+    violationSummarySentence({
+      unresolved: view.violationCount,
+      waived: view.waivedViolationCount,
+    }),
+  );
   if (view.waivedViolationCount > 0) {
     // Byte-identical to the terminal renderer's sentence. See the widening
     // statement above for why.
