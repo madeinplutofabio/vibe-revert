@@ -88,15 +88,22 @@
 //   --------------------------------------------------------------------------------
 //
 //   Scope:        declared | not declared
-//   Widened:      <N> time(s) during this session        [only when N > 0]
-//   Waivers:      <N> applied after the session          [only when N > 0]
+//   <sentence recording that the scope was widened>     [only when it was]
+//   <sentence recording waivers recorded afterwards>    [only when any]
 //
 //   Where the changes sit:
 //     <N> inside the scope you declared
 //     ...                                [one line per non-zero class]
 //
-//   <N> change group(s) left the scope and nothing has cleared them.
-//   <N> more were cleared by a waiver you recorded.       [only when N > 0]
+//   <summary sentence>                   [wording comes from
+//                                         `violationSummarySentence`, which
+//                                         reads the unresolved count, the
+//                                         waived count, and how many aggregate
+//                                         limits the session exceeded]
+//   <sentence counting the groups a waiver cleared>     [only when any]
+//
+//   Limit <constraint>: you allowed <N>, the session produced <N> across
+//   <N> change groups.                   [one per exceeded aggregate limit]
 //
 //   [!] <change_group_id>
 //       Paths: <alias>, <alias>
