@@ -71,7 +71,7 @@
     "applied_authority_events": [
       {
         "sequence": 3,
-        "event_digest": "96a033a7e439cee94e4d899618ed0a032fe67f7468daab6f4c67069f3838bd62",
+        "event_digest": "<allow-once-event-digest>",
         "application": "ALLOW_ONCE"
       }
     ]
