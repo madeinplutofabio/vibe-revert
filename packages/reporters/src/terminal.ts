@@ -438,6 +438,9 @@ function buildAuthoritySection(view: AuthorityView): string[] {
     violationSummarySentence({
       unresolved: view.violationCount,
       waived: view.waivedViolationCount,
+      // Every row here is an EXCEEDED budget: the evaluator emits an
+      // `authority_budget` event only when `actual > limit`.
+      exceededBudgetCount: view.budgets.length,
     }),
   );
   if (view.waivedViolationCount > 0) {
@@ -454,7 +457,7 @@ function buildAuthoritySection(view: AuthorityView): string[] {
   for (const budget of view.budgets) {
     lines.push("");
     lines.push(
-      `Limit ${safe(budget.constraint)}: you allowed ${String(budget.limit)}, the session produced ${String(budget.actual)} across ${String(budget.contributingGroupCount)} change group(s).`,
+      `Limit ${safe(budget.constraint)}: you allowed ${String(budget.limit)}, the session produced ${String(budget.actual)} across ${String(budget.contributingGroupCount)} ${changeGroupNoun(budget.contributingGroupCount)}.`,
     );
   }
 

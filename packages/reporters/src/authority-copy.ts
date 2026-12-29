@@ -118,15 +118,34 @@ export const DECISION_COPY: Readonly<Record<PolicyDecision, string>> = {
 export function violationSummarySentence(counts: {
   readonly unresolved: number;
   readonly waived: number;
+  readonly exceededBudgetCount: number;
 }): string {
-  const { unresolved, waived } = counts;
+  const { unresolved, waived, exceededBudgetCount } = counts;
+  // An AGGREGATE breach belongs to no single change group, so the group-level
+  // sentences are all literally true beside one. They are still misleading:
+  // "No change group violated a constraint in the scope you declared" sits
+  // directly above "you allowed 1, the session produced 3", and the scope did
+  // declare that limit. A budget event is emitted ONLY when `actual > limit`,
+  // so a non-zero count here always means something was exceeded.
+  const breached =
+    exceededBudgetCount === 1
+      ? "the session exceeded its declared limit"
+      : "the session exceeded its declared limits";
+
   if (unresolved === 0) {
-    // The two zero-unresolved histories are DIFFERENT facts. Saying nothing
-    // violated a constraint when something did and was cleared is false, and it
-    // contradicts the cleared-count sentence printed beside it.
-    return waived === 0
-      ? "No change group violated a constraint in the scope you declared."
-      : "No scope-constraint violations remain unresolved.";
+    if (waived === 0) {
+      // The two zero-unresolved histories are DIFFERENT facts. Saying nothing
+      // violated a constraint when something did and was cleared is false, and
+      // it contradicts the cleared-count sentence printed beside it.
+      return exceededBudgetCount === 0
+        ? "No change group violated a constraint in the scope you declared."
+        : `No individual change group violated a scope constraint, but ${breached}.`;
+    }
+    // A waiver clears INDIVIDUAL violations and never an aggregate breach, so
+    // the all-waived wording must not imply the limits are settled too.
+    return exceededBudgetCount === 0
+      ? "No scope-constraint violations remain unresolved."
+      : `No individual scope-constraint violations remain unresolved, but ${breached}.`;
   }
   if (waived === 0) {
     return unresolved === 1

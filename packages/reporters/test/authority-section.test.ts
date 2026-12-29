@@ -502,6 +502,84 @@ describe("the violation summary states which of FOUR histories happened", () => 
     );
   });
 
+  it("0 unresolved, 0 waived, 1 BUDGET exceeded: names the aggregate, singular", () => {
+    // The group sentence was literally true here and still misleading: an
+    // aggregate breach belongs to no single group, yet "No change group
+    // violated a constraint in the scope you declared" sat directly above
+    // "you allowed 1, the session produced 3" for a limit the scope declared.
+    const file = makeReport({
+      groups: [CLEAN],
+      budget: {
+        constraint: "max_files",
+        limit: 1,
+        actual: 3,
+        contributing_change_group_ids: ["cg_clean"],
+      },
+    });
+    for (const out of [terminal(file), markdown(file)]) {
+      expect(out).toContain(
+        "No individual change group violated a scope constraint, but the session exceeded its declared limit.",
+      );
+      expect(out).not.toContain(NONE);
+      // SINGULAR, because exactly one budget was exceeded.
+      expect(out).not.toContain("its declared limits");
+    }
+  });
+
+  it("0 unresolved, 1 waived, 1 budget exceeded: a waiver settles NEITHER", () => {
+    // The load-bearing case. `ALLOW_ONCE` clears individual candidacy and has
+    // no effect on an aggregate breach, so the all-waived wording must not
+    // imply the limits were settled too.
+    const file = makeReport({
+      groups: [WAIVED],
+      applied: [...APPLIED],
+      budget: {
+        constraint: "max_files",
+        limit: 1,
+        actual: 3,
+        contributing_change_group_ids: ["cg_outside"],
+      },
+    });
+    for (const out of [terminal(file), markdown(file)]) {
+      expect(out).toContain(
+        "No individual scope-constraint violations remain unresolved, but the session exceeded its declared limit.",
+      );
+      expect(out).not.toContain(ALL_CLEARED);
+      expect(out).toContain("1 change group was cleared by a waiver you recorded.");
+    }
+  });
+
+  it("uses the SHARED noun on the aggregate-limit line", () => {
+    // `change group(s)` was the last site bypassing `changeGroupNoun`, and
+    // fixture 4 is the first golden that renders this line at all.
+    const one = makeReport({
+      groups: [CLEAN],
+      budget: {
+        constraint: "max_files",
+        limit: 1,
+        actual: 2,
+        contributing_change_group_ids: ["cg_clean"],
+      },
+    });
+    for (const out of [terminal(one), markdown(one)]) {
+      expect(out).toContain("across 1 change group.");
+      expect(out).not.toContain("change group(s)");
+    }
+    const many = makeReport({
+      groups: [CLEAN, SECOND_OUTSIDE],
+      budget: {
+        constraint: "max_files",
+        limit: 1,
+        actual: 3,
+        contributing_change_group_ids: ["cg_clean", "cg_outside_two"],
+      },
+    });
+    for (const out of [terminal(many), markdown(many)]) {
+      expect(out).toContain("across 2 change groups.");
+      expect(out).not.toContain("change group(s)");
+    }
+  });
+
   it("offers recovery for ONLY the unresolved group in a mixed history", () => {
     const file = makeReport({ groups: [WAIVED, SECOND_OUTSIDE], applied: [...APPLIED] });
     const recovery = recoveryAssessment(file);
@@ -758,7 +836,7 @@ describe("the section renders evidence", () => {
       },
     });
     expect(terminal(withBudget)).toContain(
-      "Limit max_files: you allowed 2, the session produced 7 across 1 change group(s).",
+      "Limit max_files: you allowed 2, the session produced 7 across 1 change group.",
     );
   });
 });
