@@ -1,0 +1,55 @@
+================================================================================
+VibeRevert Report
+================================================================================
+
+Report ID:    sess_01KDVDNA00BZYA8KS027KPF7N4
+Kind:         session_bound
+Since:        sess_01KDVDNA00BZYA8KS027KPF7N4 (kind: session_id)
+Resolved SHA: 0000000000000000000000000000000000000000
+Written at:   2026-01-01T00:00:00Z
+Frameworks:   (none)
+
+Risk Level:   LOW
+
+--------------------------------------------------------------------------------
+Findings (0)
+--------------------------------------------------------------------------------
+
+(none)
+
+--------------------------------------------------------------------------------
+Changed Files (3)
+--------------------------------------------------------------------------------
+
+M  src/first.ts  []  LOW
+M  src/second.ts  []  LOW
+M  src/third.ts  []  LOW
+
+--------------------------------------------------------------------------------
+Authority (3 change groups)
+--------------------------------------------------------------------------------
+
+Scope:        declared
+The declared scope was widened once during this session.
+
+Where the changes sit:
+  3 inside the scope you declared
+
+No individual change group violated a scope constraint, but the session exceeded its declared limit.
+
+Limit max_change_groups: you allowed 2, the session produced 3 across 3 change groups.
+
+[ ] cg_2724c7a95a812c096e8aa231eecaad7bfd5c4e0873b4bfa397ab63e53c765075
+    Paths: src/second.ts
+    Standing: inside the scope you declared
+    Policy: you have not configured a project policy
+
+[ ] cg_612f601ddf786d761ae5743954acde5e5a913d4e4aaf88b08aa8709e6a2c1cdc
+    Paths: src/first.ts
+    Standing: inside the scope you declared
+    Policy: you have not configured a project policy
+
+[ ] cg_cd632831b5edd8343ad46d1297bf8f85d643e9b5f5ff1acdaa6af977cdbb4793
+    Paths: src/third.ts
+    Standing: inside the scope you declared
+    Policy: you have not configured a project policy

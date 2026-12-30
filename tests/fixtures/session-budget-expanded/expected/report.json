@@ -1,0 +1,139 @@
+{
+  "schema_version": "1.1",
+  "kind": "session_bound",
+  "report_id": "sess_01KDVDNA00BZYA8KS027KPF7N4",
+  "since_kind": "session_id",
+  "since_ref": "sess_01KDVDNA00BZYA8KS027KPF7N4",
+  "since_resolved_sha": "0000000000000000000000000000000000000000",
+  "source_contribution_sha256": "<contribution-sha256>",
+  "written_at": "2026-01-01T00:00:00Z",
+  "report": {
+    "schema_version": "1.0",
+    "session_id": "sess_01KDVDNA00BZYA8KS027KPF7N4",
+    "started_at": "2026-01-01T00:00:00Z",
+    "ended_at": "2026-01-01T00:00:00Z",
+    "detected_frameworks": [],
+    "checkpoint_id": "cp_01KDVDNA00HMDCQ95QZSDQBCYC",
+    "risk_level": "low",
+    "changed_files": [
+      {
+        "path": "src/first.ts",
+        "status": "modified",
+        "risk_tags": [],
+        "risk_level": "low"
+      },
+      {
+        "path": "src/second.ts",
+        "status": "modified",
+        "risk_tags": [],
+        "risk_level": "low"
+      },
+      {
+        "path": "src/third.ts",
+        "status": "modified",
+        "risk_tags": [],
+        "risk_level": "low"
+      }
+    ],
+    "results": [],
+    "rollback_available": true
+  },
+  "rule_provenance": [],
+  "task_provenance": {
+    "source": "none"
+  },
+  "integrity_events": [
+    {
+      "report_id": "sess_01KDVDNA00BZYA8KS027KPF7N4",
+      "source_contribution_sha256": "<contribution-sha256>",
+      "initial_authority_digest": "4f5278d29c7efeeb55ab18c9d901eafba010db1a8935fe09a403f35355d2d68c",
+      "governing_scope_digest": "996ae19f40831aaa689518f8e17b47706ed8534a60b46b4a42be1cd1c7c0725c",
+      "evaluated_at": "2026-01-01T00:00:00Z",
+      "capability_timing": "post_write",
+      "enforcement_effect": "detected_after_write",
+      "reason_codes": [
+        "scope.path_within_declared_scope"
+      ],
+      "subject": {
+        "kind": "change_groups",
+        "groups": [
+          {
+            "change_group_id": "cg_2724c7a95a812c096e8aa231eecaad7bfd5c4e0873b4bfa397ab63e53c765075",
+            "paths": [
+              {
+                "path": "src/second.ts",
+                "reason_codes": [
+                  "scope.path_within_declared_scope"
+                ]
+              }
+            ]
+          },
+          {
+            "change_group_id": "cg_612f601ddf786d761ae5743954acde5e5a913d4e4aaf88b08aa8709e6a2c1cdc",
+            "paths": [
+              {
+                "path": "src/first.ts",
+                "reason_codes": [
+                  "scope.path_within_declared_scope"
+                ]
+              }
+            ]
+          },
+          {
+            "change_group_id": "cg_cd632831b5edd8343ad46d1297bf8f85d643e9b5f5ff1acdaa6af977cdbb4793",
+            "paths": [
+              {
+                "path": "src/third.ts",
+                "reason_codes": [
+                  "scope.path_within_declared_scope"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "outcome": {
+        "kind": "no_policy_configured"
+      },
+      "findings": []
+    },
+    {
+      "report_id": "sess_01KDVDNA00BZYA8KS027KPF7N4",
+      "source_contribution_sha256": "<contribution-sha256>",
+      "initial_authority_digest": "4f5278d29c7efeeb55ab18c9d901eafba010db1a8935fe09a403f35355d2d68c",
+      "governing_scope_digest": "996ae19f40831aaa689518f8e17b47706ed8534a60b46b4a42be1cd1c7c0725c",
+      "evaluated_at": "2026-01-01T00:00:00Z",
+      "capability_timing": "post_write",
+      "enforcement_effect": "detected_after_write",
+      "reason_codes": [
+        "scope.budget_change_groups_exceeded"
+      ],
+      "subject": {
+        "kind": "authority_budget",
+        "constraint": "max_change_groups",
+        "limit": 2,
+        "actual": 3,
+        "contributing_change_group_ids": [
+          "cg_2724c7a95a812c096e8aa231eecaad7bfd5c4e0873b4bfa397ab63e53c765075",
+          "cg_612f601ddf786d761ae5743954acde5e5a913d4e4aaf88b08aa8709e6a2c1cdc",
+          "cg_cd632831b5edd8343ad46d1297bf8f85d643e9b5f5ff1acdaa6af977cdbb4793"
+        ]
+      },
+      "outcome": {
+        "kind": "not_decidable_by_rule"
+      },
+      "findings": []
+    }
+  ],
+  "authority_evaluation_binding": {
+    "initial_authority_digest": "4f5278d29c7efeeb55ab18c9d901eafba010db1a8935fe09a403f35355d2d68c",
+    "governing_scope_digest": "996ae19f40831aaa689518f8e17b47706ed8534a60b46b4a42be1cd1c7c0725c",
+    "applied_authority_events": [
+      {
+        "sequence": 3,
+        "event_digest": "7ebb7d2628316dc7da0e227960825862e61860b3e8eb8a7c5663fa6efe015d28",
+        "application": "EXPAND_SESSION_SCOPE"
+      }
+    ]
+  }
+}

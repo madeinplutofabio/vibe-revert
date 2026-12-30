@@ -1,0 +1,21 @@
+diff --git a/src/first.ts b/src/first.ts
+index e633adf..e287b37 100644
+--- a/src/first.ts
++++ b/src/first.ts
+@@ -1 +1,2 @@
+ export const FIRST = 1;
++export const FIRST_EXTRA = true;
+diff --git a/src/second.ts b/src/second.ts
+index 4b8bbd2..af2977b 100644
+--- a/src/second.ts
++++ b/src/second.ts
+@@ -1 +1,2 @@
+ export const SECOND = 1;
++export const SECOND_EXTRA = true;
+diff --git a/src/third.ts b/src/third.ts
+index 66ce7c8..fc594c0 100644
+--- a/src/third.ts
++++ b/src/third.ts
+@@ -1 +1,2 @@
+ export const THIRD = 1;
++export const THIRD_EXTRA = true;

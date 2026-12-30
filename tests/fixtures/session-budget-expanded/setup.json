@@ -1,0 +1,36 @@
+{
+  "files": [
+    {
+      "path": "package.json",
+      "content": "{\n  \"name\": \"budget-expansion-fixture\",\n  \"private\": true,\n  \"version\": \"1.0.0\"\n}\n"
+    },
+    {
+      "path": "src/first.ts",
+      "content": "export const FIRST = 1;\n"
+    },
+    {
+      "path": "src/second.ts",
+      "content": "export const SECOND = 1;\n"
+    },
+    {
+      "path": "src/third.ts",
+      "content": "export const THIRD = 1;\n"
+    }
+  ],
+  "git_init": true,
+  "checkpoint": false,
+  "session": {
+    "scope": {
+      "allowed": ["src/**"],
+      "max_files": 1,
+      "max_change_groups": 1
+    },
+    "expansion": {
+      "max_files": 3,
+      "max_change_groups": 2,
+      "decision": "allow"
+    }
+  },
+  "frameworks": [],
+  "expected_check_exit_code": 0
+}
