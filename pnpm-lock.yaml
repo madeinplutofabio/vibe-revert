@@ -76,6 +76,9 @@ importers:
       '@viberevert/checks':
         specifier: workspace:*
         version: link:../checks
+      '@viberevert/session-format':
+        specifier: workspace:*
+        version: link:../session-format
       typescript:
         specifier: 5.9.3
         version: 5.9.3

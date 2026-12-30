@@ -59,6 +59,7 @@
   },
   "devDependencies": {
     "@viberevert/checks": "workspace:*",
+    "@viberevert/session-format": "workspace:*",
     "typescript": "5.9.3"
   },
   "scripts": {

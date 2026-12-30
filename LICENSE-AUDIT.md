@@ -8,8 +8,8 @@
 | Input | Value |
 | --- | --- |
 | Generator schema version | `1` |
-| pnpm-lock.yaml SHA-256 | `711a0c94b58f0e720fb25fbdcab8c492c928a4b8e08b89e98fe7fd6b40cb46a2` |
-| Workspace manifests digest (SHA-256) | `9c8d259915280a924cf579cc0ecded2b5687d35caa6efe0ad9a9f5aa87b524fc` |
+| pnpm-lock.yaml SHA-256 | `37c641a3b488443220c1c0f5fd5b696326373d4ec6e9df394eb01d988dc64cdb` |
+| Workspace manifests digest (SHA-256) | `15cb01be6bc43243887890f8aa8473410095593f96c9be3871542d76aaa1eb22` |
 | license-policy.json SHA-256 | `8f210e8009e477a5339838d18731e9f383c03b918be605377391d76baca972e6` |
 | license-metadata.json SHA-256 | `3ccbe5f2a179caa082e34e1bfb67758c67235ac4f99563881891ebc08dcaff1d` |
 | Reachable snapshot instances | `316` |
