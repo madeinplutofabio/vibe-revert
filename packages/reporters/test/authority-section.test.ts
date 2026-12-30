@@ -696,6 +696,85 @@ describe("the printed selector must be provably exact", () => {
     expect(recoveryAssessment(file).kind).toBe("not_exact");
   });
 
+  /**
+   * The mixed case: one violating group a selector CAN name, one it cannot.
+   *
+   * Every other `not_exact` test above makes EVERY violating group unusable, so
+   * none of them reaches the branch the contract calls the worse failure: a
+   * partial command, covering only the groups the renderer could name,
+   * presented as the fix.
+   *
+   * Both orders run, because they are not the same code path.
+   * `recoveryAssessment` accumulates one selector per group as it walks the
+   * violating ids in sorted order, so when the unusable group sorts FIRST the
+   * function refuses before any selector exists, and when it sorts SECOND a
+   * valid selector is already held and has to be discarded rather than escape
+   * as a partial command. The ids carry the order: the assessment sorts by
+   * `change_group_id`, and the schema requires the stored groups to be sorted
+   * and unique. The two paths stay fixed, so the aliases under test do not
+   * change between the cases.
+   *
+   * The `session-recovery-not-exact` fixture pins these same two paths end to
+   * end through the real producer, but its ids put the unusable group first, so
+   * it exercises one order only. The ordering proof therefore lives here.
+   */
+  describe.each([
+    { order: "unusable alias sorts FIRST", usableId: "cg_b_usable", unusableId: "cg_a_unusable" },
+    { order: "usable alias sorts FIRST", usableId: "cg_a_usable", unusableId: "cg_b_unusable" },
+  ])("no partial command survives the mixed case ($order)", ({ usableId, unusableId }) => {
+    const USABLE_PATH = "src/generated/schema.ts";
+    const UNUSABLE_PATH = "src/generated/api+types.ts";
+
+    const usableGroup: Group = {
+      change_group_id: usableId,
+      paths: [{ path: USABLE_PATH, reason_codes: ["scope.path_denied"] }],
+    };
+    const unusableGroup: Group = {
+      change_group_id: unusableId,
+      paths: [{ path: UNUSABLE_PATH, reason_codes: ["scope.path_denied"] }],
+    };
+    const both: readonly Group[] = [usableGroup, unusableGroup].sort((a, b) =>
+      a.change_group_id < b.change_group_id ? -1 : 1,
+    );
+
+    it("POSITIVE CONTROL: the usable group ALONE is offerable", () => {
+      expect(isExactSelector(USABLE_PATH)).toBe(true);
+      const file = makeReport({ groups: [usableGroup] });
+      const assessment = recoveryAssessment(file);
+      if (assessment.kind !== "offerable") {
+        throw new Error(`expected offerable, got ${assessment.kind}`);
+      }
+      expect(assessment.groups).toStrictEqual([usableId]);
+      expect(assessment.selectors).toStrictEqual([USABLE_PATH]);
+      expect(terminal(file)).toContain(`--only ${USABLE_PATH}`);
+    });
+
+    it("adding the unusable group turns the SAME report not_exact", () => {
+      expect(isExactSelector(UNUSABLE_PATH)).toBe(false);
+      const assessment = recoveryAssessment(makeReport({ groups: both }));
+      if (assessment.kind !== "not_exact") {
+        throw new Error(`expected not_exact, got ${assessment.kind}`);
+      }
+      // Both stay named. A refusal that dropped the group it could not name
+      // would hide half the violation instead of declining to act on it.
+      expect(assessment.groups).toStrictEqual([usableId, unusableId].sort());
+    });
+
+    it("neither renderer offers a partial command, and both keep the preview guidance", () => {
+      const file = makeReport({ groups: both });
+      for (const out of [terminal(file), markdown(file)]) {
+        expect(out).toContain(usableId);
+        expect(out).toContain(unusableId);
+        // No selector for EITHER path: the usable one is withheld too.
+        expect(out).not.toContain("--only");
+        expect(out).not.toContain("--dry-run");
+        expect(out).toContain("No exact selector reaches these change groups");
+        expect(out).toContain("without `--apply`");
+        expect(out).toContain("narrow it with the available selectors");
+      }
+    });
+  });
+
   it("prints the selector UNQUOTED, because single quotes are not quoting on cmd.exe", () => {
     const file = makeReport({ groups: [OUTSIDE] });
     const out = terminal(file);
