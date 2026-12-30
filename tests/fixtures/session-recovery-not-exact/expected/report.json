@@ -1,0 +1,127 @@
+{
+  "schema_version": "1.1",
+  "kind": "session_bound",
+  "report_id": "sess_01KDVDNA00BZYA8KS027KPF7N4",
+  "since_kind": "session_id",
+  "since_ref": "sess_01KDVDNA00BZYA8KS027KPF7N4",
+  "since_resolved_sha": "0000000000000000000000000000000000000000",
+  "source_contribution_sha256": "<contribution-sha256>",
+  "written_at": "2026-01-01T00:00:00Z",
+  "report": {
+    "schema_version": "1.0",
+    "session_id": "sess_01KDVDNA00BZYA8KS027KPF7N4",
+    "started_at": "2026-01-01T00:00:00Z",
+    "ended_at": "2026-01-01T00:00:00Z",
+    "detected_frameworks": [],
+    "checkpoint_id": "cp_01KDVDNA00HMDCQ95QZSDQBCYC",
+    "risk_level": "low",
+    "changed_files": [
+      {
+        "path": "src/generated/api+types.ts",
+        "status": "modified",
+        "risk_tags": [],
+        "risk_level": "low"
+      },
+      {
+        "path": "src/generated/schema.ts",
+        "status": "modified",
+        "risk_tags": [],
+        "risk_level": "low"
+      },
+      {
+        "path": "src/ok.ts",
+        "status": "modified",
+        "risk_tags": [],
+        "risk_level": "low"
+      }
+    ],
+    "results": [],
+    "rollback_available": true
+  },
+  "rule_provenance": [],
+  "task_provenance": {
+    "source": "none"
+  },
+  "integrity_events": [
+    {
+      "report_id": "sess_01KDVDNA00BZYA8KS027KPF7N4",
+      "source_contribution_sha256": "<contribution-sha256>",
+      "initial_authority_digest": "5d14d68673198d105af310712bd11946d714601f93b5b00e2ca647e55a31b81e",
+      "governing_scope_digest": "e9476a7c2fb8519abeab4869f33803396d343d711dae2fc49fa563e46c7513f3",
+      "evaluated_at": "2026-01-01T00:00:00Z",
+      "capability_timing": "post_write",
+      "enforcement_effect": "detected_after_write",
+      "reason_codes": [
+        "scope.path_denied"
+      ],
+      "subject": {
+        "kind": "change_groups",
+        "groups": [
+          {
+            "change_group_id": "cg_4935ce77a597ddee7e4d8a4de8c1d67589cf66a7d0a8377ac061ed1c9d872ffd",
+            "paths": [
+              {
+                "path": "src/generated/api+types.ts",
+                "reason_codes": [
+                  "scope.path_denied"
+                ]
+              }
+            ]
+          },
+          {
+            "change_group_id": "cg_c7e2a2a7f3cda47dc23dbd98520153a829fdf7fd95fd92d6127beacc089d20e4",
+            "paths": [
+              {
+                "path": "src/generated/schema.ts",
+                "reason_codes": [
+                  "scope.path_denied"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "outcome": {
+        "kind": "no_policy_configured"
+      },
+      "findings": []
+    },
+    {
+      "report_id": "sess_01KDVDNA00BZYA8KS027KPF7N4",
+      "source_contribution_sha256": "<contribution-sha256>",
+      "initial_authority_digest": "5d14d68673198d105af310712bd11946d714601f93b5b00e2ca647e55a31b81e",
+      "governing_scope_digest": "e9476a7c2fb8519abeab4869f33803396d343d711dae2fc49fa563e46c7513f3",
+      "evaluated_at": "2026-01-01T00:00:00Z",
+      "capability_timing": "post_write",
+      "enforcement_effect": "detected_after_write",
+      "reason_codes": [
+        "scope.path_within_declared_scope"
+      ],
+      "subject": {
+        "kind": "change_groups",
+        "groups": [
+          {
+            "change_group_id": "cg_554e515a5444cb4e9cb14e98452e27a42eb7c55b401de1743009d0d8b49c34a4",
+            "paths": [
+              {
+                "path": "src/ok.ts",
+                "reason_codes": [
+                  "scope.path_within_declared_scope"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "outcome": {
+        "kind": "no_policy_configured"
+      },
+      "findings": []
+    }
+  ],
+  "authority_evaluation_binding": {
+    "initial_authority_digest": "5d14d68673198d105af310712bd11946d714601f93b5b00e2ca647e55a31b81e",
+    "governing_scope_digest": "e9476a7c2fb8519abeab4869f33803396d343d711dae2fc49fa563e46c7513f3",
+    "applied_authority_events": []
+  }
+}

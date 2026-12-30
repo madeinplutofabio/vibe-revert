@@ -1,0 +1,21 @@
+diff --git a/src/generated/api+types.ts b/src/generated/api+types.ts
+index 1936945..508fff5 100644
+--- a/src/generated/api+types.ts
++++ b/src/generated/api+types.ts
+@@ -1 +1,2 @@
+ export const API_TYPES = 1;
++export const API_TYPES_EXTRA = true;
+diff --git a/src/generated/schema.ts b/src/generated/schema.ts
+index 3659d0b..e41068b 100644
+--- a/src/generated/schema.ts
++++ b/src/generated/schema.ts
+@@ -1 +1,2 @@
+ export const SCHEMA = 1;
++export const SCHEMA_EXTRA = true;
+diff --git a/src/ok.ts b/src/ok.ts
+index 2dc2dab..b832d5c 100644
+--- a/src/ok.ts
++++ b/src/ok.ts
+@@ -1 +1,2 @@
+ export const OK = 1;
++export const OK_EXTRA = true;

@@ -1,0 +1,56 @@
+================================================================================
+VibeRevert Report
+================================================================================
+
+Report ID:    sess_01KDVDNA00BZYA8KS027KPF7N4
+Kind:         session_bound
+Since:        sess_01KDVDNA00BZYA8KS027KPF7N4 (kind: session_id)
+Resolved SHA: 0000000000000000000000000000000000000000
+Written at:   2026-01-01T00:00:00Z
+Frameworks:   (none)
+
+Risk Level:   LOW
+
+--------------------------------------------------------------------------------
+Findings (0)
+--------------------------------------------------------------------------------
+
+(none)
+
+--------------------------------------------------------------------------------
+Changed Files (3)
+--------------------------------------------------------------------------------
+
+M  src/generated/api+types.ts  []  LOW
+M  src/generated/schema.ts  []  LOW
+M  src/ok.ts  []  LOW
+
+--------------------------------------------------------------------------------
+Authority (3 change groups)
+--------------------------------------------------------------------------------
+
+Scope:        declared
+
+Where the changes sit:
+  2 outside the scope you declared
+  1 inside the scope you declared
+
+2 change groups violated constraints in the scope you declared, and nothing has cleared them.
+
+[!] cg_4935ce77a597ddee7e4d8a4de8c1d67589cf66a7d0a8377ac061ed1c9d872ffd
+    Paths: src/generated/api+types.ts
+    Standing: outside the scope you declared
+    Policy: you have not configured a project policy
+
+[!] cg_c7e2a2a7f3cda47dc23dbd98520153a829fdf7fd95fd92d6127beacc089d20e4
+    Paths: src/generated/schema.ts
+    Standing: outside the scope you declared
+    Policy: you have not configured a project policy
+
+[ ] cg_554e515a5444cb4e9cb14e98452e27a42eb7c55b401de1743009d0d8b49c34a4
+    Paths: src/ok.ts
+    Standing: inside the scope you declared
+    Policy: you have not configured a project policy
+
+No exact selector reaches these change groups, so no command is suggested.
+Run `viberevert rollback` without `--apply` to preview the rollback, then narrow it with the available selectors.
