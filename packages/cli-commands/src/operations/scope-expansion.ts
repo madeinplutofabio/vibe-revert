@@ -76,8 +76,89 @@ import {
   waiversForContribution,
 } from "@viberevert/session-format";
 import { resolveNowForCliTimestamp } from "../runtime-env.js";
-import { classifyChangeGroups } from "../scope-evaluator.js";
+import { classifyChangeGroups, type ScopeEvaluationFailure } from "../scope-evaluator.js";
 
+/**
+ * What each refusal MUST carry, by code.
+ *
+ * Evidence is required at the PRODUCER, not defaulted at the renderer. The
+ * previous shape was one interface with every field optional, and the renderer
+ * compensated with `?? 0` and `?? ""`. Those fallbacks were unreachable, since
+ * every producer already supplied what its message reads, and they fabricated
+ * when reached: a missing sequence rendered as `sequence 0`, a missing
+ * identifier as an empty string inside an otherwise confident sentence.
+ * Invented evidence in a refusal is worse than no refusal, so the possibility
+ * is removed here rather than guarded downstream.
+ *
+ * `Record<string, never>` means the message interpolates nothing.
+ */
+interface RefusalEvidence {
+  readonly no_authority: Record<string, never>;
+  readonly no_declared_scope: Record<string, never>;
+  readonly chain_unreadable: { readonly detail: string; readonly at_path?: string };
+  readonly chain_invalid: { readonly detail: string; readonly sequence?: number };
+  readonly invalid_pattern: { readonly detail: string; readonly field: string };
+  /**
+   * An impermissible relaxation, and ONLY that.
+   *
+   * A failed evaluation is `scope_evaluation_failed`: it establishes nothing
+   * about whether the proposal was permitted, so it cannot share this code.
+   */
+  readonly relaxation_refused: {
+    readonly relaxation: RelaxationRefusalReason;
+    readonly field?: string;
+  };
+  readonly scope_evaluation_failed: {
+    /** WHICH scope could not be evaluated. Neither answer judges the proposal. */
+    readonly evaluation: "base" | "proposed";
+    readonly failure: ScopeEvaluationFailure["code"];
+  };
+  readonly no_delta: Record<string, never>;
+  readonly request_not_found: { readonly detail: string };
+  readonly stale_request_base: { readonly detail: string };
+  readonly already_decided: { readonly detail: string; readonly sequence: number };
+  readonly application_conflict: { readonly detail: string; readonly sequence: number };
+  readonly groups_required: Record<string, never>;
+  readonly groups_not_permitted: { readonly detail: string };
+  readonly report_required: Record<string, never>;
+  readonly report_not_permitted: { readonly detail: string };
+  readonly report_missing: Record<string, never>;
+  /**
+   * `source` separates the LIVE report from the PRESERVED object.
+   *
+   * Re-running `check` writes a new live report. It cannot restore a missing or
+   * corrupt content-addressed object, so giving that advice for a
+   * preserved-object failure would contradict the preservation guarantee.
+   */
+  readonly report_unreadable: {
+    readonly detail: string;
+    readonly source: "live" | "preserved";
+  };
+  readonly report_superseded: { readonly detail: string };
+  readonly report_binding_mismatch: { readonly detail: string };
+  readonly report_stale: { readonly detail: string };
+  readonly group_not_in_report: { readonly change_group_id: string };
+  readonly group_not_faulted: { readonly change_group_id: string };
+  readonly group_already_waived: {
+    readonly change_group_id: string;
+    readonly sequence: number;
+  };
+  readonly group_not_violating_base: { readonly change_group_id: string };
+  readonly group_still_violating_proposal: { readonly change_group_id: string };
+  /** Separates "has not ended yet" from "a decision cites evidence the record lacks". */
+  readonly contribution_unavailable: { readonly phase: "initial" | "resumption" };
+  readonly store_refused: { readonly detail: string; readonly at_path?: string };
+  readonly authority_changed_during_read: { readonly detail: string };
+}
+
+export type ScopeOperationRefusalCode = keyof RefusalEvidence;
+
+/**
+ * Every refusal code, as a runtime list for exhaustive iteration.
+ *
+ * Tied to `RefusalEvidence` in BOTH directions below, so a code added to one
+ * and not the other fails `pnpm typecheck` rather than failing nothing.
+ */
 export const SCOPE_OPERATION_REFUSALS = [
   "no_authority",
   "no_declared_scope",
@@ -85,6 +166,7 @@ export const SCOPE_OPERATION_REFUSALS = [
   "chain_invalid",
   "invalid_pattern",
   "relaxation_refused",
+  "scope_evaluation_failed",
   "no_delta",
   "request_not_found",
   "stale_request_base",
@@ -108,30 +190,46 @@ export const SCOPE_OPERATION_REFUSALS = [
   "store_refused",
   "authority_changed_during_read",
 ] as const;
-export type ScopeOperationRefusalCode = (typeof SCOPE_OPERATION_REFUSALS)[number];
+
+type MustBeNever<T extends never> = T;
+type _ListedCodesAreDeclared = MustBeNever<
+  Exclude<(typeof SCOPE_OPERATION_REFUSALS)[number], ScopeOperationRefusalCode>
+>;
+type _DeclaredCodesAreListed = MustBeNever<
+  Exclude<ScopeOperationRefusalCode, (typeof SCOPE_OPERATION_REFUSALS)[number]>
+>;
 
 /**
- * A refusal, as a machine value with the evidence gate 11 needs.
+ * A refusal: a code, and exactly the evidence that code's message interpolates.
  *
- * `detail` is the only free-text field and it never carries the whole message:
- * the command renders the sentence, names the next safe action, and says which
- * capability was unavailable.
+ * A discriminated union rather than one all-optional interface, so `switch
+ * (refusal.code)` narrows to the evidence actually present and the renderer has
+ * no field to default.
  */
-export interface ScopeOperationRefusal {
-  readonly code: ScopeOperationRefusalCode;
-  readonly detail?: string;
-  readonly field?: string;
-  readonly change_group_id?: string;
-  readonly sequence?: number;
-  readonly at_path?: string;
-  readonly relaxation?: RelaxationRefusalReason;
-}
+export type ScopeOperationRefusal = {
+  [C in ScopeOperationRefusalCode]: { readonly code: C } & RefusalEvidence[C];
+}[ScopeOperationRefusalCode];
 
-function refuse(
-  code: ScopeOperationRefusalCode,
-  extra: Omit<ScopeOperationRefusal, "code"> = {},
+/**
+ * Rejects a UNION, admitting only a single literal code.
+ *
+ * Without it, `C` inferring as a union makes `RefusalEvidence[C]` a union of
+ * evidence shapes, and a literal satisfying one arm is accepted for another: a
+ * measured hole, not a theoretical one. The distributive conditional maps every
+ * member of a union to `never`, so only a single code survives.
+ */
+type SingleCode<T, All = T> = T extends unknown ? ([All] extends [T] ? T : never) : never;
+
+function refuse<C extends ScopeOperationRefusalCode>(
+  code: SingleCode<C>,
+  evidence: RefusalEvidence[C],
 ): { readonly outcome: "refused"; readonly refusal: ScopeOperationRefusal } {
-  return { outcome: "refused", refusal: { code, ...extra } };
+  // The ONLY cast in this module, and `SingleCode` is what makes it sound: `C`
+  // is a single literal here, so `{ code: C } & RefusalEvidence[C]` IS that
+  // code's arm of the union. The compiler cannot see through the mapped type to
+  // prove it, and widening the parameter to the union instead would let a
+  // producer pass another code's evidence, which is the defect being closed.
+  return { outcome: "refused", refusal: { code, ...evidence } as ScopeOperationRefusal };
 }
 
 // =============================================================================
@@ -167,11 +265,11 @@ async function loadSessionAuthority(repoRoot: string, sessionId: string): Promis
   const state = await loadSession(sessionId, repoRoot);
   const authority = state.authority_snapshot;
   if (authority === undefined) {
-    return refuse("no_authority");
+    return refuse("no_authority", {});
   }
   const contract = authority.scope?.contract;
   if (contract === undefined) {
-    return refuse("no_declared_scope");
+    return refuse("no_declared_scope", {});
   }
 
   const chain = await readExpansionChain(repoRoot, sessionId);
@@ -290,7 +388,7 @@ export async function requestExpansion(
   const verdict = permittedRelaxation(ctx.fold.contract, proposed);
   if (verdict.kind === "refused") {
     return verdict.reason === "NO_OP"
-      ? refuse("no_delta")
+      ? refuse("no_delta", {})
       : refuse("relaxation_refused", {
           relaxation: verdict.reason,
           ...(verdict.field !== undefined ? { field: verdict.field } : {}),
@@ -428,14 +526,15 @@ async function verifyAndPreserveWaiverReport(args: {
     bytes = await readFile(sessionReportPath(args.ctx.repoRoot, args.ctx.sessionId));
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === "ENOENT"
-      ? { ok: false, refusal: refuse("report_missing").refusal }
+      ? { ok: false, refusal: refuse("report_missing", {}).refusal }
       : {
           ok: false,
-          refusal: refuse("report_unreadable", { detail: (err as Error).message }).refusal,
+          refusal: refuse("report_unreadable", { detail: (err as Error).message, source: "live" })
+            .refusal,
         };
   }
 
-  const verified = await verifyWaiverReportBytes({ ...args, bytes });
+  const verified = await verifyWaiverReportBytes({ ...args, bytes, source: "live" });
   if (!verified.ok) return verified;
 
   // Preserve the EXACT verified bytes before anything is published. A crash
@@ -475,6 +574,15 @@ async function verifyWaiverReportBytes(args: {
   readonly contribution: SessionContributionFile;
   readonly contributionSha256: string;
   readonly bytes: Buffer;
+  /**
+   * WHERE these bytes came from.
+   *
+   * Shared by fresh verification and by resumption, so its parse and schema
+   * failures must not inherit live-report advice while reading a preserved
+   * object: re-running `check` writes a new live report and cannot repair a
+   * content-addressed one.
+   */
+  readonly source: "live" | "preserved";
 }): Promise<WaiverVerifyOutcome> {
   const { ctx, reportId, groupIds, proposed, baseDigest, bytes } = args;
 
@@ -484,14 +592,16 @@ async function verifyWaiverReportBytes(args: {
   } catch (err) {
     return {
       ok: false,
-      refusal: refuse("report_unreadable", { detail: (err as Error).message }).refusal,
+      refusal: refuse("report_unreadable", { detail: (err as Error).message, source: args.source })
+        .refusal,
     };
   }
   const parsed = ReportFileSchema.safeParse(parsedJson);
   if (!parsed.success) {
     return {
       ok: false,
-      refusal: refuse("report_unreadable", { detail: parsed.error.message }).refusal,
+      refusal: refuse("report_unreadable", { detail: parsed.error.message, source: args.source })
+        .refusal,
     };
   }
   const report = parsed.data;
@@ -619,14 +729,20 @@ async function verifyWaiverReportBytes(args: {
   if (!underBase.ok) {
     return {
       ok: false,
-      refusal: refuse("relaxation_refused", { detail: underBase.failure.code }).refusal,
+      refusal: refuse("scope_evaluation_failed", {
+        evaluation: "base",
+        failure: underBase.failure.code,
+      }).refusal,
     };
   }
   const underProposal = classifyChangeGroups(proposed, args.contribution);
   if (!underProposal.ok) {
     return {
       ok: false,
-      refusal: refuse("relaxation_refused", { detail: underProposal.failure.code }).refusal,
+      refusal: refuse("scope_evaluation_failed", {
+        evaluation: "proposed",
+        failure: underProposal.failure.code,
+      }).refusal,
     };
   }
   for (const groupId of groupIds) {
@@ -735,7 +851,7 @@ async function reverifyPreservedWaiver(
     ctx.contributionSha256 === undefined ||
     ctx.endedAt === undefined
   ) {
-    return refuse("contribution_unavailable");
+    return refuse("contribution_unavailable", { phase: "resumption" });
   }
 
   let bytes: Buffer;
@@ -747,6 +863,7 @@ async function reverifyPreservedWaiver(
     // report nobody can read.
     return refuse("report_unreadable", {
       detail: `the preserved report object ${binding.source_report_sha256} is unusable: ${(err as Error).message}`,
+      source: "preserved",
     });
   }
 
@@ -769,6 +886,7 @@ async function reverifyPreservedWaiver(
     contribution,
     contributionSha256: ctx.contributionSha256,
     bytes,
+    source: "preserved",
   });
   if (!verified.ok) return { outcome: "refused", refusal: verified.refusal };
   return { outcome: "verified" };
@@ -1055,18 +1173,18 @@ async function buildIntendedApplication(
   }
 
   if (opts.reportId === undefined) {
-    return refuse("report_required");
+    return refuse("report_required", {});
   }
   const groupIds = opts.groupIds ?? [];
   if (groupIds.length === 0) {
-    return refuse("groups_required");
+    return refuse("groups_required", {});
   }
   if (
     ctx.contributionPath === undefined ||
     ctx.contributionSha256 === undefined ||
     ctx.endedAt === undefined
   ) {
-    return refuse("contribution_unavailable");
+    return refuse("contribution_unavailable", { phase: "initial" });
   }
 
   const contribution = await loadVerifiedSessionContribution(ctx.repoRoot, {
@@ -1186,9 +1304,9 @@ export async function showScope(opts: {
 }): Promise<ScopeShowOutcome> {
   const state = await loadSession(opts.sessionId, opts.repoRoot);
   const authority = state.authority_snapshot;
-  if (authority === undefined) return refuse("no_authority");
+  if (authority === undefined) return refuse("no_authority", {});
   const contract = authority.scope?.contract;
-  if (contract === undefined) return refuse("no_declared_scope");
+  if (contract === undefined) return refuse("no_declared_scope", {});
 
   const first = await readExpansionChain(opts.repoRoot, opts.sessionId);
   if (first.kind === "refused") {
