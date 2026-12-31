@@ -23,19 +23,6 @@
 // A lost request digest is recoverable from `scope show`, so requiring the
 // identifier costs nothing and inferring it would cost correctness.
 //
-// =============================================================================
-// Refusal copy follows release gate 11
-// =============================================================================
-//
-// Each refusal names what was involved, the governing rule or constraint, what
-// VibeRevert did, WHICH CAPABILITY WAS UNAVAILABLE, and the next safe action.
-// The capability sentence is not decoration: on an observe-only surface the
-// honest statement is that nothing was prevented, and principle 12 applies to
-// this release's own vocabulary before anything else.
-//
-// Gate 10 is unaffected. These are advanced surfaces a zero-configuration user
-// never reaches, and the default `check` output gains no digest or chain
-// terminology from them.
 
 import { RepoRootNotFoundError, resolveRepoRoot } from "@viberevert/core";
 import { Command, Option } from "clipanion";
@@ -44,92 +31,9 @@ import {
   decideExpansion,
   type PersistedReportStatus,
   requestExpansion,
-  type ScopeOperationRefusal,
   showScope,
 } from "../operations/scope-expansion.js";
-
-/** The copy for each refusal, and the action that follows it. */
-function refusalCopy(refusal: ScopeOperationRefusal, sessionId: string): string {
-  const show = `Run \`viberevert scope show --session ${sessionId}\` to see the current authority state.`;
-  switch (refusal.code) {
-    case "no_authority":
-      return `Session ${sessionId} recorded no authority at start, so there is no scope to expand.\nVibeRevert wrote nothing. Expansion is unavailable for a session with no bound authority; declare \`session_scope\` in .viberevert.yml and start a new session.\n`;
-    case "no_declared_scope":
-      return `Session ${sessionId} declares no scope.\nAn expansion widens a declared envelope, and there is nothing here to widen. VibeRevert wrote nothing. Declare \`session_scope\` in .viberevert.yml before starting a session you intend to expand.\n`;
-    case "chain_unreadable":
-      return `The authority chain for ${sessionId} cannot be read: ${refusal.detail ?? "unknown"}${refusal.at_path === undefined ? "" : ` at ${refusal.at_path}`}.\nVibeRevert wrote nothing and changed nothing. Inspect that record; authority mutation is unavailable until it reads cleanly.\n`;
-    case "chain_invalid":
-      return `The authority chain for ${sessionId} is invalid: ${refusal.detail ?? "unknown"}${refusal.sequence === undefined ? "" : ` at sequence ${String(refusal.sequence)}`}.\nVibeRevert wrote nothing, changed nothing and deleted nothing. Authority mutation is unavailable while the chain does not fold. ${show}\n`;
-    case "invalid_pattern":
-      return `\`${refusal.detail ?? ""}\` is not a valid scope pattern for ${refusal.field ?? "paths.allowed"}.\nVibeRevert wrote nothing. Fix the pattern and re-run; see docs/scope-contract.md for the grammar.\n`;
-    case "relaxation_refused":
-      return `${relaxationCopy(refusal)}\nVibeRevert wrote nothing. An expansion may only widen the positive envelope or raise a budget.\n`;
-    case "no_delta":
-      return `The proposed scope is identical to the effective scope.\nVibeRevert wrote nothing. An expansion must expand something: pass at least one \`--allow\` pattern or a higher budget.\n`;
-    case "request_not_found":
-      return `No request in this session has digest ${refusal.detail ?? ""}.\nVibeRevert wrote nothing. ${show}\n`;
-    case "stale_request_base":
-      return `That request is stale: ${refusal.detail ?? "the effective scope has moved since it was computed"}.
-VibeRevert wrote nothing. Another expansion landed after the request was made, so applying it would discard that one. Make a new request against the current scope. ${show}
-`;
-    case "already_decided":
-      return `That request was already decided${refusal.detail === undefined ? "" : ` as ${refusal.detail}`}${refusal.sequence === undefined ? "" : ` at sequence ${String(refusal.sequence)}`}.\nVibeRevert wrote nothing and did not change the existing decision. A decision is final; request a new expansion instead. ${show}\n`;
-    case "application_conflict":
-      return `An application already exists for that decision with different binding data${refusal.sequence === undefined ? "" : ` at sequence ${String(refusal.sequence)}`}.\nVibeRevert wrote nothing. This is a conflict rather than a repeat, so it is not treated as success. ${show}\n`;
-    case "groups_required":
-      return `This session has ended, so a decision waives named change groups.\nVibeRevert wrote nothing. Pass \`--group <id>\` once per group, and \`--report <report_id>\` naming the evaluation you reviewed.\n`;
-    case "groups_not_permitted":
-      return `This session is still active, so it has no contribution and therefore no change groups.\nVibeRevert wrote nothing. Drop \`--group\`: an active session's decision expands the scope for the rest of the session.\n`;
-    case "report_required":
-      return `A post-session waiver must name the evaluation it was granted against.\nVibeRevert wrote nothing. Run \`viberevert check --since ${sessionId}\`, then pass that report's id as \`--report\`.\n`;
-    case "report_not_permitted":
-      return `${refusal.detail ?? "A report is not applicable here."}\nVibeRevert wrote nothing. Drop \`--report\` and \`--group\`.\n`;
-    case "report_missing":
-      return `No report exists for session ${sessionId}.\nVibeRevert wrote nothing. Run \`viberevert check --since ${sessionId}\` first: a waiver names the groups an evaluation identified, so there must be one.\n`;
-    case "report_unreadable":
-      return `The report for ${sessionId} cannot be read: ${refusal.detail ?? "unknown"}.\nVibeRevert wrote nothing. Re-run \`viberevert check --since ${sessionId}\` to produce a readable one.\n`;
-    case "report_superseded":
-      return `${refusal.detail ?? "The report on disk is not the one named."}\nVibeRevert wrote nothing. A session's report is overwritten by every later \`check\`, so the evaluation you reviewed is gone. Re-run \`viberevert check --since ${sessionId}\`, review the result, and cite that report id.\n`;
-    case "report_binding_mismatch":
-      return `The report does not describe this request: ${refusal.detail ?? "unknown"}.\nVibeRevert wrote nothing. Re-run \`viberevert check --since ${sessionId}\` and build the request from the current state.\n`;
-    case "report_stale":
-      return `The report is no longer current: ${refusal.detail ?? "authority moved after it was written"}.\nVibeRevert wrote nothing and left the report on disk untouched. Re-run \`viberevert check --since ${sessionId}\` and cite the new report.\n`;
-    case "group_not_in_report":
-      return `Change group ${refusal.change_group_id ?? ""} does not appear in that report.\nVibeRevert wrote nothing. A waiver may only name groups the cited evaluation examined.\n`;
-    case "group_not_faulted":
-      return `That report did not fault change group ${refusal.change_group_id ?? ""}.\nVibeRevert wrote nothing. Waiving a group the authority did not fault would waive nothing.\n`;
-    case "group_already_waived":
-      return `Change group ${refusal.change_group_id ?? ""} is already covered by the waiver at sequence ${String(refusal.sequence ?? 0)}.\nVibeRevert wrote nothing. A one-time allowance is consumed by the record that granted it. ${show}\n`;
-    case "group_not_violating_base":
-      return `Change group ${refusal.change_group_id ?? ""} does not violate the effective scope.\nVibeRevert wrote nothing. There is nothing to waive for that group.\n`;
-    case "group_still_violating_proposal":
-      return `Change group ${refusal.change_group_id ?? ""} would still violate the proposed scope.\nVibeRevert wrote nothing. The proposal has to be the widening that justifies the waiver, so a group it does not cover cannot be waived through it. Note that a denied, protected or deletion-denied path can never be waived: those are prohibitions, not budgets.\n`;
-    case "contribution_unavailable":
-      return `Session ${sessionId} has no verified contribution.\nVibeRevert wrote nothing. Change groups exist only in a contribution, which \`viberevert end\` writes, so a post-session waiver is unavailable until the session has ended cleanly.\n`;
-    case "store_refused":
-      return `The authority record was refused: ${refusal.detail ?? "unknown"}${refusal.at_path === undefined ? "" : ` at ${refusal.at_path}`}.\nNothing was published. ${show}\n`;
-    case "authority_changed_during_read":
-      return `${refusal.detail ?? "The authority chain changed while this view was being assembled."}\nNothing was changed. Re-run the command for a consistent view.\n`;
-  }
-}
-
-function relaxationCopy(refusal: ScopeOperationRefusal): string {
-  const field = refusal.field ?? "the contract";
-  switch (refusal.relaxation) {
-    case "ALLOWED_PATTERN_REMOVED":
-      return `The proposal drops a pattern the effective scope allows (${field}).`;
-    case "NEGATIVE_RULES_CHANGED":
-      return `The proposal changes ${field}, and a denied or protected declaration is a prohibition rather than a budget. No expansion can relax one; change .viberevert.yml and start a new session instead.`;
-    case "DELETION_DENIED_CHANGED":
-      return `The proposal changes ${field}, and a deletion-denied path is a prohibition rather than a budget. No expansion can relax one.`;
-    case "LIMIT_TIGHTENED":
-      return `The proposal lowers ${field}.`;
-    case "LIMIT_INTRODUCED":
-      return `The proposal introduces ${field}, which the effective scope does not declare, so it is a tightening rather than a widening.`;
-    default:
-      return `The proposal is not a permitted relaxation of the effective scope (${field}).`;
-  }
-}
+import { refusalCopy } from "../operations/scope-refusal-copy.js";
 
 function resolveRoot(stderr: NodeJS.WriteStream | { write(s: string): unknown }): string | null {
   try {
