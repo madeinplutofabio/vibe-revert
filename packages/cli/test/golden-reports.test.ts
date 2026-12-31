@@ -53,11 +53,13 @@
 //    error rather than the silent "no tests" warning that would
 //    otherwise surface.
 //
-// 4. **`lstat` for shape checks.** Mirrors the regen-goldens.ts and
-//    codebase-wide convention — symlink-strict probes for file/dir
-//    type so symlinked-fixture-dir pathologies don't slip through.
+// 4. **Discovery is NOT implemented here.** `tests/fixtures/discovery.ts`
+//    owns the eligibility contract, symlink-strict probes included,
+//    and `scripts/regen-goldens.ts` calls the same function. A
+//    second copy here could disagree with the regenerator about
+//    which scenarios exist, which is the one disagreement that
+//    cannot be caught by comparing goldens.
 
-import { lstat, readdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -68,6 +70,7 @@ import {
   CLI_BIN_ABS_PATH,
   ensureCliBuilt,
 } from "../../../tests/fixtures/cli-build.js";
+import { discoverFixtureScenarios } from "../../../tests/fixtures/discovery.js";
 import { runFixture } from "../../../tests/fixtures/harness.js";
 
 // =============================================================================
@@ -90,46 +93,21 @@ const FIXTURES_DIR = join(REPO_ROOT, "tests", "fixtures");
 const FIXTURE_TIMEOUT_MS = 60_000;
 
 // =============================================================================
-// Fixture discovery (mirrors scripts/regen-goldens.ts's logic)
+// Fixture discovery (shared with scripts/regen-goldens.ts)
 // =============================================================================
 
 /**
- * Discover scenario dirs under `tests/fixtures/`. Same filter rules
- * as `scripts/regen-goldens.ts`: only entries that are real dirs AND
- * contain a real `setup.json` file. `lstat` (not `stat`) on both
- * shape checks so symlinked-dir or symlinked-setup-json pathologies
- * don't slip through.
+ * Discover scenario dirs under `tests/fixtures/`.
  *
- * Sorted lexicographically for deterministic test ordering across
- * platforms (macOS/Linux/Windows readdir order differs).
+ * The eligibility contract, and which filesystem failures propagate rather
+ * than silently removing a fixture from this suite, both live in
+ * `tests/fixtures/discovery.ts`. `scripts/regen-goldens.ts` calls the same
+ * function, so the regenerator and this verifier cannot disagree about which
+ * scenarios exist.
  */
 async function discoverFixtures(): Promise<readonly string[]> {
-  let entries: readonly string[];
-  try {
-    entries = await readdir(FIXTURES_DIR);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw err;
-  }
-  const scenarioDirs: string[] = [];
-  for (const name of entries) {
-    const candidate = join(FIXTURES_DIR, name);
-    try {
-      const st = await lstat(candidate);
-      if (!st.isDirectory()) continue;
-    } catch {
-      continue;
-    }
-    try {
-      const setupStat = await lstat(join(candidate, "setup.json"));
-      if (!setupStat.isFile()) continue;
-    } catch {
-      continue;
-    }
-    scenarioDirs.push(candidate);
-  }
-  scenarioDirs.sort();
-  return scenarioDirs;
+  const scenarios = await discoverFixtureScenarios(FIXTURES_DIR);
+  return scenarios.map((scenario) => scenario.dir);
 }
 
 // =============================================================================

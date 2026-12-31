@@ -52,9 +52,11 @@
 //    per-fixture loop together give "at least these 5, but more is
 //    fine."
 //
-// 4. **`lstat` for shape checks.** Mirrors the regen-goldens.ts and
-//    codebase-wide convention — symlink-strict probes for file/dir
-//    type so symlinked-fixture-dir pathologies don't slip through.
+// 4. **Discovery is NOT implemented here.** `tests/fixtures/discovery.ts`
+//    owns the eligibility contract, symlink-strict probes included,
+//    and `scripts/regen-goldens.ts` calls the same function for this
+//    root too, so the regenerator and this verifier cannot disagree
+//    about which scenarios exist.
 //
 // 5. **Per-fixture timeout 90s (vs golden-reports.test.ts's 60s).**
 //    Receipt-producing scenarios are heavier than report fixtures:
@@ -66,7 +68,6 @@
 //    fixture. 90s gives substantial headroom on Windows CI where
 //    subprocess invocation is slower than POSIX.
 
-import { lstat, readdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -77,6 +78,7 @@ import {
   CLI_BIN_ABS_PATH,
   ensureCliBuilt,
 } from "../../../tests/fixtures/cli-build.js";
+import { discoverFixtureScenarios } from "../../../tests/fixtures/discovery.js";
 import { runReceiptFixture } from "../../../tests/fixtures/harness.js";
 
 // =============================================================================
@@ -135,47 +137,20 @@ const FIXTURE_TIMEOUT_MS = 90_000;
 // =============================================================================
 
 /**
- * Discover scenario dirs under `tests/fixtures-rollback/`. Same filter
- * rules as `scripts/regen-goldens.ts`: only entries that are real dirs
- * AND contain a real `setup.json` file. `lstat` (not `stat`) on both
- * shape checks so symlinked-dir or symlinked-setup-json pathologies
- * don't slip through.
+ * Discover scenario dirs under `tests/fixtures-rollback/`.
  *
- * Sorted lexicographically for deterministic test ordering across
- * platforms (macOS/Linux/Windows readdir order differs).
+ * The eligibility contract, and which filesystem failures propagate rather
+ * than silently removing a fixture from this suite, both live in
+ * `tests/fixtures/discovery.ts`. `scripts/regen-goldens.ts` calls the same
+ * function for this root.
  *
- * Returns `[]` if the rollback fixtures dir doesn't exist (Step 8
- * mid-state: this test file may land before the fixture scenarios
- * are authored). The mandatory-coverage check in `describe` then
- * fails with the exact list of missing required scenarios.
+ * An ABSENT root still yields `[]`, which this file depends on: it landed
+ * before the M D step 8 scenarios were authored. The mandatory-coverage check
+ * in `describe` is what then fails, naming the missing required scenarios.
  */
 async function discoverFixtures(): Promise<readonly string[]> {
-  let entries: readonly string[];
-  try {
-    entries = await readdir(FIXTURES_ROLLBACK_DIR);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw err;
-  }
-  const scenarioDirs: string[] = [];
-  for (const name of entries) {
-    const candidate = join(FIXTURES_ROLLBACK_DIR, name);
-    try {
-      const st = await lstat(candidate);
-      if (!st.isDirectory()) continue;
-    } catch {
-      continue;
-    }
-    try {
-      const setupStat = await lstat(join(candidate, "setup.json"));
-      if (!setupStat.isFile()) continue;
-    } catch {
-      continue;
-    }
-    scenarioDirs.push(candidate);
-  }
-  scenarioDirs.sort();
-  return scenarioDirs;
+  const scenarios = await discoverFixtureScenarios(FIXTURES_ROLLBACK_DIR);
+  return scenarios.map((scenario) => scenario.dir);
 }
 
 // =============================================================================

@@ -50,9 +50,9 @@
 //    (regen the report harness vs the receipt harness).
 //
 // 4. **Lexicographic fixture order within each kind; reports listed
-//    before receipts in the combined output.** `readdir` returns
-//    filesystem-order entries, which differs across macOS / Linux /
-//    Windows. Sorting alphabetically within each kind gives stable,
+//    before receipts in the combined output.** Filesystem order
+//    differs across macOS / Linux / Windows, so the shared discovery
+//    function sorts by name within each root, which gives stable,
 //    predictable progress output. Reports come before receipts so
 //    the historical M C ordering is preserved at the head of the
 //    output and the M D additions append cleanly at the tail.
@@ -68,7 +68,9 @@
 //    "wrong shape" cases the fail-fast checks exist to catch.
 //    `lstat()` is symlink-strict and matches the codebase-wide
 //    convention used by every other dir/file probe (checkpoint
-//    loaders, paths helpers, report-paths resolver).
+//    loaders, paths helpers, report-paths resolver). Applies to the
+//    built-CLI probe below; the same discipline for fixture dirs and
+//    their setup.json now lives in `tests/fixtures/discovery.ts`.
 //
 // 7. **Tagged entry type with exhaustive switch dispatch (M D
 //    Step 8).** Each discovered fixture is materialized as a
@@ -93,11 +95,12 @@
 //    not fail with ENOENT. The discovery helper returns `[]` for
 //    a missing root (only fails-fast if BOTH roots are missing).
 
-import { lstat, readdir } from "node:fs/promises";
+import { lstat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { verifyAndNormalizeAllowOnceDigests } from "../tests/fixtures/allow-once-digest.js";
+import { discoverFixtureScenarios } from "../tests/fixtures/discovery.js";
 import { runFixture, runReceiptFixture } from "../tests/fixtures/harness.js";
 
 // =============================================================================
@@ -245,16 +248,15 @@ async function main(): Promise<number> {
 // =============================================================================
 
 /**
- * Discover fixture scenarios under one root dir. Filters to entries
- * that are dirs AND contain a `setup.json` — so `harness.ts`,
- * `README.md`, etc. at the top level of the root are skipped (they're
- * not scenarios). `lstat` (not `stat`) on both shape checks so
- * symlinked dirs and symlinked setup.json files don't slip through
- * and confuse the harness downstream.
+ * Discover fixture scenarios under one root dir, tagged with their kind.
  *
- * Returns `[]` if the root dir doesn't exist (per lock #8 — graceful
- * handling during Step 8's in-progress state). Other I/O errors
- * propagate; the caller surfaces them.
+ * The eligibility contract lives in `tests/fixtures/discovery.ts`, which the
+ * two golden test files call as well. That matters more here than anywhere
+ * else: this script WRITES the baseline those files then verify, so a
+ * discovery disagreement between them would mean regenerating goldens for
+ * scenarios nothing checks, and no golden comparison can detect that.
+ *
+ * An absent root still yields `[]`, per lock #8.
  *
  * Results are sorted lexicographically by name within the root.
  */
@@ -262,37 +264,8 @@ async function discoverFixturesInRoot(
   root: string,
   kind: FixtureKind,
 ): Promise<readonly GoldenFixtureEntry[]> {
-  let entries: readonly string[];
-  try {
-    entries = await readdir(root);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-      // Root dir absent — graceful per lock #8.
-      return [];
-    }
-    process.stderr.write(`Failed to read fixtures dir ${root}: ${(err as Error).message}\n`);
-    throw err;
-  }
-
-  const found: GoldenFixtureEntry[] = [];
-  for (const name of entries) {
-    const candidate = join(root, name);
-    try {
-      const st = await lstat(candidate);
-      if (!st.isDirectory()) continue;
-    } catch {
-      continue;
-    }
-    try {
-      const setupStat = await lstat(join(candidate, "setup.json"));
-      if (!setupStat.isFile()) continue;
-    } catch {
-      continue;
-    }
-    found.push({ kind, name, dir: candidate });
-  }
-  found.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  return found;
+  const scenarios = await discoverFixtureScenarios(root);
+  return scenarios.map((scenario) => ({ kind, name: scenario.name, dir: scenario.dir }));
 }
 
 process.exitCode = await main();
