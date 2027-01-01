@@ -270,7 +270,7 @@ export function sequencesForAllow(decisionAlreadyRecorded: boolean): number {
  *
  * A CHECK, NOT A RESERVATION. Passing it means the capacity existed when the
  * head was read, under the lock this operation holds. It does not hold that
- * capacity open: a later operation in another session lifetime can consume the
+ * capacity open: a later operation on the SAME session can consume the
  * remaining slot, so a request accepted with two slots left can still become
  * impossible to approve. Reserving would mean writing a placeholder record,
  * which is a chain entry claiming something never decided.

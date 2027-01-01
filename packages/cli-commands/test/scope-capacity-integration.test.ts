@@ -24,7 +24,7 @@
 // operation is right in situ, and a refusal publishes nothing.
 
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Writable } from "node:stream";
@@ -44,6 +44,7 @@ vi.mock("@viberevert/core", async (importOriginal) => {
   return { ...actual, MAX_EXPANSION_SEQUENCE: LOWERED_CAP };
 });
 
+const { expansionsDir } = await import("@viberevert/core");
 const { ScopeDecideCommand, ScopeRequestCommand } = await import("../src/commands/scope.js");
 const { StartCommand } = await import("../src/commands/start.js");
 
@@ -123,10 +124,18 @@ async function startedSessionId(): Promise<string> {
   return ids[0] as string;
 }
 
-/** Records published for this session, or 0 when the directory is absent. */
+/**
+ * Records published for this session, or 0 when the directory is absent.
+ *
+ * The path comes from `expansionsDir`, never hand-built. The first version of
+ * this file spelled `.viberevert/expansions/<id>`, which is not where records
+ * live, so every `toBe(0)` assertion passed by reading a directory that never
+ * existed. A test that builds its own path can assert the absence of something
+ * it was never looking at.
+ */
 async function publishedRecords(sessionId: string): Promise<number> {
   try {
-    const names = await readdir(join(tmpRoot, ".viberevert", "expansions", sessionId));
+    const names = await readdir(expansionsDir(tmpRoot, sessionId));
     return names.filter((name) => name.endsWith(".json")).length;
   } catch {
     return 0;
@@ -206,5 +215,44 @@ describe("the preflight does not intercept an operation it cannot afford to refu
     expect(refused.stderr).toContain("No request in this session has digest");
     expect(refused.stderr).not.toContain("authority records");
     expect(await publishedRecords(sessionId)).toBe(0);
+  });
+});
+
+describe("a preflight read the store refuses fails CLOSED", () => {
+  it("returns chain_unreadable and never reaches the append", async () => {
+    // The regression the fail-closed correction exists for. Falling through to
+    // the append would let it perform its OWN read, and a transient failure
+    // that cleared in between would publish a record with no capacity check
+    // ever having succeeded.
+    //
+    // A real refusal, not a mock: a squatter at the first record name makes the
+    // chain read refuse MALFORMED_RECORD.
+    const sessionId = await startedSessionId();
+    const dir = expansionsDir(tmpRoot, sessionId);
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "0001.json"), "{}\n");
+
+    const refused = await attempt(
+      ScopeRequestCommand,
+      "scope",
+      "request",
+      "--session",
+      sessionId,
+      "--allow",
+      "vendor/**",
+    );
+
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain("cannot be read");
+    // The store's own typed reason is preserved, not flattened to prose.
+    expect(refused.stderr).toContain("MALFORMED_RECORD");
+    // It is NOT reported as a capacity problem: that would send the reader to
+    // the wrong fix entirely.
+    expect(refused.stderr).not.toContain("authority record");
+
+    // The append never ran: the squatter's bytes are untouched and no second
+    // record exists.
+    expect(await publishedRecords(sessionId)).toBe(1);
+    expect(await readFile(join(dir, "0001.json"), "utf8")).toBe("{}\n");
   });
 });
