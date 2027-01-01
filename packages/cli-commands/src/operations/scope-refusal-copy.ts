@@ -27,7 +27,7 @@
 import { MAX_EXPANSION_SEQUENCE } from "@viberevert/core";
 
 import type { ScopeEvaluationFailure } from "../scope-evaluator.js";
-import type { ScopeOperationRefusal } from "./scope-expansion.js";
+import type { ApplicationFailureCause, ScopeOperationRefusal } from "./scope-expansion.js";
 
 /** The copy for each refusal, and the action that follows it. */
 export function refusalCopy(refusal: ScopeOperationRefusal, sessionId: string): string {
@@ -108,9 +108,55 @@ VibeRevert wrote nothing. Another expansion landed after the request was made, s
     case "contribution_unavailable":
       return `Session ${sessionId} has no verified contribution.\nVibeRevert wrote nothing. Change groups exist only in a contribution, which \`viberevert end\` writes, so a post-session waiver is unavailable until the session has ended cleanly.\n`;
     case "store_refused":
-      return `The authority record was refused: ${refusal.detail}${refusal.at_path === undefined ? "" : ` at ${refusal.at_path}`}.\nNothing was published. ${show}\n`;
+      // An AUTHORITY-RECORD claim. This code is used only where no authority
+      // record has landed yet, so the narrow claim is also the true one; the
+      // ALLOW application, where a decision IS already published, reports
+      // `application_store_refused` instead.
+      return `The authority record was refused: ${refusal.detail}${refusal.at_path === undefined ? "" : ` at ${refusal.at_path}`}.\nVibeRevert published no new authority record. ${show}\n`;
+    case "application_store_refused":
+      return `The decision for session ${sessionId} was recorded at sequence ${String(refusal.decision_sequence)}, but applying it failed.\n${applicationFailureCopy(refusal.cause)} ${show}\n`;
     case "authority_changed_during_read":
       return `${refusal.detail}\nNothing was changed. Re-run the command for a consistent view.\n`;
+  }
+}
+
+/**
+ * What an application failure means, and what may honestly be done about it.
+ *
+ * The decision is already published whenever this runs, so every sentence here
+ * has to hold that line: the expansion is half recorded, and telling an operator
+ * otherwise in either direction is the defect this code exists to prevent.
+ *
+ * The switch over `publication.stage` has no `default`, so a fifth stage in core
+ * fails `pnpm typecheck` here until its advice is written. That is deliberate:
+ * a catch-all would quietly give a new stage the advice of an old one.
+ *
+ * The underlying message is shown on its own labelled sentence and is NEVER
+ * interpolated into the instruction. A raw errno string is evidence, not
+ * guidance, and pasting it into a recovery step dresses it up as one.
+ */
+function applicationFailureCopy(cause: ApplicationFailureCause): string {
+  // True for every branch: the decision landed, the application did not, and a
+  // retry is therefore a resumption rather than a second decision.
+  const resumes =
+    "The decision stands and the expansion has not taken effect. Re-running the same decision resumes from the recorded decision rather than recording a second one.";
+
+  if (cause.kind === "store_refused") {
+    return `The application record was refused: ${cause.reason} at ${cause.at_path}. Applying a decision is unavailable until that record is resolved, and re-running unchanged reaches the same refusal. ${resumes} Inspect that path.`;
+  }
+
+  switch (cause.publication.stage) {
+    case "temp_write":
+      return `No application record was published: preparing it at ${cause.at_path} failed before any record was claimed. ${resumes} Underlying error: ${cause.detail}`;
+    case "verification_io":
+      return `No application record was published: the prepared record at ${cause.at_path} could not be read back, so it was never judged. ${resumes} Underlying error: ${cause.detail}`;
+    case "verification_rejected":
+      // Must NOT promise a retry. The candidate was read and found wrong, so
+      // whatever produced it will produce it again.
+      return `No application record was published: the prepared record at ${cause.at_path} failed verification and was discarded rather than published. ${resumes} Re-running is unlikely to differ, because the record was examined and rejected rather than lost. Underlying error: ${cause.detail}`;
+    case "publication":
+      // The one branch that must not claim an outcome. See `PublicationStage`.
+      return `VibeRevert cannot establish whether the application record at ${cause.at_path} was published: the publication was rejected, and that rejection does not prove the record was not created. Inspect that path before re-running. If the record is there, the expansion took effect and re-running reports it as already applied; if it is absent, re-running resumes from the recorded decision. Underlying error: ${cause.detail}`;
   }
 }
 

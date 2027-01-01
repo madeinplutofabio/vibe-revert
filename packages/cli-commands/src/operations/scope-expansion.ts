@@ -42,11 +42,14 @@ import { join } from "node:path";
 import {
   type AuthorityLockToken,
   appendExpansionEvent,
+  type ExpansionAppendResult,
   expansionChainHead,
   getObject,
   loadSession,
   loadVerifiedSessionContribution,
   MAX_EXPANSION_SEQUENCE,
+  PublicationFailure,
+  type PublicationStage,
   putObject,
   readExpansionChain,
   withAuthorityLock,
@@ -159,8 +162,80 @@ interface RefusalEvidence {
   /** Separates "has not ended yet" from "a decision cites evidence the record lacks". */
   readonly contribution_unavailable: { readonly phase: "initial" | "resumption" };
   readonly store_refused: { readonly detail: string; readonly at_path?: string };
+  /**
+   * The APPLICATION append failed, after its decision was durably published.
+   *
+   * Separate from `store_refused` because that code's copy says nothing was
+   * published, which is true at the request, deny and decision sites and false
+   * here: by the time this fires the decision exists on disk and a retry has
+   * something to resume. Reporting this as `store_refused` told an operator
+   * their ALLOW had vanished when half of it was recorded.
+   *
+   * `decision_sequence` is the record that DID land, so the operator can see it
+   * and a retry can be understood as resumption rather than a second attempt.
+   */
+  readonly application_store_refused: {
+    readonly decision_sequence: number;
+    readonly cause: ApplicationFailureCause;
+  };
   readonly authority_changed_during_read: { readonly detail: string };
 }
+
+/**
+ * What an application failure establishes about publication, per stage.
+ *
+ * DERIVED from `PublicationStage`, which core owns, so a fifth stage fails
+ * `pnpm typecheck` here until someone decides what it proves. There is
+ * deliberately no default and no catch-all: an unconsidered stage must not
+ * inherit "definite", because the whole reason `publication` exists is that
+ * knowing where an operation stopped is not knowing what it accomplished.
+ */
+const PUBLICATION_CERTAINTY = {
+  temp_write: "not_published_by_this_attempt",
+  verification_rejected: "not_published_by_this_attempt",
+  verification_io: "not_published_by_this_attempt",
+  publication: "indeterminate",
+} as const satisfies Record<PublicationStage, "not_published_by_this_attempt" | "indeterminate">;
+
+/**
+ * A stage paired with what it proves, as one union rather than two fields.
+ *
+ * Built FROM the table above, so the pairing cannot drift: there is no second
+ * place where a stage and a certainty are written down together.
+ */
+export type ApplicationPublicationStatus = {
+  [S in PublicationStage]: {
+    readonly stage: S;
+    readonly certainty: (typeof PUBLICATION_CERTAINTY)[S];
+  };
+}[PublicationStage];
+
+function publicationStatus(stage: PublicationStage): ApplicationPublicationStatus {
+  // The cast is over the PAIRING, which the table fixes, not over the stage.
+  return { stage, certainty: PUBLICATION_CERTAINTY[stage] } as ApplicationPublicationStatus;
+}
+
+/**
+ * Why an application append failed, keeping the two channels distinct.
+ *
+ * A structured refusal happens BEFORE any temp is prepared, so it has no
+ * publication stage and must not be given a manufactured one. A thrown
+ * `PublicationFailure` has a stage and therefore a certainty. `detail` is the
+ * underlying cause's message, retained for diagnostics; the renderer owns the
+ * explanation and does not paste it into the recovery instruction.
+ */
+export type ApplicationFailureCause =
+  | {
+      readonly kind: "store_refused";
+      readonly reason: string;
+      readonly at_path: string;
+    }
+  | {
+      readonly kind: "publication_failed";
+      readonly publication: ApplicationPublicationStatus;
+      readonly at_path: string;
+      readonly detail: string;
+    };
 
 export type ScopeOperationRefusalCode = keyof RefusalEvidence;
 
@@ -200,6 +275,7 @@ export const SCOPE_OPERATION_REFUSALS = [
   "group_still_violating_proposal",
   "contribution_unavailable",
   "store_refused",
+  "application_store_refused",
   "authority_changed_during_read",
 ] as const;
 
@@ -217,9 +293,6 @@ type _DeclaredCodesAreListed = MustBeNever<
  * A discriminated union rather than one all-optional interface, so `switch
  * (refusal.code)` narrows to the evidence actually present and the renderer has
  * no field to default.
- */
-/**
- * A refusal: a code, and exactly the evidence that code's message interpolates.
  *
  * The evidence-free arms are built WITHOUT the intersection. `Record<string,
  * never>` is the right PARAMETER type, because it forces `{}` at the producer,
@@ -1234,22 +1307,50 @@ async function decideLocked(
       ? effectiveScopeDigest(request.proposed_scope)
       : live.fold.digest;
 
-  const application = await appendExpansionEvent(token, {
-    repoRoot: opts.repoRoot,
-    sessionId: opts.sessionId,
-    event: {
-      kind: "application",
-      decision_digest: decisionDigest,
-      applied_at: decidedAt,
-      application: intended.application,
-      ...(intended.application === "ALLOW_ONCE" ? { allow_once: intended.allow_once } : {}),
-      resulting_effective_scope_digest: resulting,
-    },
-  });
+  // The decision is DURABLE from here on, so neither failure channel below may
+  // claim nothing was published. A structured refusal and a thrown
+  // `PublicationFailure` are both real outcomes of this append and both become
+  // `application_store_refused`; anything else is a defect and keeps
+  // propagating, because a bug dressed as a refusal would be handed to an
+  // operator as a recoverable situation with advice that cannot help.
+  let application: ExpansionAppendResult;
+  try {
+    application = await appendExpansionEvent(token, {
+      repoRoot: opts.repoRoot,
+      sessionId: opts.sessionId,
+      event: {
+        kind: "application",
+        decision_digest: decisionDigest,
+        applied_at: decidedAt,
+        application: intended.application,
+        ...(intended.application === "ALLOW_ONCE" ? { allow_once: intended.allow_once } : {}),
+        resulting_effective_scope_digest: resulting,
+      },
+    });
+  } catch (err) {
+    if (!(err instanceof PublicationFailure)) throw err;
+    return refuse("application_store_refused", {
+      decision_sequence: decisionSequence,
+      cause: {
+        kind: "publication_failed",
+        publication: publicationStatus(err.stage),
+        at_path: err.targetPath,
+        // The CAUSE's message, where the errno lives. `err.message` only
+        // restates the stage and the path, both of which are already fields.
+        detail: err.cause instanceof Error ? err.cause.message : String(err.cause),
+      },
+    });
+  }
   if (application.kind === "refused") {
-    return refuse("store_refused", {
-      detail: application.reason,
-      at_path: application.at_path,
+    // No stage: a structured refusal is decided before any temp is prepared, so
+    // inventing one would report a publication attempt that never happened.
+    return refuse("application_store_refused", {
+      decision_sequence: decisionSequence,
+      cause: {
+        kind: "store_refused",
+        reason: application.reason,
+        at_path: application.at_path,
+      },
     });
   }
   if (application.cleanup === "incomplete") cleanup = "incomplete";
