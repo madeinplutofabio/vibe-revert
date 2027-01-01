@@ -153,15 +153,33 @@ export async function quarantineFileAtomic(fromPath: string, destPath: string): 
 /**
  * Where a publication failed, and therefore what is known about its outcome.
  *
- * The two definite stages run BEFORE the destination is touched, so neither can
- * have published. `publication` is the `link` itself and is INDETERMINATE by
- * construction rather than by caution: see the comment at that call site.
+ * `temp_write` means temporary-file preparation failed before publication. The
+ * temp may exist and may already hold bytes; what is guaranteed is narrower
+ * than "nothing happened": no destination link was attempted.
+ *
+ * `verification_rejected` means the verifier REJECTED the unpublished
+ * candidate. The bytes are there and they are wrong. `verification_io` means a
+ * filesystem failure stopped verification, so the candidate was neither
+ * accepted nor rejected. Both are definite about the destination, and they are
+ * separate stages rather than one `verification` because they do not warrant
+ * the same advice: re-running is pointless against a rejection and is the
+ * obvious next step after a transient read failure.
+ *
+ * All three say nothing about the temp itself, which is inert by name either
+ * way.
+ *
+ * `publication` is the `link` itself and is INDETERMINATE by construction
+ * rather than by caution: see the comment at that call site.
  *
  * Cleanup after a successful link is absent on purpose. It is not a failure
  * stage: the record is published by then, and `publishFileNoReplace` reports it
  * as `cleanup: "incomplete"` rather than throwing.
  */
-export type PublicationStage = "temp_write" | "verification" | "publication";
+export type PublicationStage =
+  | "temp_write"
+  | "verification_rejected"
+  | "verification_io"
+  | "publication";
 
 /**
  * A recognized publication failure, carrying its stage and its cause.
@@ -185,6 +203,43 @@ export class PublicationFailure extends Error {
     this.stage = stage;
     this.targetPath = targetPath;
   }
+}
+
+/**
+ * Thrown by a `verify` callback to say the unpublished CANDIDATE was rejected,
+ * as distinct from the verifier itself having failed.
+ *
+ * Package-private on purpose, and deliberately absent from the core barrel. A
+ * caller of `publishFileNoReplace` consumes `PublicationFailure.stage`, which
+ * already separates a rejection from an I/O failure; it has no business
+ * learning the verifier's exception vocabulary, and exporting this would invite
+ * one to catch this instead of reading the stage.
+ */
+export class VerificationRejected extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "VerificationRejected";
+  }
+}
+
+/**
+ * Whether `err` came back FROM a filesystem syscall, rather than Node rejecting
+ * the arguments before it made one.
+ *
+ * Measured, not assumed. Every real failure from `writeFile`, `link` and
+ * `readFile` carries both a `syscall` and a numeric `errno` (ENOENT/open/-4058,
+ * EEXIST/link/-4075, EISDIR/read/-4068); every `ERR_INVALID_ARG_TYPE` rejection
+ * is a `TypeError` carrying neither. Testing `code` alone would accept those
+ * argument rejections, which is the exact misclassification this guards: a
+ * programming defect presented as an operational refusal sends an operator
+ * looking for a disk problem that does not exist.
+ *
+ * `path` is NOT part of the test. EISDIR from `readFile` has none.
+ */
+function isSyscallFailure(err: unknown): err is NodeJS.ErrnoException {
+  if (!(err instanceof Error)) return false;
+  const candidate = err as NodeJS.ErrnoException;
+  return typeof candidate.syscall === "string" && typeof candidate.errno === "number";
 }
 
 /**
@@ -226,12 +281,24 @@ export class PublicationFailure extends Error {
  * that distinction would make a caller retry a publication that already
  * happened, which on a chain means claiming the next sequence for a duplicate.
  *
- * @param verify Runs against the UNPUBLISHED temp path. Throwing aborts the
- *   publication, leaving nothing at `targetPath`.
- * @throws If `link` fails. `EEXIST` means the destination was claimed;
- *   `EPERM`, `ENOSYS` and `EOPNOTSUPP` mean the filesystem has no hard links,
- *   which the caller reports as an unsupported-filesystem refusal rather than
- *   falling back to `rename`.
+ * ## A recognized failure is not the same as an unexpected one
+ *
+ * Every site below wraps only what it RECOGNIZES: a rejection the verifier
+ * raised on purpose, or a failure that came back from a syscall. Anything else
+ * is a defect and propagates unchanged, with its own type and stack intact.
+ * Wrapping it would hand an operator a stage, a recovery hint and an air of
+ * routine for what is actually a bug, and this product's whole claim is that it
+ * is as truthful when an operation fails as when it succeeds.
+ *
+ * @param verify Runs against the UNPUBLISHED temp path. Throw
+ *   `VerificationRejected` to reject the candidate; any other throw aborts the
+ *   publication too, but is reported as a failure to verify rather than as a
+ *   verdict. Either way nothing is left at `targetPath`.
+ * @throws {PublicationFailure} For a recognized failure at any stage. `EEXIST`
+ *   at the `publication` stage means the destination was claimed; `EPERM`,
+ *   `ENOSYS` and `EOPNOTSUPP` mean the filesystem has no hard links, which the
+ *   caller reports as an unsupported-filesystem refusal rather than falling
+ *   back to `rename`.
  */
 export async function publishFileNoReplace(
   targetPath: string,
@@ -242,21 +309,40 @@ export async function publishFileNoReplace(
   try {
     await writeFile(tempPath, data, { flag: "wx" });
   } catch (err) {
+    // Node rejects invalid arguments BEFORE issuing the syscall, so such a
+    // rejection here is a defect in this package rather than a disk problem.
+    // Propagating it keeps it visible as what it is.
+    if (!isSyscallFailure(err)) throw err;
     throw new PublicationFailure("temp_write", targetPath, err);
   }
 
   try {
     await verify(tempPath);
   } catch (err) {
-    // Nothing is published, so the temp is the only trace. Removed on a
-    // best-effort basis; a leftover is inert either way.
+    // Nothing is published, so the temp is the only trace. Removed BEFORE
+    // classifying, so that even an unexpected exception leaves no candidate
+    // behind; best-effort, and a leftover is inert either way.
     await unlink(tempPath).catch(() => {});
-    throw new PublicationFailure("verification", targetPath, err);
+    if (err instanceof VerificationRejected) {
+      throw new PublicationFailure("verification_rejected", targetPath, err);
+    }
+    // The verifier reads the candidate back, so an EIO or EACCES from that read
+    // is an operational failure and not a verdict: the bytes were never judged.
+    // Conflating the two would report a transient read fault as proof that the
+    // record is wrong.
+    if (isSyscallFailure(err)) {
+      throw new PublicationFailure("verification_io", targetPath, err);
+    }
+    throw err;
   }
 
   try {
     await link(tempPath, targetPath);
   } catch (err) {
+    // An argument rejection is thrown before the syscall, so nothing was
+    // linked; for anything else unrecognized we cannot say, and a raw error
+    // claims nothing, which is the honest report.
+    if (!isSyscallFailure(err)) throw err;
     // INDETERMINATE, and deliberately not reported as a failure to publish.
     // `link(2)` may return EEXIST after the link was actually created, when a
     // server performed it and the acknowledgement was lost: NFS documents

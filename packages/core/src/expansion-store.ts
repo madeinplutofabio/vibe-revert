@@ -57,7 +57,7 @@ import {
   validateExpansionChain,
 } from "@viberevert/session-format";
 
-import { publishFileNoReplace } from "./atomic.js";
+import { publishFileNoReplace, VerificationRejected } from "./atomic.js";
 import { type AuthorityLockToken, runUnderAuthorityLock } from "./authority-lock.js";
 import { sessionDir } from "./paths.js";
 import { loadSession, SESSION_DIR_NAME_RE } from "./session.js";
@@ -519,24 +519,28 @@ async function appendLocked(candidate: ExpansionAppendCandidate): Promise<Expans
   const published = await publishFileNoReplace(target, bytes, async (tempPath) => {
     const readBack = await readFile(tempPath);
     if (!readBack.equals(bytes)) {
-      throw new Error(
+      throw new VerificationRejected(
         `appendExpansionEvent: the unpublished record at ${tempPath} does not match the bytes written. Nothing was published.`,
       );
     }
+    // A `SyntaxError` here is not a rejection and is deliberately left to
+    // propagate: the byte comparison above already passed, so these bytes are
+    // the ones `JSON.stringify` produced, and unparseable means a defect rather
+    // than a bad candidate.
     const reparsed = AuthorityExpansionEventSchema.safeParse(JSON.parse(readBack.toString("utf8")));
     if (!reparsed.success) {
-      throw new Error(
+      throw new VerificationRejected(
         `appendExpansionEvent: the unpublished record at ${tempPath} failed schema validation on read-back: ${reparsed.error.message}. Nothing was published.`,
       );
     }
     if (expansionEventDigest(reparsed.data) !== digest) {
-      throw new Error(
+      throw new VerificationRejected(
         `appendExpansionEvent: the unpublished record at ${tempPath} does not hash to the digest computed before writing it. Nothing was published.`,
       );
     }
     const recheck = candidateChainFault([...existing.events, reparsed.data], authority);
     if (recheck !== null) {
-      throw new Error(
+      throw new VerificationRejected(
         `appendExpansionEvent: the unpublished record at ${tempPath} does not extend the chain (${recheck}). Nothing was published.`,
       );
     }

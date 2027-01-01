@@ -10,41 +10,55 @@
 // an append-only chain a retry claims the next sequence for a duplicate.
 //
 // M 0.9.0 step 15 adds the STAGE to every failure. A caller deciding what to
-// tell a user needs to know where publication stopped, and the two pre-link
-// stages are the only ones that can honestly claim nothing was published: a
-// rejected `link(2)` does NOT prove the link was not created, because a server
-// can create it and lose the acknowledgement. Knowing where an operation failed
-// is not the same as knowing what it accomplished.
+// tell a user needs to know where publication stopped, and the pre-link stages
+// are the only ones that can honestly claim nothing was published: a rejected
+// `link(2)` does NOT prove the link was not created, because a server can
+// create it and lose the acknowledgement. Knowing where an operation failed is
+// not the same as knowing what it accomplished.
+//
+// It also draws the line this file mostly exists to hold: a RECOGNIZED failure
+// earns a stage, and an unexpected exception does not. A `TypeError` from a
+// defective verifier must arrive as a `TypeError`, because presenting a bug as
+// a routine operational refusal sends an operator hunting a disk problem that
+// was never there, and tells them an outcome nobody established.
 
-import { mkdir, mkdtemp, readdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { PublicationFailure, publishFileNoReplace } from "../src/atomic.js";
+import { PublicationFailure, publishFileNoReplace, VerificationRejected } from "../src/atomic.js";
 
-// Only `unlink` is ever overridden, and only by the cleanup-failure test. Every
-// other call delegates to the real implementation, the same discipline
-// `locks.test.ts` follows for `rm`.
+// Only `unlink` and `link` are ever overridden, and only by the tests that need
+// a fault that cannot be provoked for real. Every other call delegates to the
+// real implementation, the same discipline `locks.test.ts` follows for `rm`.
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...actual, unlink: vi.fn(actual.unlink) };
+  return { ...actual, unlink: vi.fn(actual.unlink), link: vi.fn(actual.link) };
 });
 
 let workDir: string;
 let realUnlink: typeof unlink;
+let realLink: typeof link;
 
 beforeEach(async () => {
   workDir = await mkdtemp(join(tmpdir(), "vr-publish-"));
-  realUnlink = (await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises"))
-    .unlink;
+  const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  realUnlink = actual.unlink;
+  realLink = actual.link;
   vi.mocked(unlink).mockImplementation(realUnlink);
+  vi.mocked(link).mockImplementation(realLink);
 });
 
 afterEach(async () => {
   vi.mocked(unlink).mockImplementation(realUnlink);
+  vi.mocked(link).mockImplementation(realLink);
   await rm(workDir, { recursive: true, force: true });
 });
+
+/** Temps are inert by name, so "nothing published" is about the record only. */
+const publishedEntries = async (): Promise<readonly string[]> =>
+  (await readdir(workDir)).filter((entry) => !entry.includes(".tmp."));
 
 const target = () => join(workDir, "0001.json");
 
@@ -72,25 +86,103 @@ describe("the happy path", () => {
 });
 
 describe("verification failure publishes nothing", () => {
-  it("leaves no destination and removes the temporary name", async () => {
+  it("leaves no destination, removes the temp, and keeps the rejection by identity", async () => {
+    const planted = new VerificationRejected("read-back mismatch");
     const failure = await publishFileNoReplace(target(), "hello\n", async () => {
-      throw new Error("read-back mismatch");
+      throw planted;
     }).catch((err: unknown) => err);
     expect(failure).toBeInstanceOf(PublicationFailure);
-    expect((failure as PublicationFailure).stage).toBe("verification");
-    expect((failure as Error).cause).toMatchObject({ message: "read-back mismatch" });
+    expect((failure as PublicationFailure).stage).toBe("verification_rejected");
+    // By IDENTITY, not by shape: the caller's own diagnosis reaches the operator
+    // intact rather than being paraphrased into a stage.
+    expect((failure as Error).cause).toBe(planted);
     expect(await readdir(workDir)).toEqual([]);
   });
 
   it("propagates the verification error rather than a cleanup one", async () => {
     vi.mocked(unlink).mockRejectedValueOnce(new Error("cleanup also failed"));
+    const planted = new VerificationRejected("read-back mismatch");
     const failure = await publishFileNoReplace(target(), "hello\n", async () => {
-      throw new Error("read-back mismatch");
+      throw planted;
     }).catch((err: unknown) => err);
     // The VERIFICATION error is the cause, not the cleanup one.
-    expect((failure as Error).cause).toMatchObject({ message: "read-back mismatch" });
+    expect((failure as Error).cause).toBe(planted);
     // Nothing published, and the leftover temp is inert by name.
-    expect((await readdir(workDir)).filter((e) => !e.includes(".tmp."))).toEqual([]);
+    expect(await publishedEntries()).toEqual([]);
+  });
+
+  it("separates a read-back I/O failure from a verdict on the candidate", async () => {
+    // A REAL errno failure, not a hand-made lookalike: reading a directory is
+    // the closest honest stand-in for the EIO or EACCES a read-back can hit, and
+    // it proves the recognizer accepts what Node actually throws.
+    let planted: unknown;
+    const failure = await publishFileNoReplace(target(), "hello\n", async () => {
+      planted = await readFile(workDir).catch((err: unknown) => err);
+      throw planted;
+    }).catch((err: unknown) => err);
+
+    expect(planted).toMatchObject({ code: "EISDIR" });
+    expect(failure).toBeInstanceOf(PublicationFailure);
+    // NOT `verification_rejected`. The bytes were never judged, so calling this
+    // a rejection would assert the record is wrong on no evidence at all.
+    expect((failure as PublicationFailure).stage).toBe("verification_io");
+    expect((failure as Error).cause).toBe(planted);
+    expect(await publishedEntries()).toEqual([]);
+  });
+});
+
+describe("an unexpected exception is not a publication failure", () => {
+  it("propagates a verifier TypeError by identity", async () => {
+    const planted = new TypeError("cannot read properties of undefined");
+    const thrown = await publishFileNoReplace(target(), "hello\n", async () => {
+      throw planted;
+    }).catch((err: unknown) => err);
+
+    // Identity, and explicitly NOT wrapped: a caller that sees a
+    // `PublicationFailure` here would offer recovery advice for a bug.
+    expect(thrown).toBe(planted);
+    expect(thrown).not.toBeInstanceOf(PublicationFailure);
+    expect(await publishedEntries()).toEqual([]);
+  });
+
+  it("still cleans up the temporary file when the verifier throws unexpectedly", async () => {
+    // Classification must not change what is left on disk. The candidate is
+    // unpublished either way, so it goes, defect or no defect.
+    await publishFileNoReplace(target(), "hello\n", async () => {
+      throw new TypeError("cannot read properties of undefined");
+    }).catch(() => {});
+    expect(await readdir(workDir)).toEqual([]);
+  });
+
+  it("propagates an argument rejection from the temp write, and never verifies", async () => {
+    // Node validates arguments BEFORE the syscall, so this is the realistic
+    // shape of a defect at that site. Node constructs the error, so it is
+    // matched by type and code rather than by identity.
+    let verified = false;
+    const thrown = await publishFileNoReplace(target(), 42 as unknown as string, async () => {
+      verified = true;
+    }).catch((err: unknown) => err);
+
+    expect(thrown).toBeInstanceOf(TypeError);
+    expect(thrown).not.toBeInstanceOf(PublicationFailure);
+    expect(thrown).toMatchObject({ code: "ERR_INVALID_ARG_TYPE" });
+    expect(verified).toBe(false);
+    expect(await publishedEntries()).toEqual([]);
+  });
+
+  it("propagates an unexpected exception from the link by identity", async () => {
+    // The one fault that cannot be provoked for real: `link` either works or
+    // returns an errno. A defect there must not borrow the INDETERMINATE stage,
+    // which would tell an operator the record may have been published.
+    const planted = new TypeError("link received an invalid argument");
+    vi.mocked(link).mockRejectedValueOnce(planted);
+    const thrown = await publishFileNoReplace(target(), "hello\n", async () => {}).catch(
+      (err: unknown) => err,
+    );
+
+    expect(thrown).toBe(planted);
+    expect(thrown).not.toBeInstanceOf(PublicationFailure);
+    expect(await publishedEntries()).toEqual([]);
   });
 });
 
@@ -135,9 +227,11 @@ describe("cleanup failure is not a publication failure", () => {
 });
 
 describe("the stage a caller may rely on", () => {
-  it("stages a temp-write failure, which is definite", async () => {
-    // The `wx` write cannot even start, so nothing was linked. This is one of
-    // the two stages that may honestly claim nothing was published.
+  it("stages a temp-write failure, which is definite about the destination", async () => {
+    // Here the `wx` write cannot even start. In general a temp write can fail
+    // AFTER creating the file or writing some bytes, so the guarantee is
+    // narrower than "nothing happened": preparation failed before publication,
+    // and no destination link was attempted.
     const failure = await publishFileNoReplace(
       join(workDir, "missing-dir", "0001.json"),
       "hello\n",
