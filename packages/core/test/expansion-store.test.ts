@@ -118,6 +118,24 @@ async function appendRequest(): Promise<string> {
   });
 }
 
+/**
+ * The raw append outcome, refusals included.
+ *
+ * `appendRequest` throws on anything that is not `published`, which makes
+ * `rejects.toThrow()` unable to tell a STRUCTURED refusal from a THROWN error.
+ * A test asserting the wrong channel is how the occupied-destination guarantee
+ * came to be documented here while a different branch was being exercised.
+ */
+async function appendRequestOutcome(): Promise<Awaited<ReturnType<typeof appendExpansionEvent>>> {
+  return withAuthorityLock(LOCK_OPTS(), async (token) =>
+    appendExpansionEvent(token, {
+      repoRoot,
+      sessionId: SESSION,
+      event: REQUEST_PAYLOAD,
+    }),
+  );
+}
+
 function recordPath(sequence: string): string {
   return join(expansionsDir(repoRoot, SESSION), `${sequence}.json`);
 }
@@ -148,13 +166,24 @@ describe("publication", () => {
     expect(entries).toEqual(["0001.json", "0002.json"]);
   });
 
-  it("refuses a destination that already exists, rather than replacing it", async () => {
-    // `link` fails EEXIST, which is the whole reason publication is not a
-    // rename: a rename REPLACES on POSIX, and a chain sequence must be claimed
-    // exactly once.
+  it("REFUSES an append onto a malformed existing record, leaving its bytes", async () => {
+    // What this actually exercises. A squatter at the first record name makes
+    // the chain READ refuse, so publication is never attempted and `link` never
+    // runs. The occupied-destination guarantee the previous version of this test
+    // claimed is asserted where it belongs, against `publishFileNoReplace` in
+    // `atomic.test.ts`, because here it is unreachable.
+    //
+    // Asserted as a STRUCTURED refusal with its reason, not as a throw: the two
+    // channels mean different things to every caller, and `rejects.toThrow()`
+    // accepts either.
     await mkdir(expansionsDir(repoRoot, SESSION), { recursive: true });
     await writeFile(recordPath("0001"), "{}\n");
-    await expect(appendRequest()).rejects.toThrow();
+
+    const outcome = await appendRequestOutcome();
+    expect(outcome.kind).toBe("refused");
+    if (outcome.kind !== "refused") throw new Error("expected a structured refusal");
+    expect(outcome.reason).toBe("MALFORMED_RECORD");
+
     // And the squatter's bytes are untouched.
     expect(await readFile(recordPath("0001"), "utf8")).toBe("{}\n");
   });
