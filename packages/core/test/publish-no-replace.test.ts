@@ -8,13 +8,20 @@
 // link succeeded but the cleanup did not. The second one matters because
 // reporting a published record as unpublished would make a caller retry, and on
 // an append-only chain a retry claims the next sequence for a duplicate.
+//
+// M 0.9.0 step 15 adds the STAGE to every failure. A caller deciding what to
+// tell a user needs to know where publication stopped, and the two pre-link
+// stages are the only ones that can honestly claim nothing was published: a
+// rejected `link(2)` does NOT prove the link was not created, because a server
+// can create it and lose the acknowledgement. Knowing where an operation failed
+// is not the same as knowing what it accomplished.
 
 import { mkdir, mkdtemp, readdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { publishFileNoReplace } from "../src/atomic.js";
+import { PublicationFailure, publishFileNoReplace } from "../src/atomic.js";
 
 // Only `unlink` is ever overridden, and only by the cleanup-failure test. Every
 // other call delegates to the real implementation, the same discipline
@@ -66,21 +73,22 @@ describe("the happy path", () => {
 
 describe("verification failure publishes nothing", () => {
   it("leaves no destination and removes the temporary name", async () => {
-    await expect(
-      publishFileNoReplace(target(), "hello\n", async () => {
-        throw new Error("read-back mismatch");
-      }),
-    ).rejects.toThrow("read-back mismatch");
+    const failure = await publishFileNoReplace(target(), "hello\n", async () => {
+      throw new Error("read-back mismatch");
+    }).catch((err: unknown) => err);
+    expect(failure).toBeInstanceOf(PublicationFailure);
+    expect((failure as PublicationFailure).stage).toBe("verification");
+    expect((failure as Error).cause).toMatchObject({ message: "read-back mismatch" });
     expect(await readdir(workDir)).toEqual([]);
   });
 
   it("propagates the verification error rather than a cleanup one", async () => {
     vi.mocked(unlink).mockRejectedValueOnce(new Error("cleanup also failed"));
-    await expect(
-      publishFileNoReplace(target(), "hello\n", async () => {
-        throw new Error("read-back mismatch");
-      }),
-    ).rejects.toThrow("read-back mismatch");
+    const failure = await publishFileNoReplace(target(), "hello\n", async () => {
+      throw new Error("read-back mismatch");
+    }).catch((err: unknown) => err);
+    // The VERIFICATION error is the cause, not the cleanup one.
+    expect((failure as Error).cause).toMatchObject({ message: "read-back mismatch" });
     // Nothing published, and the leftover temp is inert by name.
     expect((await readdir(workDir)).filter((e) => !e.includes(".tmp."))).toEqual([]);
   });
@@ -89,9 +97,15 @@ describe("verification failure publishes nothing", () => {
 describe("no-replace", () => {
   it("refuses an existing destination instead of overwriting it", async () => {
     await writeFile(target(), "original\n");
-    await expect(publishFileNoReplace(target(), "new\n", async () => {})).rejects.toMatchObject({
-      code: "EEXIST",
-    });
+    const failure = await publishFileNoReplace(target(), "new\n", async () => {}).catch(
+      (err: unknown) => err,
+    );
+    // EEXIST is preserved as the CAUSE, and the stage is `publication`, which is
+    // INDETERMINATE by construction: here the original bytes prove nothing was
+    // replaced, but the stage cannot promise that in general.
+    expect(failure).toBeInstanceOf(PublicationFailure);
+    expect((failure as PublicationFailure).stage).toBe("publication");
+    expect((failure as Error).cause).toMatchObject({ code: "EEXIST" });
     // The point of the whole helper: a rename would have replaced this.
     expect(await readFile(target(), "utf8")).toBe("original\n");
   });
@@ -117,5 +131,27 @@ describe("cleanup failure is not a publication failure", () => {
     const entries = await readdir(workDir);
     expect(entries).toContain("0001.json");
     expect(entries.some((e) => e.includes(".tmp."))).toBe(true);
+  });
+});
+
+describe("the stage a caller may rely on", () => {
+  it("stages a temp-write failure, which is definite", async () => {
+    // The `wx` write cannot even start, so nothing was linked. This is one of
+    // the two stages that may honestly claim nothing was published.
+    const failure = await publishFileNoReplace(
+      join(workDir, "missing-dir", "0001.json"),
+      "hello\n",
+      async () => {},
+    ).catch((err: unknown) => err);
+    expect(failure).toBeInstanceOf(PublicationFailure);
+    expect((failure as PublicationFailure).stage).toBe("temp_write");
+  });
+
+  it("names the destination, so a caller can report WHICH record", async () => {
+    await writeFile(target(), "original\n");
+    const failure = await publishFileNoReplace(target(), "new\n", async () => {}).catch(
+      (err: unknown) => err,
+    );
+    expect((failure as PublicationFailure).targetPath).toBe(target());
   });
 });

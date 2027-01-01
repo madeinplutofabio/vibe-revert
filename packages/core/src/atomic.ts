@@ -151,6 +151,43 @@ export async function quarantineFileAtomic(fromPath: string, destPath: string): 
 }
 
 /**
+ * Where a publication failed, and therefore what is known about its outcome.
+ *
+ * The two definite stages run BEFORE the destination is touched, so neither can
+ * have published. `publication` is the `link` itself and is INDETERMINATE by
+ * construction rather than by caution: see the comment at that call site.
+ *
+ * Cleanup after a successful link is absent on purpose. It is not a failure
+ * stage: the record is published by then, and `publishFileNoReplace` reports it
+ * as `cleanup: "incomplete"` rather than throwing.
+ */
+export type PublicationStage = "temp_write" | "verification" | "publication";
+
+/**
+ * A recognized publication failure, carrying its stage and its cause.
+ *
+ * Exists so a caller consumes what the writer KNOWS instead of reconstructing
+ * it from an error message. The alternative considered and rejected was
+ * classifying on a message prefix, which a future wording correction would
+ * silently break, and which cannot separate a chain-validation failure from a
+ * publication one because both carry the same prefix.
+ *
+ * An error that is NOT one of these is unexpected and must keep propagating:
+ * dressing a programming defect as an operational refusal hides it.
+ */
+export class PublicationFailure extends Error {
+  readonly stage: PublicationStage;
+  readonly targetPath: string;
+
+  constructor(stage: PublicationStage, targetPath: string, cause: unknown) {
+    super(`publication failed at ${stage} for ${targetPath}`, { cause });
+    this.name = "PublicationFailure";
+    this.stage = stage;
+    this.targetPath = targetPath;
+  }
+}
+
+/**
  * Publish `data` at `targetPath`, failing if the destination already exists.
  *
  * M 0.9.0 step 10b. The authority-chain publication primitive, and it is
@@ -202,7 +239,11 @@ export async function publishFileNoReplace(
   verify: (tempPath: string) => Promise<void>,
 ): Promise<{ readonly cleanup: "complete" | "incomplete"; readonly tempPath: string }> {
   const tempPath = `${targetPath}.tmp.${randomBytes(8).toString("hex")}`;
-  await writeFile(tempPath, data, { flag: "wx" });
+  try {
+    await writeFile(tempPath, data, { flag: "wx" });
+  } catch (err) {
+    throw new PublicationFailure("temp_write", targetPath, err);
+  }
 
   try {
     await verify(tempPath);
@@ -210,10 +251,20 @@ export async function publishFileNoReplace(
     // Nothing is published, so the temp is the only trace. Removed on a
     // best-effort basis; a leftover is inert either way.
     await unlink(tempPath).catch(() => {});
-    throw err;
+    throw new PublicationFailure("verification", targetPath, err);
   }
 
-  await link(tempPath, targetPath);
+  try {
+    await link(tempPath, targetPath);
+  } catch (err) {
+    // INDETERMINATE, and deliberately not reported as a failure to publish.
+    // `link(2)` may return EEXIST after the link was actually created, when a
+    // server performed it and the acknowledgement was lost: NFS documents
+    // exactly that. Knowing WHERE an operation failed is not the same as
+    // knowing WHAT it accomplished, and a recovery product must not guess the
+    // difference.
+    throw new PublicationFailure("publication", targetPath, err);
+  }
 
   // PUBLISHED from here on. Nothing below may turn into a publication failure.
   try {
