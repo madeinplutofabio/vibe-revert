@@ -768,6 +768,11 @@ describe("requests and decisions refuse rather than guess", () => {
     );
     expect(both.code).toBe(1);
     expect(both.stderr).toContain("exactly one");
+    // The gate 11 components, not only the validation behaviour: what
+    // VibeRevert did, which capability was unavailable, and the next step.
+    expect(both.stderr).toContain("VibeRevert wrote nothing");
+    expect(both.stderr).toContain("deciding is unavailable");
+    expect(both.stderr).toContain("Pass the one you mean");
     await run(EndCommand, "end");
   });
 
@@ -1532,6 +1537,13 @@ describe("the request command refuses before writing anything", () => {
     );
     expect(refused.code).toBe(1);
     expect(refused.stderr).toContain("must be a positive integer");
+    // It echoes the value it rejected, so the reader knows WHICH input failed.
+    expect(refused.stderr).toContain('"not-a-number"');
+    expect(refused.stderr).toContain("VibeRevert wrote nothing");
+    expect(refused.stderr).toContain("is unavailable for any other value");
+    // The component this message lacked entirely until step 15.
+    expect(refused.stderr).toContain("Pass a whole number above zero");
+    expect(refused.stderr).toContain("omit the flag");
     expect(await expansionCount(sessionId)).toBe(0);
     await run(EndCommand, "end");
   });

@@ -175,7 +175,7 @@ export class ScopeDecideCommand extends Command {
 
     if (this.allow === this.deny) {
       this.context.stderr.write(
-        "Pass exactly one of --allow or --deny.\nVibeRevert wrote nothing. A request with no decision stays pending, which is a valid state.\n",
+        "Pass exactly one of --allow or --deny.\nVibeRevert wrote nothing. A decision records one verdict, so deciding is unavailable with both flags or with neither. Pass the one you mean; a request with no decision stays pending, which is a valid state.\n",
       );
       return 1;
     }
@@ -375,7 +375,7 @@ function parsePositiveInts(
     const value = Number(raw);
     if (!Number.isInteger(value) || (positive ? value < 1 : value < 0)) {
       stderr.write(
-        `--${key === "maxFiles" ? "max-files" : key === "maxChangeGroups" ? "max-change-groups" : "max-deletions"} must be a${positive ? " positive" : " nonnegative"} integer; got ${JSON.stringify(raw)}.\nVibeRevert wrote nothing.\n`,
+        `--${key === "maxFiles" ? "max-files" : key === "maxChangeGroups" ? "max-change-groups" : "max-deletions"} must be a${positive ? " positive" : " nonnegative"} integer; got ${JSON.stringify(raw)}.\nVibeRevert wrote nothing. A budget is a count, so expressing one is unavailable for any other value. Pass ${positive ? "a whole number above zero" : "zero or a whole number above it"}, or omit the flag to leave that budget as it stands.\n`,
       );
       return null;
     }
