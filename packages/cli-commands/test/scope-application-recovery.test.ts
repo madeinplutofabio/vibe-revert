@@ -75,7 +75,9 @@ vi.mock("@viberevert/core", async (importOriginal) => {
 });
 
 const { expansionsDir, PublicationFailure } = await import("@viberevert/core");
-const { ScopeDecideCommand, ScopeRequestCommand } = await import("../src/commands/scope.js");
+const { ScopeDecideCommand, ScopeRequestCommand, ScopeShowCommand } = await import(
+  "../src/commands/scope.js"
+);
 const { StartCommand } = await import("../src/commands/start.js");
 
 const execFileAsync = promisify(execFile);
@@ -199,6 +201,36 @@ async function recordRequest(sessionId: string, pattern: string): Promise<string
   const digest = (parsed as { request_digest?: unknown }).request_digest;
   expect(typeof digest).toBe("string");
   return digest as string;
+}
+
+/**
+ * Every record's exact bytes, plus the chain head and the effective scope.
+ *
+ * Compared byte-for-byte across a refusal. A correct refusal that got there
+ * after mutating something is still a defect, and nothing about the return
+ * value would reveal it: this is the only way to see the difference.
+ */
+async function chainSnapshot(sessionId: string): Promise<{
+  readonly records: readonly (readonly [string, string])[];
+  readonly effectiveScope: string;
+  readonly chainValid: boolean;
+}> {
+  const dir = expansionsDir(tmpRoot, sessionId);
+  const names = await records(sessionId);
+  const bytes: (readonly [string, string])[] = [];
+  for (const name of names) {
+    bytes.push([name, await readFile(join(dir, name), "utf8")] as const);
+  }
+  const shown = await attempt(ScopeShowCommand, "scope", "show", "--session", sessionId, "--json");
+  const view = JSON.parse(shown.stdout) as {
+    effective_scope_digest?: string;
+    chain_valid: boolean;
+  };
+  return {
+    records: bytes,
+    effectiveScope: view.effective_scope_digest ?? "none",
+    chainValid: view.chain_valid,
+  };
 }
 
 async function decide(sessionId: string, digest: string): Promise<RunResult> {
@@ -375,9 +407,24 @@ describe("an authority change between a decision and its application", () => {
       "application",
     ]);
 
+    // Captured IMMEDIATELY before the retry, so the comparison afterwards
+    // covers the refusal itself and nothing else.
+    const before = await chainSnapshot(sessionId);
+    expect(before.chainValid).toBe(true);
+    expect(before.records).toHaveLength(5);
+
     // Now A's retry. It must refuse: resuming it would discard B's widening and
     // leave a chain that no later read can fold.
     const staleRetry = await decide(sessionId, first);
+
+    // Checked FIRST, deliberately. A mutation on the way out is the defect this
+    // guards, and it can coexist with copy that reads perfectly; asserting the
+    // sentence first would abort the test before the bytes were ever compared.
+    const after = await chainSnapshot(sessionId);
+    expect(after.records).toEqual(before.records);
+    expect(after.effectiveScope).toBe(before.effectiveScope);
+    expect(after.chainValid).toBe(true);
+
     expect(staleRetry.code).toBe(1);
     expect(staleRetry.stderr).toContain("That request is stale");
     expect(staleRetry.stderr).toContain("Another expansion landed after the request was made");

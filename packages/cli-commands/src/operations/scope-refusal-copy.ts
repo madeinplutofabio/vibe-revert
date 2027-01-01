@@ -24,12 +24,16 @@
 // never reaches, and the default `check` output gains no digest or chain
 // terminology from them.
 
-import type { ExpansionStoreRefusal } from "@viberevert/core";
+import type { ExpansionStoreRefusal, PublicationFailure, PublicationStage } from "@viberevert/core";
 import { MAX_EXPANSION_SEQUENCE } from "@viberevert/core";
 import type { RelaxationRefusalReason } from "@viberevert/session-format";
 
 import type { ScopeEvaluationFailure } from "../scope-evaluator.js";
-import type { ApplicationFailureCause, ScopeOperationRefusal } from "./scope-expansion.js";
+import type {
+  ApplicationFailureCause,
+  PublicationStatus,
+  ScopeOperationRefusal,
+} from "./scope-expansion.js";
 
 /** The copy for each refusal, and the action that follows it. */
 export function refusalCopy(refusal: ScopeOperationRefusal, sessionId: string): string {
@@ -115,6 +119,8 @@ VibeRevert wrote nothing. Another expansion landed after the request was made, s
       // ALLOW application, where a decision IS already published, reports
       // `application_store_refused` instead.
       return `The authority record was refused: ${refusal.detail}${refusal.at_path === undefined ? "" : ` at ${refusal.at_path}`}.\nVibeRevert published no new authority record. ${show}\n`;
+    case "publication_failed":
+      return `${recordPublicationIntro(refusal.record, sessionId, refusal.publication)}\n${recordPublicationAdvice(refusal, sessionId)} ${show}\n`;
     case "application_store_refused": {
       const recorded = `The decision for session ${sessionId} was recorded at sequence ${String(refusal.decision_sequence)}`;
       return `${applicationIntro(recorded, refusal.cause)}\n${applicationFailureCopy(refusal.cause)} ${show}\n`;
@@ -139,6 +145,57 @@ VibeRevert wrote nothing. Another expansion landed after the request was made, s
  * interpolated into the instruction. A raw errno string is evidence, not
  * guidance, and pasting it into a recovery step dresses it up as one.
  */
+/**
+ * The opening sentence for a record published where nothing of this operation
+ * exists yet, which has to agree with the certainty.
+ */
+function recordPublicationIntro(
+  record: "request" | "decision",
+  sessionId: string,
+  publication: PublicationStatus,
+): string {
+  const what = record === "request" ? "expansion request" : "decision";
+  return publication.certainty === "indeterminate"
+    ? `VibeRevert could not confirm whether the ${what} for session ${sessionId} was published.`
+    : `VibeRevert published no new authority record: the ${what} for session ${sessionId} was not published by this attempt.`;
+}
+
+/**
+ * What to do about it, which depends on the record and NOT only the stage.
+ *
+ * The two retry semantics are genuinely different, and this is the only place
+ * an operator learns which one they are in. Re-running a decision is
+ * self-correcting: a recorded ALLOW resumes from its decision and a recorded
+ * DENY answers `already_decided`, so either way the retry converges on the
+ * truth. Re-running a REQUEST does not, because a request's digest covers its
+ * sequence, its predecessor and the time it was made, so a second attempt
+ * publishes a second, separate request rather than replacing the first.
+ *
+ * That asymmetry is reported, not engineered away: deduplicating requests would
+ * change request identity, which is a different decision from this one.
+ */
+function recordPublicationAdvice(
+  refusal: Extract<ScopeOperationRefusal, { code: "publication_failed" }>,
+  sessionId: string,
+): string {
+  const diagnostic = publicationDiagnostic(refusal.publication.stage, refusal.failure);
+  const show = `\`viberevert scope show --session ${sessionId}\``;
+
+  if (refusal.publication.certainty === "indeterminate") {
+    // Must not claim an outcome, and must not recommend an unconditional retry
+    // either: for a request those are two different mistakes, and only the
+    // second one can leave a duplicate behind.
+    const shared = `The record at ${refusal.at_path} may exist: the publication was rejected, and that rejection does not prove the record was not created. Inspect ${show} before re-running.`;
+    return refusal.record === "request"
+      ? `${shared} Re-running publishes a SECOND, separate request rather than replacing the first, because a request is identified by its position in the chain and the time it was made. Decide the one you find, or make a new request only if none is there.${diagnostic}`
+      : `${shared} Re-running is safe once you have looked: a recorded ALLOW resumes from its decision, a recorded DENY is reported as already decided, and if no decision is there the decision is taken now.${diagnostic}`;
+  }
+
+  return refusal.record === "request"
+    ? `Nothing is pending and nothing was authorized. Re-run the request.${diagnostic}`
+    : `The request is still undecided and the effective scope is unchanged. Re-run the same decision.${diagnostic}`;
+}
+
 /**
  * The opening sentence, which has to agree with the certainty.
  *
@@ -178,7 +235,7 @@ function applicationFailureCopy(cause: ApplicationFailureCause): string {
     return `The application record was refused: ${cause.reason} at ${cause.at_path}. ${resumes} ${storeRefusalAdvice(cause.reason)}`;
   }
 
-  const diagnostic = publicationDiagnostic(cause);
+  const diagnostic = publicationDiagnostic(cause.publication.stage, cause.failure);
   switch (cause.publication.stage) {
     case "temp_write":
       return `No application record was published: preparing it at ${cause.at_path} failed before any record was claimed. ${resumes}${diagnostic}`;
@@ -234,11 +291,9 @@ function storeRefusalAdvice(reason: ExpansionStoreRefusal): string {
  * foreign error string is evidence, not guidance, and pasting one into advice
  * dresses it up as one.
  */
-function publicationDiagnostic(
-  cause: Extract<ApplicationFailureCause, { kind: "publication_failed" }>,
-): string {
-  const underlying: unknown = cause.failure.cause;
-  if (cause.publication.stage === "verification_rejected") {
+function publicationDiagnostic(stage: PublicationStage, failure: PublicationFailure): string {
+  const underlying: unknown = failure.cause;
+  if (stage === "verification_rejected") {
     return underlying instanceof Error ? ` Verification reported: ${underlying.message}` : "";
   }
   if (!(underlying instanceof Error)) return "";

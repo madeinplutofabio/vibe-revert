@@ -251,6 +251,17 @@ const CONTRACTS = {
     claim: "no_authority_record",
     shows: [DETAIL, PATH],
   },
+  publication_failed: {
+    sample: {
+      code: "publication_failed",
+      record: "request",
+      publication: { stage: "publication", certainty: "indeterminate" },
+      at_path: PATH,
+      failure: failureAt("publication"),
+    },
+    claim: "unestablished",
+    shows: [PATH, "ESENTINEL"],
+  },
   application_store_refused: {
     sample: {
       code: "application_store_refused",
@@ -590,5 +601,70 @@ describe("the context-dependent variants", () => {
     expect(initial).toContain("viberevert end");
     expect(resumed).not.toContain("viberevert end");
     expect(resumed).toContain("ending the session again is not the fix");
+  });
+});
+
+describe("a record published where nothing of the operation exists yet", () => {
+  const cause = (
+    record: "request" | "decision",
+    stage: PublicationStage,
+  ): ScopeOperationRefusal => ({
+    code: "publication_failed",
+    record,
+    publication:
+      stage === "publication"
+        ? { stage, certainty: "indeterminate" }
+        : { stage, certainty: "not_published_by_this_attempt" },
+    at_path: PATH,
+    failure: failureAt(stage),
+  });
+
+  it.each([
+    "request",
+    "decision",
+  ] as const)("%s: a confirmed non-publication says so plainly", (record) => {
+    const copy = refusalCopy(cause(record, "temp_write"), SESSION);
+    expect(copy).toContain("VibeRevert published no new authority record");
+    expect(copy).toContain("was not published by this attempt");
+    expect(copy).not.toContain("could not confirm whether");
+    expect(copy).not.toContain("may exist");
+  });
+
+  it.each([
+    "request",
+    "decision",
+  ] as const)("%s: an indeterminate outcome is never reported as a failure", (record) => {
+    const copy = refusalCopy(cause(record, "publication"), SESSION);
+    expect(copy).toContain("could not confirm whether");
+    expect(copy).toContain("may exist");
+    // The three claims it must never make.
+    expect(copy).not.toContain("published no new authority record");
+    expect(copy).not.toContain("was not published by this attempt");
+    expect(copy).not.toContain("VibeRevert wrote nothing");
+    // And it must send the operator to look before acting.
+    expect(copy).toContain(
+      `Inspect \`viberevert scope show --session ${SESSION}\` before re-running`,
+    );
+  });
+
+  it("warns that retrying a request duplicates it, and that retrying a decision does not", () => {
+    // The asymmetry is the whole reason `record` exists. A request's digest
+    // covers its sequence, its predecessor and its timestamp, so a retry cannot
+    // land on the same identity; a decision's retry converges instead.
+    const request = refusalCopy(cause("request", "publication"), SESSION);
+    expect(request).toContain("publishes a SECOND, separate request");
+    expect(request).not.toContain("Re-running is safe");
+
+    const decision = refusalCopy(cause("decision", "publication"), SESSION);
+    expect(decision).toContain("a recorded ALLOW resumes from its decision");
+    expect(decision).toContain("a recorded DENY is reported as already decided");
+    expect(decision).not.toContain("SECOND, separate request");
+  });
+
+  it("offers a plain retry only where publication is confirmed not to have happened", () => {
+    expect(refusalCopy(cause("request", "temp_write"), SESSION)).toContain("Re-run the request");
+    expect(refusalCopy(cause("decision", "verification_io"), SESSION)).toContain(
+      "Re-run the same decision",
+    );
   });
 });

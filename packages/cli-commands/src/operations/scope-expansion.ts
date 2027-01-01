@@ -164,6 +164,27 @@ interface RefusalEvidence {
   readonly contribution_unavailable: { readonly phase: "initial" | "resumption" };
   readonly store_refused: { readonly detail: string; readonly at_path?: string };
   /**
+   * A record's publication failed where no earlier record of this operation
+   * exists: the request, or either kind of decision.
+   *
+   * Separate from `store_refused`, which reports a STRUCTURED refusal and can
+   * therefore say plainly that nothing was published. A thrown publication
+   * failure cannot always say that: `link(2)` may report EEXIST after creating
+   * the link, so the record may exist and the caller simply never learned it.
+   * Before this existed those three sites let the exception escape, so an
+   * operator saw a stack trace and no recovery advice at all for a state where
+   * the advice is the entire difference between safe and unsafe.
+   *
+   * `record` drives that advice, because the retry semantics genuinely differ:
+   * a retried decision is self-correcting, and a retried request is not.
+   */
+  readonly publication_failed: {
+    readonly record: "request" | "decision";
+    readonly publication: PublicationStatus;
+    readonly at_path: string;
+    readonly failure: PublicationFailure;
+  };
+  /**
    * The APPLICATION append failed, after its decision was durably published.
    *
    * Separate from `store_refused` because that code's copy says nothing was
@@ -204,16 +225,16 @@ const PUBLICATION_CERTAINTY = {
  * Built FROM the table above, so the pairing cannot drift: there is no second
  * place where a stage and a certainty are written down together.
  */
-export type ApplicationPublicationStatus = {
+export type PublicationStatus = {
   [S in PublicationStage]: {
     readonly stage: S;
     readonly certainty: (typeof PUBLICATION_CERTAINTY)[S];
   };
 }[PublicationStage];
 
-function publicationStatus(stage: PublicationStage): ApplicationPublicationStatus {
+function publicationStatus(stage: PublicationStage): PublicationStatus {
   // The cast is over the PAIRING, which the table fixes, not over the stage.
-  return { stage, certainty: PUBLICATION_CERTAINTY[stage] } as ApplicationPublicationStatus;
+  return { stage, certainty: PUBLICATION_CERTAINTY[stage] } as PublicationStatus;
 }
 
 /**
@@ -253,7 +274,7 @@ export type ApplicationFailureCause =
        * field is what has to be projected rather than stringified.
        */
       readonly kind: "publication_failed";
-      readonly publication: ApplicationPublicationStatus;
+      readonly publication: PublicationStatus;
       readonly at_path: string;
       readonly failure: PublicationFailure;
     };
@@ -296,6 +317,7 @@ export const SCOPE_OPERATION_REFUSALS = [
   "group_still_violating_proposal",
   "contribution_unavailable",
   "store_refused",
+  "publication_failed",
   "application_store_refused",
   "authority_changed_during_read",
 ] as const;
@@ -630,11 +652,22 @@ export async function requestExpansion(
       );
       if (shortfall !== null) return refuse("sequence_capacity_exhausted", shortfall);
 
-      const appended = await appendExpansionEvent(token, {
-        repoRoot: opts.repoRoot,
-        sessionId: opts.sessionId,
-        event,
-      });
+      let appended: ExpansionAppendResult;
+      try {
+        appended = await appendExpansionEvent(token, {
+          repoRoot: opts.repoRoot,
+          sessionId: opts.sessionId,
+          event,
+        });
+      } catch (err) {
+        if (!(err instanceof PublicationFailure)) throw err;
+        return refuse("publication_failed", {
+          record: "request",
+          publication: publicationStatus(err.stage),
+          at_path: err.targetPath,
+          failure: err,
+        });
+      }
       if (appended.kind === "refused") {
         return refuse("store_refused", {
           detail: appended.reason,
@@ -1178,18 +1211,32 @@ async function decideLocked(
     );
     if (denyShortfall !== null) return refuse("sequence_capacity_exhausted", denyShortfall);
 
-    const denial = await appendExpansionEvent(token, {
-      repoRoot: opts.repoRoot,
-      sessionId: opts.sessionId,
-      event: {
-        kind: "decision",
-        request_digest: opts.requestDigest,
-        decided_at: decidedAt,
-        decision: "DENY",
-        reason_codes: [requiredExpansionCodeOrThrow("DENY")],
-        source: { kind: "cli" },
-      },
-    });
+    let denial: ExpansionAppendResult;
+    try {
+      denial = await appendExpansionEvent(token, {
+        repoRoot: opts.repoRoot,
+        sessionId: opts.sessionId,
+        event: {
+          kind: "decision",
+          request_digest: opts.requestDigest,
+          decided_at: decidedAt,
+          decision: "DENY",
+          reason_codes: [requiredExpansionCodeOrThrow("DENY")],
+          source: { kind: "cli" },
+        },
+      });
+    } catch (err) {
+      if (!(err instanceof PublicationFailure)) throw err;
+      // A DENY is ONE record, so an indeterminate outcome here is the whole
+      // operation. A retry is safe either way, which the copy says rather than
+      // leaving an operator to guess whether a final denial took effect.
+      return refuse("publication_failed", {
+        record: "decision",
+        publication: publicationStatus(err.stage),
+        at_path: err.targetPath,
+        failure: err,
+      });
+    }
     if (denial.kind === "refused") {
       return refuse("store_refused", { detail: denial.reason, at_path: denial.at_path });
     }
@@ -1298,19 +1345,32 @@ async function decideLocked(
   let decisionDigest: string;
   let cleanup: "complete" | "incomplete" = "complete";
   if (existingDecision === undefined) {
-    const written = await appendExpansionEvent(token, {
-      repoRoot: opts.repoRoot,
-      sessionId: opts.sessionId,
-      event: {
-        kind: "decision",
-        request_digest: opts.requestDigest,
-        decided_at: decidedAt,
-        decision: "ALLOW",
-        reason_codes: [requiredExpansionCodeOrThrow("ALLOW")],
-        source: { kind: "cli" },
-        intended_application: intended,
-      },
-    });
+    let written: ExpansionAppendResult;
+    try {
+      written = await appendExpansionEvent(token, {
+        repoRoot: opts.repoRoot,
+        sessionId: opts.sessionId,
+        event: {
+          kind: "decision",
+          request_digest: opts.requestDigest,
+          decided_at: decidedAt,
+          decision: "ALLOW",
+          reason_codes: [requiredExpansionCodeOrThrow("ALLOW")],
+          source: { kind: "cli" },
+          intended_application: intended,
+        },
+      });
+    } catch (err) {
+      if (!(err instanceof PublicationFailure)) throw err;
+      // The FIRST of two records. If it did land, the retry resumes from it and
+      // publishes only the application, so re-running is safe here too.
+      return refuse("publication_failed", {
+        record: "decision",
+        publication: publicationStatus(err.stage),
+        at_path: err.targetPath,
+        failure: err,
+      });
+    }
     if (written.kind === "refused") {
       return refuse("store_refused", { detail: written.reason, at_path: written.at_path });
     }
