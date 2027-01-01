@@ -516,11 +516,18 @@ async function appendLocked(candidate: ExpansionAppendCandidate): Promise<Expans
   // empty directory in every repository that never expands a scope.
   await mkdir(expansionsDir(repoRoot, sessionId), { recursive: true });
 
+  // Every rejection below scopes its claim to the CANDIDATE, never to the
+  // operation. These messages are surfaced as a diagnostic inside a refusal
+  // that may itself report a record which DID publish: an ALLOW whose decision
+  // landed and whose application failed here renders both, and an absolute
+  // "Nothing was published" then contradicts the refusal carrying it. The
+  // narrow claim is the true one at this depth, because only this candidate is
+  // in scope here.
   const published = await publishFileNoReplace(target, bytes, async (tempPath) => {
     const readBack = await readFile(tempPath);
     if (!readBack.equals(bytes)) {
       throw new VerificationRejected(
-        `appendExpansionEvent: the unpublished record at ${tempPath} does not match the bytes written. Nothing was published.`,
+        `appendExpansionEvent: the unpublished record at ${tempPath} does not match the bytes written. This candidate record was not published.`,
       );
     }
     // A `SyntaxError` here is not a rejection and is deliberately left to
@@ -530,18 +537,18 @@ async function appendLocked(candidate: ExpansionAppendCandidate): Promise<Expans
     const reparsed = AuthorityExpansionEventSchema.safeParse(JSON.parse(readBack.toString("utf8")));
     if (!reparsed.success) {
       throw new VerificationRejected(
-        `appendExpansionEvent: the unpublished record at ${tempPath} failed schema validation on read-back: ${reparsed.error.message}. Nothing was published.`,
+        `appendExpansionEvent: the unpublished record at ${tempPath} failed schema validation on read-back: ${reparsed.error.message}. This candidate record was not published.`,
       );
     }
     if (expansionEventDigest(reparsed.data) !== digest) {
       throw new VerificationRejected(
-        `appendExpansionEvent: the unpublished record at ${tempPath} does not hash to the digest computed before writing it. Nothing was published.`,
+        `appendExpansionEvent: the unpublished record at ${tempPath} does not hash to the digest computed before writing it. This candidate record was not published.`,
       );
     }
     const recheck = candidateChainFault([...existing.events, reparsed.data], authority);
     if (recheck !== null) {
       throw new VerificationRejected(
-        `appendExpansionEvent: the unpublished record at ${tempPath} does not extend the chain (${recheck}). Nothing was published.`,
+        `appendExpansionEvent: the unpublished record at ${tempPath} does not extend the chain (${recheck}). This candidate record was not published.`,
       );
     }
   });

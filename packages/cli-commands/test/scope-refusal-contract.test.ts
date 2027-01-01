@@ -88,6 +88,19 @@ const CLAIM_PHRASES = {
   no_application_record: ["No application record was published"],
   unestablished: ["cannot establish whether", "could not confirm whether"],
   nothing_changed: ["Nothing was changed"],
+  /**
+   * Declared by NO code, on purpose.
+   *
+   * An unscoped "nothing was published" is never true of a refusal that can
+   * also report a record which DID publish. Because the scanner asserts that no
+   * family other than the declared one appears, listing it here makes any code
+   * carrying the phrase fail, whether it was written into the copy or arrived
+   * through an interpolated diagnostic. It arrived the second way once: the
+   * store's four verification messages ended with it, the renderer showed the
+   * verifier's message verbatim, and the rendered refusal read "The decision
+   * stands" and "Nothing was published" in the same paragraph.
+   */
+  unscoped_nothing_published: ["Nothing was published", "nothing was published"],
 } as const satisfies Record<string, readonly string[]>;
 
 type ClaimFamily = keyof typeof CLAIM_PHRASES;
