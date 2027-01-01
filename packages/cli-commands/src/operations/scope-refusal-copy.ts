@@ -24,6 +24,8 @@
 // never reaches, and the default `check` output gains no digest or chain
 // terminology from them.
 
+import { MAX_EXPANSION_SEQUENCE } from "@viberevert/core";
+
 import type { ScopeEvaluationFailure } from "../scope-evaluator.js";
 import type { ScopeOperationRefusal } from "./scope-expansion.js";
 
@@ -41,6 +43,19 @@ export function refusalCopy(refusal: ScopeOperationRefusal, sessionId: string): 
       return `The authority chain for ${sessionId} is invalid: ${refusal.detail}${refusal.sequence === undefined ? "" : ` at sequence ${String(refusal.sequence)}`}.\nVibeRevert wrote nothing, changed nothing and deleted nothing. Authority mutation is unavailable while the chain does not fold. ${show}\n`;
     case "invalid_pattern":
       return `\`${refusal.detail ?? ""}\` is not a valid scope pattern for ${refusal.field}.\nVibeRevert wrote nothing. Fix the pattern and re-run; see docs/scope-contract.md for the grammar.\n`;
+    case "sequence_capacity_exhausted": {
+      // An AUTHORITY-RECORD claim, not a filesystem-wide one. "Wrote nothing"
+      // would be false on the ALLOW path: `buildIntendedApplication` runs
+      // before this check and a post-session waiver has already preserved its
+      // report object by then. No retry is promised either, because the limit
+      // is per session and re-running reaches it again.
+      const needed =
+        refusal.required === 1
+          ? "1 more authority record"
+          : `${String(refusal.required)} more authority records`;
+      const left = refusal.remaining === 1 ? "1 remains" : `${String(refusal.remaining)} remain`;
+      return `This operation needs ${needed} for session ${sessionId}, and ${left}.\nVibeRevert published no new authority record. A session's authority chain is capped at ${String(MAX_EXPANSION_SEQUENCE)} records, so this operation is unavailable for the rest of this session and re-running it reaches the same limit. Record further authority in a new session. ${show}\n`;
+    }
     case "scope_evaluation_failed":
       // Two claims this must NOT make. It cannot deny a prior decision, which
       // resumption has already recorded. And it cannot say the proposal was not

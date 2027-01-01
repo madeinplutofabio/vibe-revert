@@ -46,6 +46,7 @@ import {
   getObject,
   loadSession,
   loadVerifiedSessionContribution,
+  MAX_EXPANSION_SEQUENCE,
   putObject,
   readExpansionChain,
   withAuthorityLock,
@@ -114,6 +115,16 @@ interface RefusalEvidence {
     readonly failure: ScopeEvaluationFailure["code"];
   };
   readonly no_delta: Record<string, never>;
+  /**
+   * The operation needs more chain sequences than remain. NOTHING was attempted.
+   *
+   * Distinct from `store_refused`, which reports an append the store rejected.
+   * Here no append was made, so the honest claim is narrower.
+   */
+  readonly sequence_capacity_exhausted: {
+    readonly required: number;
+    readonly remaining: number;
+  };
   readonly request_not_found: { readonly detail: string };
   readonly stale_request_base: { readonly detail: string };
   readonly already_decided: { readonly detail: string; readonly sequence: number };
@@ -168,6 +179,7 @@ export const SCOPE_OPERATION_REFUSALS = [
   "relaxation_refused",
   "scope_evaluation_failed",
   "no_delta",
+  "sequence_capacity_exhausted",
   "request_not_found",
   "stale_request_base",
   "already_decided",
@@ -232,6 +244,52 @@ export type ScopeOperationRefusal = {
  * member of a union to `never`, so only a single code survives.
  */
 type SingleCode<T, All = T> = T extends unknown ? ([All] extends [T] ? T : never) : never;
+
+/**
+ * Chain records each operation still needs, as PRODUCTION values.
+ *
+ * Exported because a test restating them proves nothing: the first version of
+ * the boundary tests carried its own copy, and charging a resumed ALLOW two
+ * slots instead of one left every one of them green. A test can only observe a
+ * cost it imports.
+ *
+ * A request needs two, its own record plus a decision it must be able to
+ * receive. A denial needs one and applies nothing. An ALLOW needs a decision
+ * and an application, so a resumption needs only the application: its decision
+ * is already recorded, and demanding two slots it no longer has would strand it
+ * permanently.
+ */
+export const SEQUENCES_FOR_REQUEST = 2;
+export const SEQUENCES_FOR_DENY = 1;
+export function sequencesForAllow(decisionAlreadyRecorded: boolean): number {
+  return decisionAlreadyRecorded ? 1 : 2;
+}
+
+/**
+ * Whether `required` more records fit after `head`.
+ *
+ * A CHECK, NOT A RESERVATION. Passing it means the capacity existed when the
+ * head was read, under the lock this operation holds. It does not hold that
+ * capacity open: a later operation in another session lifetime can consume the
+ * remaining slot, so a request accepted with two slots left can still become
+ * impossible to approve. Reserving would mean writing a placeholder record,
+ * which is a chain entry claiming something never decided.
+ *
+ * `MAX_EXPANSION_SEQUENCE` is imported rather than restated. The store enforces
+ * it too, and remains the final backstop: this preflight exists so an ALLOW
+ * cannot publish a decision whose application has nowhere to go, not to replace
+ * the store's own guard.
+ *
+ * Pure, so the boundaries are tested as arithmetic instead of by building
+ * thousands of records.
+ */
+export function capacityShortfall(
+  headSequence: number | null,
+  required: number,
+): { readonly required: number; readonly remaining: number } | null {
+  const remaining = MAX_EXPANSION_SEQUENCE - (headSequence ?? 0);
+  return required > remaining ? { required, remaining } : null;
+}
 
 /**
  * The two `refuse()` guarantees, asserted where they live.
@@ -452,6 +510,32 @@ export async function requestExpansion(
       host: hostname(),
     },
     async (token) => {
+      // The head is read HERE, inside the lock, and not taken from the `ctx`
+      // loaded before it. Two concurrent requests reading the same pre-lock
+      // count could both pass a check only one of them fits.
+      //
+      // A request costs TWO: its own record, and a decision it must be able to
+      // receive. A request that can never be decided is a chain entry with no
+      // reachable outcome.
+      //
+      // A read the store refuses FAILS CLOSED, with the store's own reason. It
+      // must not fall through to the append: the append performs its OWN read,
+      // and a transient failure that cleared in between would let a record
+      // publish with no capacity check ever having succeeded. The store's cap
+      // is the final backstop, not a substitute for a preflight that ran.
+      const beforeAppend = await readExpansionChain(opts.repoRoot, opts.sessionId);
+      if (beforeAppend.kind === "refused") {
+        return refuse("chain_unreadable", {
+          detail: beforeAppend.reason,
+          at_path: beforeAppend.at_path,
+        });
+      }
+      const shortfall = capacityShortfall(
+        expansionChainHead(beforeAppend.events)?.sequence ?? null,
+        SEQUENCES_FOR_REQUEST,
+      );
+      if (shortfall !== null) return refuse("sequence_capacity_exhausted", shortfall);
+
       const appended = await appendExpansionEvent(token, {
         repoRoot: opts.repoRoot,
         sessionId: opts.sessionId,
@@ -991,6 +1075,15 @@ async function decideLocked(
             sequence: existingDecision.sequence,
           });
     }
+    // A DENY writes one record and applies nothing, so it needs one slot. Placed
+    // AFTER `already_decided`, so a decision that already exists stays an
+    // answer about the decision rather than becoming a capacity refusal.
+    const denyShortfall = capacityShortfall(
+      expansionChainHead(live.events)?.sequence ?? null,
+      SEQUENCES_FOR_DENY,
+    );
+    if (denyShortfall !== null) return refuse("sequence_capacity_exhausted", denyShortfall);
+
     const denial = await appendExpansionEvent(token, {
       repoRoot: opts.repoRoot,
       sessionId: opts.sessionId,
@@ -1089,6 +1182,23 @@ async function decideLocked(
       detail: `the request was computed against ${request.base_effective_scope_digest}, and the effective scope is now ${live.fold.digest}`,
     });
   }
+
+  // An ALLOW publishes a decision AND an application, so a fresh one needs two
+  // slots and a resumption needs one: its decision is already recorded.
+  //
+  // Placed after `already_applied` and `already_decided` above, which is what
+  // keeps retry precedence: a completed operation stays an idempotent success
+  // at sequence 9999 rather than turning into a refusal, and a recorded but
+  // unapplied decision is never told it needs two slots it no longer has.
+  //
+  // Without this an ALLOW at head 9998 published its decision at 9999 and then
+  // failed forever on the application, leaving a decision that can never be
+  // applied and no retry that can help.
+  const allowShortfall = capacityShortfall(
+    expansionChainHead(live.events)?.sequence ?? null,
+    sequencesForAllow(existingDecision !== undefined),
+  );
+  if (allowShortfall !== null) return refuse("sequence_capacity_exhausted", allowShortfall);
 
   let decisionSequence: number;
   let decisionDigest: string;
