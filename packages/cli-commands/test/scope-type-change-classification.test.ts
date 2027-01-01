@@ -74,6 +74,7 @@ session_scope:
       - src/secret.ts
     protected:
       - src/guard.ts
+      - src/vault.ts
 `;
 
 let tmpRoot: string;
@@ -99,6 +100,15 @@ beforeEach(async () => {
   await writeFile(
     join(tmpRoot, "src", "open.ts"),
     'export const openValue = 123456789;\nexport const more = "a long line of content so the rename is detected";\n',
+  );
+  await mkdir(join(tmpRoot, "outside"), { recursive: true });
+  await writeFile(
+    join(tmpRoot, "outside", "from.ts"),
+    'export const fromOutside = 987654321;\nexport const pad = "content long enough for certain rename detection";\n',
+  );
+  await writeFile(
+    join(tmpRoot, "src", "free.ts"),
+    'export const freeValue = 555555555;\nexport const pad = "content long enough for certain rename detection too";\n',
   );
   await writeFile(join(tmpRoot, ".viberevert.yml"), CONFIG);
   await git(["add", "-A"]);
@@ -153,6 +163,10 @@ async function evaluateRealTypeChange() {
 
   // And an allowed name renamed onto a denied one.
   await git(["mv", "src/open.ts", "src/secret.ts"]);
+  // A rename INTO a protected area, from an allowed name.
+  await git(["mv", "src/free.ts", "src/vault.ts"]);
+  // A rename where only the NEW path is inside the declared envelope.
+  await git(["mv", "outside/from.ts", "src/arrived.ts"]);
 
   await run(EndCommand, "end");
 
@@ -294,5 +308,37 @@ describe("a rename whose aliases disagree", () => {
     const perAlias = new Map(group.paths.map((entry) => [entry.path, entry.classification]));
     expect(perAlias.get("src/open.ts")).toBe("within_scope");
     expect(perAlias.get("src/secret.ts")).toBe("outside_scope");
+  });
+});
+
+describe("rename topology the scope matrix names", () => {
+  it("treats a rename INTO a protected area as protected", async () => {
+    const { contribution, evaluation } = await evaluateRealTypeChange();
+    const renamed = contribution.entries.find((entry) => entry.path === "src/vault.ts");
+    expect(renamed?.operation).toBe("renamed");
+    expect(renamed?.previous_path).toBe("src/free.ts");
+
+    const group = groupFor(evaluation.groups, "src/vault.ts");
+    // Both aliases are allowed by `src/**`; one of them is also protected, and
+    // protected is the most severe, so the group is protected whole.
+    expect(group.classification).toBe("protected");
+    expect(group.reason_codes).toContain("scope.path_protected");
+  });
+
+  it("keeps a rename whose OLD path was outside the envelope outside it", async () => {
+    const { contribution, evaluation } = await evaluateRealTypeChange();
+    const renamed = contribution.entries.find((entry) => entry.path === "src/arrived.ts");
+    expect(renamed?.operation).toBe("renamed");
+    expect(renamed?.previous_path).toBe("outside/from.ts");
+
+    const group = groupFor(evaluation.groups, "src/arrived.ts");
+    // Arriving inside the envelope does not launder the departure from outside
+    // it: the group is judged by its whole alias set, and one alias is outside.
+    expect(group.classification).toBe("outside_scope");
+    expect(group.reason_codes).toContain("scope.path_outside_declared_scope");
+
+    const perAlias = new Map(group.paths.map((entry) => [entry.path, entry.classification]));
+    expect(perAlias.get("outside/from.ts")).toBe("outside_scope");
+    expect(perAlias.get("src/arrived.ts")).toBe("within_scope");
   });
 });
