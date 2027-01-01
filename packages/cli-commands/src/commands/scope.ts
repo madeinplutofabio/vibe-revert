@@ -66,14 +66,14 @@ export class ScopeRequestCommand extends Command {
     description: "Pattern to add to paths.allowed; repeatable",
   });
 
-  maxFiles = Option.String("--max-files", { description: "Raise or lift the max_files budget" });
+  maxFiles = Option.String("--max-files", { description: "Raise the max_files budget" });
 
   maxChangeGroups = Option.String("--max-change-groups", {
-    description: "Raise or lift the max_change_groups budget",
+    description: "Raise the max_change_groups budget",
   });
 
   maxDeletions = Option.String("--max-deletions", {
-    description: "Raise or lift the max_deletions budget",
+    description: "Raise the max_deletions budget",
   });
 
   reason = Option.String("--reason", { description: "Free text recorded for display only" });
