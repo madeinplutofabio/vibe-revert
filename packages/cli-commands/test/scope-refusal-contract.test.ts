@@ -34,6 +34,12 @@
 // sentence, which is exactly why a reader cannot catch that one.
 
 import {
+  EXPANSION_STORE_REFUSALS,
+  type ExpansionStoreRefusal,
+  PublicationFailure,
+  type PublicationStage,
+} from "@viberevert/core";
+import {
   RELAXATION_REFUSAL_REASONS,
   type RelaxationRefusalReason,
 } from "@viberevert/session-format";
@@ -55,6 +61,17 @@ const PATH = "SENTINEL/at/path.json";
 const GROUP = "cg_SENTINELGROUP";
 const SEQ = 4242;
 
+/** A real errno cause, so the diagnostic is derived the way production does. */
+const ERRNO = Object.assign(new Error("SENTINEL_ERRNO_MESSAGE"), {
+  code: "ESENTINEL",
+  syscall: "link",
+  errno: -4075,
+});
+
+function failureAt(stage: PublicationStage): PublicationFailure {
+  return new PublicationFailure(stage, PATH, ERRNO);
+}
+
 /**
  * What a code's copy is ENTITLED to claim about what was published.
  *
@@ -69,7 +86,7 @@ const CLAIM_PHRASES = {
     "VibeRevert published no new authority record",
   ],
   no_application_record: ["No application record was published"],
-  unestablished: ["cannot establish whether"],
+  unestablished: ["cannot establish whether", "could not confirm whether"],
   nothing_changed: ["Nothing was changed"],
 } as const satisfies Record<string, readonly string[]>;
 
@@ -83,7 +100,7 @@ type ClaimFamily = keyof typeof CLAIM_PHRASES;
  * perfectly clear. What is NOT flexible is that an action has to be there.
  */
 const ACTION_RE =
-  /(^|[.;:\n]\s*)(run|inspect|fix|declare|pass|drop|re-run|make|record|request|start|waive)\b/i;
+  /(^|[.;:\n]\s*)(run|inspect|fix|declare|pass|drop|re-run|make|record|request|start|waive|review|omit)\b/i;
 
 interface CodeContract<C extends ScopeOperationRefusalCode> {
   /** Bound to its own key: a sample filed under the wrong code will not compile. */
@@ -92,15 +109,6 @@ interface CodeContract<C extends ScopeOperationRefusalCode> {
   readonly claim: ClaimFamily;
   /** Evidence values that MUST reach the output. */
   readonly shows: readonly (string | number)[];
-  /**
-   * Whether the copy states a next safe action, which gate 11 requires.
-   *
-   * `absent` is a RECORDED GAP, not a licence. The five rows carrying it
-   * explain the rule and then stop, which leaves a reader correctly informed
-   * and still stuck. The list is pinned below, so neither a sixth gap nor a
-   * fix can land without this table being updated to match.
-   */
-  readonly action?: "absent";
 }
 
 type ContractTable = { [C in ScopeOperationRefusalCode]: CodeContract<C> };
@@ -139,7 +147,6 @@ const CONTRACTS = {
     },
     claim: "wrote_nothing",
     shows: ["limits.max_files"],
-    action: "absent",
   },
   scope_evaluation_failed: {
     sample: { code: "scope_evaluation_failed", evaluation: "base", failure: "unbound_waiver" },
@@ -213,13 +220,11 @@ const CONTRACTS = {
     sample: { code: "group_not_in_report", change_group_id: GROUP },
     claim: "wrote_nothing",
     shows: [GROUP],
-    action: "absent",
   },
   group_not_faulted: {
     sample: { code: "group_not_faulted", change_group_id: GROUP },
     claim: "wrote_nothing",
     shows: [GROUP],
-    action: "absent",
   },
   group_already_waived: {
     sample: { code: "group_already_waived", change_group_id: GROUP, sequence: SEQ },
@@ -230,22 +235,16 @@ const CONTRACTS = {
     sample: { code: "group_not_violating_base", change_group_id: GROUP },
     claim: "wrote_nothing",
     shows: [GROUP],
-    action: "absent",
   },
   group_still_violating_proposal: {
     sample: { code: "group_still_violating_proposal", change_group_id: GROUP },
     claim: "wrote_nothing",
     shows: [GROUP],
-    action: "absent",
   },
   contribution_unavailable: {
     sample: { code: "contribution_unavailable", phase: "resumption" },
     claim: "wrote_nothing",
     shows: [SESSION],
-    // The mildest of the six: it names `viberevert end` as what writes a
-    // contribution, but never in the imperative, so a reader is told the
-    // mechanism rather than the step.
-    action: "absent",
   },
   store_refused: {
     sample: { code: "store_refused", detail: DETAIL, at_path: PATH },
@@ -260,12 +259,12 @@ const CONTRACTS = {
         kind: "publication_failed",
         publication: { stage: "publication", certainty: "indeterminate" },
         at_path: PATH,
-        detail: DETAIL,
+        failure: failureAt("publication"),
       },
     },
     // The one code entitled to claim nothing at all about the outcome.
     claim: "unestablished",
-    shows: [SEQ, PATH, DETAIL],
+    shows: [SEQ, PATH, "ESENTINEL"],
   },
   authority_changed_during_read: {
     sample: { code: "authority_changed_during_read", detail: DETAIL },
@@ -279,21 +278,6 @@ const ALL_CODES: readonly ScopeOperationRefusalCode[] = SCOPE_OPERATION_REFUSALS
 function render(code: ScopeOperationRefusalCode): string {
   return refusalCopy(CONTRACTS[code].sample, SESSION);
 }
-
-/**
- * The codes whose copy states no next safe action.
- *
- * Presence of the key IS the verdict, since `absent` is its only value. Read
- * with `in` rather than a property access: `as const satisfies` infers the
- * literal object, so the rows without `action` genuinely lack the property and
- * `CONTRACTS[code].action` does not typecheck, even though it runs. Vitest was
- * green on exactly that, which is why `pnpm typecheck` is not optional.
- */
-const ACTION_ABSENT: ReadonlySet<string> = new Set(
-  Object.entries(CONTRACTS)
-    .filter(([, row]) => "action" in row)
-    .map(([code]) => code),
-);
 
 describe("every refusal code renders", () => {
   it("covers the whole registry, with no row left out of the table", () => {
@@ -361,34 +345,12 @@ describe("claim discipline", () => {
 });
 
 describe("a refusal ends in something the operator can do", () => {
-  /** The recorded gaps, pinned so the set cannot change unnoticed. */
-  const KNOWN_GAPS = ALL_CODES.filter((code) => ACTION_ABSENT.has(code));
-
-  it("has exactly the gaps the table records, and no others", () => {
-    // A ratchet in both directions. A new code whose copy explains a rule and
-    // stops fails the per-code test below until it is added here; fixing one of
-    // these fails THIS test until it is removed. Either way the list stays a
-    // deliberate statement rather than a stale comment.
-    expect([...KNOWN_GAPS].sort()).toEqual([
-      "contribution_unavailable",
-      "group_not_faulted",
-      "group_not_in_report",
-      "group_not_violating_base",
-      "group_still_violating_proposal",
-      "relaxation_refused",
-    ]);
-  });
-
   it.each(ALL_CODES)("%s states a next safe action", (code) => {
+    // No exceptions. Six codes used to explain a rule and stop, which leaves a
+    // reader correctly informed and still stuck, and a release gate should not
+    // knowingly carry exceptions at step closure.
     const copy = render(code);
-    const stated = ACTION_RE.test(copy);
-    if (ACTION_ABSENT.has(code)) {
-      // Asserted, not skipped: the gap is a fact about today's copy, and a
-      // drive-by improvement that closes it should turn this red.
-      expect(stated, `action unexpectedly present in: ${copy}`).toBe(false);
-      return;
-    }
-    expect(stated, `no imperative action sentence in: ${copy}`).toBe(true);
+    expect(ACTION_RE.test(copy), `no imperative action sentence in: ${copy}`).toBe(true);
   });
 });
 
@@ -435,15 +397,25 @@ describe("the evaluation failures", () => {
     "unbound_waiver",
   ];
 
-  it.each(FAILURES)("%s gets advice that does not promise a retry it cannot keep", (failure) => {
-    const copy = refusalCopy(
-      { code: "scope_evaluation_failed", evaluation: "proposed", failure },
-      SESSION,
-    );
+  const CONTEXTS = ["base", "proposed"] as const;
+  const PAIRS = CONTEXTS.flatMap((evaluation) =>
+    FAILURES.map((failure) => [evaluation, failure] as const),
+  );
+
+  it("covers both evaluation contexts for all six failures", () => {
+    expect(PAIRS).toHaveLength(12);
+  });
+
+  it.each(
+    PAIRS,
+  )("%s/%s gets advice that does not promise a retry it cannot keep", (evaluation, failure) => {
+    const copy = refusalCopy({ code: "scope_evaluation_failed", evaluation, failure }, SESSION);
     expect(copy).toContain(failure);
     expect(copy).toContain("does not establish whether the proposal is permitted");
-    // An integrity condition re-running cannot fix must not be described as if
-    // it could. The two that reach the same state say so explicitly.
+    // An integrity condition re-running cannot fix must not be described as
+    // if it could. The two that reach the same state say so explicitly, in
+    // BOTH contexts: the advice must not depend on which scope was being
+    // evaluated, because the condition does not.
     if (failure === "governing_scope_mismatch" || failure === "unbound_waiver") {
       expect(copy).toContain("will reach the same state");
     }
@@ -465,57 +437,158 @@ describe("the evaluation failures", () => {
 });
 
 describe("the application failure variants", () => {
-  const causeFor = (
-    stage: "temp_write" | "verification_rejected" | "verification_io",
-  ): ScopeOperationRefusal => ({
+  const ALL_STAGES: readonly PublicationStage[] = [
+    "temp_write",
+    "verification_rejected",
+    "verification_io",
+    "publication",
+  ];
+  const CONFIRMED = ALL_STAGES.filter((stage) => stage !== "publication");
+
+  const stageCause = (stage: PublicationStage): ScopeOperationRefusal => ({
     code: "application_store_refused",
     decision_sequence: SEQ,
     cause: {
       kind: "publication_failed",
-      publication: { stage, certainty: "not_published_by_this_attempt" },
+      publication:
+        stage === "publication"
+          ? { stage, certainty: "indeterminate" }
+          : { stage, certainty: "not_published_by_this_attempt" },
       at_path: PATH,
-      detail: DETAIL,
+      failure: failureAt(stage),
     },
   });
 
-  it.each([
-    "temp_write",
-    "verification_rejected",
-    "verification_io",
-  ] as const)("%s says no application was published, and never that nothing was", (stage) => {
-    const copy = refusalCopy(causeFor(stage), SESSION);
-    expect(copy).toContain("No application record was published");
+  it("covers every publication stage core defines", () => {
+    // A fifth stage fails the renderer's switch at compile time; this keeps the
+    // TEST from silently exercising three of four.
+    expect(ALL_STAGES).toHaveLength(4);
+  });
+
+  it.each(CONFIRMED)("%s says this attempt did not publish, from the first sentence", (stage) => {
+    const copy = refusalCopy(stageCause(stage), SESSION);
     expect(copy).toContain(`recorded at sequence ${String(SEQ)}`);
+    // The INTRODUCTION has to agree with the certainty, not only the body.
+    expect(copy).toContain("but this attempt did not publish its application");
+    expect(copy).toContain("No application record was published");
     // The decision is durable, so the strongest claims are forbidden here.
     expect(copy).not.toContain("VibeRevert wrote nothing");
     expect(copy).not.toContain("cannot establish whether");
+    expect(copy).not.toContain("could not confirm whether");
+  });
+
+  it("never says an indeterminate application FAILED, in any sentence", () => {
+    const copy = refusalCopy(stageCause("publication"), SESSION);
+    // The defect this model exists to prevent, and the first line is where a
+    // reader forms the belief.
+    expect(copy).toContain("could not confirm whether its application was published");
+    expect(copy).not.toContain("applying it failed");
+    expect(copy).not.toContain("did not publish its application");
+    expect(copy).not.toContain("No application record was published");
+    expect(copy).toContain("cannot establish whether");
+  });
+
+  it("does not recommend an unconditional retry while the outcome is unknown", () => {
+    // Independent of the claim itself: a message can be honest about
+    // uncertainty and still hand over advice that is only safe afterwards.
+    const copy = refusalCopy(stageCause("publication"), SESSION);
+    expect(copy).toContain("Inspect that path before re-running");
+    expect(copy).not.toMatch(/^\s*Re-run\b/m);
+    expect(copy).not.toMatch(/(just|simply|safely) re-?run/i);
+    expect(copy).not.toMatch(/re-?run (the command|it) (again|now)/i);
+    // Both conditional branches must be offered, so the operator knows what
+    // each outcome of the inspection means.
+    expect(copy).toContain("If the record is there");
+    expect(copy).toContain("if it is absent");
   });
 
   it("does not offer a retry for a candidate that was examined and rejected", () => {
-    const rejected = refusalCopy(causeFor("verification_rejected"), SESSION);
+    const rejected = refusalCopy(stageCause("verification_rejected"), SESSION);
     expect(rejected).toContain("Re-running is unlikely to differ");
     // While a transient read failure carries no such warning.
-    expect(refusalCopy(causeFor("verification_io"), SESSION)).not.toContain(
+    expect(refusalCopy(stageCause("verification_io"), SESSION)).not.toContain(
       "Re-running is unlikely to differ",
     );
   });
 
-  it("reports a structured store refusal without inventing a publication stage", () => {
-    const copy = refusalCopy(
-      {
-        code: "application_store_refused",
-        decision_sequence: SEQ,
-        cause: { kind: "store_refused", reason: "SEQUENCE_OVERFLOW", at_path: PATH },
-      },
-      SESSION,
-    );
-    expect(copy).toContain("SEQUENCE_OVERFLOW");
+  it.each(CONFIRMED)("%s shows the filesystem's code rather than its prose", (stage) => {
+    const copy = refusalCopy(stageCause(stage), SESSION);
+    if (stage === "verification_rejected") {
+      // VibeRevert's own verifier wrote this one, so it is shown.
+      expect(copy).toContain("SENTINEL_ERRNO_MESSAGE");
+      return;
+    }
+    expect(copy).toContain("ESENTINEL");
+    expect(copy).toContain("on link");
+    // A foreign error's prose is evidence, not guidance.
+    expect(copy).not.toContain("SENTINEL_ERRNO_MESSAGE");
+  });
+
+  const storeCause = (reason: ExpansionStoreRefusal): ScopeOperationRefusal => ({
+    code: "application_store_refused",
+    decision_sequence: SEQ,
+    cause: { kind: "store_refused", reason, at_path: PATH },
+  });
+
+  it("covers every store refusal reason", () => {
+    expect(EXPANSION_STORE_REFUSALS).toHaveLength(8);
+  });
+
+  it.each(
+    EXPANSION_STORE_REFUSALS,
+  )("%s reports without inventing a publication stage, and promises no retry", (reason) => {
+    const copy = refusalCopy(storeCause(reason), SESSION);
+    expect(copy).toContain(reason);
     expect(copy).toContain(PATH);
-    // A structured refusal happens before a temp exists, so none of the
+    expect(copy).toContain("but this attempt did not publish its application");
+    // A structured refusal is decided before a temp exists, so none of the
     // publication-stage language may appear.
     expect(copy).not.toContain("prepared record");
     expect(copy).not.toContain("cannot establish whether");
-    // And it must not promise a retry: SEQUENCE_OVERFLOW reaches the same state.
-    expect(copy).toContain("re-running unchanged reaches the same refusal");
+    expect(copy).not.toContain("could not confirm whether");
+    // Every one of the eight reaches the same state until something outside
+    // this command changes, so none may promise that re-running helps.
+    expect(copy).toMatch(/reaches the same (refusal|limit)/);
+  });
+});
+
+describe("the context-dependent variants", () => {
+  it("separates a live report failure from a preserved-object one", () => {
+    const live = refusalCopy(
+      { code: "report_unreadable", detail: DETAIL, source: "live" },
+      SESSION,
+    );
+    const preserved = refusalCopy(
+      { code: "report_unreadable", detail: DETAIL, source: "preserved" },
+      SESSION,
+    );
+    // The distinction exists because re-running `check` writes a new LIVE
+    // report and cannot restore a content-addressed object. Offering the live
+    // advice for a preserved failure would contradict the preservation
+    // guarantee, so the two must not render the same sentence.
+    expect(live).toContain(DETAIL);
+    expect(preserved).toContain(DETAIL);
+    expect(preserved).not.toBe(live);
+    expect(live).toContain("check --since");
+    // And the preserved branch must NOT promise that a new check repairs it.
+    // Saying so ALONGSIDE the true sentence is just as wrong as saying it
+    // instead, which is what an earlier version of this test allowed through.
+    expect(preserved).toContain("cannot repair it");
+    expect(preserved).toContain(".viberevert/objects");
+    expect(preserved).not.toContain("check --since");
+  });
+
+  it("separates an initial contribution failure from a resumed one", () => {
+    const initial = refusalCopy({ code: "contribution_unavailable", phase: "initial" }, SESSION);
+    const resumed = refusalCopy({ code: "contribution_unavailable", phase: "resumption" }, SESSION);
+    expect(initial).toContain(SESSION);
+    expect(resumed).toContain(SESSION);
+    expect(resumed).not.toBe(initial);
+    // An ALLOW_ONCE cannot be decided before `end`, so by the time a resumption
+    // reads this the session HAS ended. Telling the operator to end it again
+    // would be advice for a state that has already passed.
+    expect(initial).toContain("viberevert end");
+    expect(resumed).not.toContain("viberevert end");
+    expect(resumed).toContain("ending the session again is not the fix");
   });
 });

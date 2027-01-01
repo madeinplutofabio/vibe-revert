@@ -24,7 +24,9 @@
 // never reaches, and the default `check` output gains no digest or chain
 // terminology from them.
 
+import type { ExpansionStoreRefusal } from "@viberevert/core";
 import { MAX_EXPANSION_SEQUENCE } from "@viberevert/core";
+import type { RelaxationRefusalReason } from "@viberevert/session-format";
 
 import type { ScopeEvaluationFailure } from "../scope-evaluator.js";
 import type { ApplicationFailureCause, ScopeOperationRefusal } from "./scope-expansion.js";
@@ -64,7 +66,7 @@ export function refusalCopy(refusal: ScopeOperationRefusal, sessionId: string): 
       // authority-record claim about THIS operation is true in both cases.
       return `The ${refusal.evaluation === "base" ? "effective" : "proposed"} scope could not be evaluated against this session's change groups: ${refusal.failure}.\nVibeRevert wrote no authority record. This evaluation failure does not establish whether the proposal is permitted. Evaluating change groups against that scope is unavailable while its inputs disagree. ${evaluationFailureAdvice(refusal.failure, sessionId)}\n`;
     case "relaxation_refused":
-      return `${relaxationCopy(refusal)}\nVibeRevert wrote nothing. An expansion may only widen the positive envelope or raise a budget.\n`;
+      return `${relaxationCopy(refusal)}\nVibeRevert wrote nothing. An expansion may only widen the positive envelope or raise a budget. ${relaxationAdvice(refusal.relaxation)}\n`;
     case "no_delta":
       return `The proposed scope is identical to the effective scope.\nVibeRevert wrote nothing. An expansion must expand something: pass at least one \`--allow\` pattern or a higher budget.\n`;
     case "request_not_found":
@@ -88,7 +90,7 @@ VibeRevert wrote nothing. Another expansion landed after the request was made, s
     case "report_missing":
       return `No report exists for session ${sessionId}.\nVibeRevert wrote nothing. Run \`viberevert check --since ${sessionId}\` first: a waiver names the groups an evaluation identified, so there must be one.\n`;
     case "report_unreadable":
-      return `The report for ${sessionId} cannot be read: ${refusal.detail}.\nVibeRevert wrote nothing. Re-run \`viberevert check --since ${sessionId}\` to produce a readable one.\n`;
+      return `The report for ${sessionId} cannot be read: ${refusal.detail}.\nVibeRevert wrote nothing. ${reportUnreadableAdvice(refusal.source, sessionId)}\n`;
     case "report_superseded":
       return `${refusal.detail}\nVibeRevert wrote nothing. A session's report is overwritten by every later \`check\`, so the evaluation you reviewed is gone. Re-run \`viberevert check --since ${sessionId}\`, review the result, and cite that report id.\n`;
     case "report_binding_mismatch":
@@ -96,25 +98,27 @@ VibeRevert wrote nothing. Another expansion landed after the request was made, s
     case "report_stale":
       return `The report is no longer current: ${refusal.detail}.\nVibeRevert wrote nothing and left the report on disk untouched. Re-run \`viberevert check --since ${sessionId}\` and cite the new report.\n`;
     case "group_not_in_report":
-      return `Change group ${refusal.change_group_id} does not appear in that report.\nVibeRevert wrote nothing. A waiver may only name groups the cited evaluation examined.\n`;
+      return `Change group ${refusal.change_group_id} does not appear in that report.\nVibeRevert wrote nothing. A waiver may only name groups the cited evaluation examined. Review the cited report and pass a group it actually examined.\n`;
     case "group_not_faulted":
-      return `That report did not fault change group ${refusal.change_group_id}.\nVibeRevert wrote nothing. Waiving a group the authority did not fault would waive nothing.\n`;
+      return `That report did not fault change group ${refusal.change_group_id}.\nVibeRevert wrote nothing. Waiving a group the authority did not fault would waive nothing. Drop that group from the request; if no faulted group remains, there is nothing to waive and the request is not needed.\n`;
     case "group_already_waived":
       return `Change group ${refusal.change_group_id} is already covered by the waiver at sequence ${String(refusal.sequence)}.\nVibeRevert wrote nothing. A one-time allowance is consumed by the record that granted it. ${show}\n`;
     case "group_not_violating_base":
-      return `Change group ${refusal.change_group_id} does not violate the effective scope.\nVibeRevert wrote nothing. There is nothing to waive for that group.\n`;
+      return `Change group ${refusal.change_group_id} does not violate the effective scope.\nVibeRevert wrote nothing. There is nothing to waive for that group. Drop it from the request and name only the groups the report faulted.\n`;
     case "group_still_violating_proposal":
-      return `Change group ${refusal.change_group_id} would still violate the proposed scope.\nVibeRevert wrote nothing. The proposal has to be the widening that justifies the waiver, so a group it does not cover cannot be waived through it. Note that a denied, protected or deletion-denied path can never be waived: those are prohibitions, not budgets.\n`;
+      return `Change group ${refusal.change_group_id} would still violate the proposed scope.\nVibeRevert wrote nothing. The proposal has to be the widening that justifies the waiver, so a group it does not cover cannot be waived through it. Review whether a permitted widening can cover that group and request that instead. A denied, protected or deletion-denied path can never be waived: those are prohibitions rather than budgets, so do not attempt to clear one through an expansion.\n`;
     case "contribution_unavailable":
-      return `Session ${sessionId} has no verified contribution.\nVibeRevert wrote nothing. Change groups exist only in a contribution, which \`viberevert end\` writes, so a post-session waiver is unavailable until the session has ended cleanly.\n`;
+      return `Session ${sessionId} has no verified contribution.\nVibeRevert wrote nothing. Change groups exist only in a contribution, so a post-session waiver is unavailable without one. ${contributionAdvice(refusal.phase, sessionId)}\n`;
     case "store_refused":
       // An AUTHORITY-RECORD claim. This code is used only where no authority
       // record has landed yet, so the narrow claim is also the true one; the
       // ALLOW application, where a decision IS already published, reports
       // `application_store_refused` instead.
       return `The authority record was refused: ${refusal.detail}${refusal.at_path === undefined ? "" : ` at ${refusal.at_path}`}.\nVibeRevert published no new authority record. ${show}\n`;
-    case "application_store_refused":
-      return `The decision for session ${sessionId} was recorded at sequence ${String(refusal.decision_sequence)}, but applying it failed.\n${applicationFailureCopy(refusal.cause)} ${show}\n`;
+    case "application_store_refused": {
+      const recorded = `The decision for session ${sessionId} was recorded at sequence ${String(refusal.decision_sequence)}`;
+      return `${applicationIntro(recorded, refusal.cause)}\n${applicationFailureCopy(refusal.cause)} ${show}\n`;
+    }
     case "authority_changed_during_read":
       return `${refusal.detail}\nNothing was changed. Re-run the command for a consistent view.\n`;
   }
@@ -135,28 +139,172 @@ VibeRevert wrote nothing. Another expansion landed after the request was made, s
  * interpolated into the instruction. A raw errno string is evidence, not
  * guidance, and pasting it into a recovery step dresses it up as one.
  */
+/**
+ * The opening sentence, which has to agree with the certainty.
+ *
+ * "applying it failed" was wrong for the indeterminate case: in the lost
+ * acknowledgement shape the application SUCCEEDED and only the confirmation was
+ * lost, so that sentence told an operator an operation had failed when it may
+ * already have taken effect. The whole indeterminate model exists to prevent
+ * exactly that claim, and the first line is where a reader forms it.
+ */
+function applicationIntro(recorded: string, cause: ApplicationFailureCause): string {
+  if (cause.kind === "publication_failed" && cause.publication.certainty === "indeterminate") {
+    return `${recorded}. VibeRevert could not confirm whether its application was published.`;
+  }
+  return `${recorded}, but this attempt did not publish its application.`;
+}
+
+/**
+ * What an application failure means, and what may honestly be done about it.
+ *
+ * The decision is already published whenever this runs, so every sentence here
+ * has to hold that line: the expansion is half recorded, and telling an operator
+ * otherwise in either direction is the defect this code exists to prevent.
+ *
+ * Neither switch below has a `default`. A fifth publication stage in core, or a
+ * ninth store refusal, fails `pnpm typecheck` here until its advice is written.
+ * That is deliberate: a catch-all would quietly give a new case the advice of
+ * an old one, which is how a reason nobody considered ends up with confident
+ * instructions that do not apply to it.
+ */
 function applicationFailureCopy(cause: ApplicationFailureCause): string {
-  // True for every branch: the decision landed, the application did not, and a
-  // retry is therefore a resumption rather than a second decision.
+  // True wherever publication did NOT happen: the decision landed, so a retry
+  // is a resumption rather than a second decision.
   const resumes =
     "The decision stands and the expansion has not taken effect. Re-running the same decision resumes from the recorded decision rather than recording a second one.";
 
   if (cause.kind === "store_refused") {
-    return `The application record was refused: ${cause.reason} at ${cause.at_path}. Applying a decision is unavailable until that record is resolved, and re-running unchanged reaches the same refusal. ${resumes} Inspect that path.`;
+    return `The application record was refused: ${cause.reason} at ${cause.at_path}. ${resumes} ${storeRefusalAdvice(cause.reason)}`;
   }
 
+  const diagnostic = publicationDiagnostic(cause);
   switch (cause.publication.stage) {
     case "temp_write":
-      return `No application record was published: preparing it at ${cause.at_path} failed before any record was claimed. ${resumes} Underlying error: ${cause.detail}`;
+      return `No application record was published: preparing it at ${cause.at_path} failed before any record was claimed. ${resumes}${diagnostic}`;
     case "verification_io":
-      return `No application record was published: the prepared record at ${cause.at_path} could not be read back, so it was never judged. ${resumes} Underlying error: ${cause.detail}`;
+      return `No application record was published: the prepared record at ${cause.at_path} could not be read back, so it was never judged. ${resumes}${diagnostic}`;
     case "verification_rejected":
       // Must NOT promise a retry. The candidate was read and found wrong, so
       // whatever produced it will produce it again.
-      return `No application record was published: the prepared record at ${cause.at_path} failed verification and was discarded rather than published. ${resumes} Re-running is unlikely to differ, because the record was examined and rejected rather than lost. Underlying error: ${cause.detail}`;
+      return `No application record was published: the prepared record at ${cause.at_path} failed verification and was discarded rather than published. ${resumes} Re-running is unlikely to differ, because the record was examined and rejected rather than lost.${diagnostic}`;
     case "publication":
-      // The one branch that must not claim an outcome. See `PublicationStage`.
-      return `VibeRevert cannot establish whether the application record at ${cause.at_path} was published: the publication was rejected, and that rejection does not prove the record was not created. Inspect that path before re-running. If the record is there, the expansion took effect and re-running reports it as already applied; if it is absent, re-running resumes from the recorded decision. Underlying error: ${cause.detail}`;
+      // The one branch that must not claim an outcome, and must not recommend
+      // an unconditional retry either. Those are independent guarantees: a
+      // message can be honest about uncertainty and still give advice that is
+      // only safe once the uncertainty is resolved.
+      return `VibeRevert cannot establish whether the application record at ${cause.at_path} was published: the publication was rejected, and that rejection does not prove the record was not created. Inspect that path before re-running. If the record is there, the expansion took effect and re-running reports it as already applied; if it is absent, re-running resumes from the recorded decision.${diagnostic}`;
+  }
+}
+
+/**
+ * What to do about a store refusal, by reason.
+ *
+ * Grouped by what an operator can actually change, not by wording. None of
+ * these promises a retry: every one of them reaches the same state until
+ * something outside this command changes.
+ */
+function storeRefusalAdvice(reason: ExpansionStoreRefusal): string {
+  switch (reason) {
+    case "SEQUENCE_OVERFLOW":
+      return `This session's authority chain is full, so applying the decision is unavailable for the rest of this session and re-running reaches the same limit. Record further authority in a new session.`;
+    case "NOT_A_REGULAR_FILE":
+    case "SEQUENCE_NAME_MISMATCH":
+    case "FOREIGN_SESSION":
+    case "FOREIGN_AUTHORITY":
+    case "MALFORMED_RECORD":
+      return `Applying a decision is unavailable while that record does not read cleanly, and re-running unchanged reaches the same refusal. Inspect that path.`;
+    case "NO_BOUND_AUTHORITY":
+    case "NO_DECLARED_SCOPE":
+      // Not reachable from here: the operation already read this session's
+      // authority and declared scope to build the decision it is applying.
+      // Kept exhaustive and honest rather than asserted away, because a reason
+      // that "cannot happen" still has to render something true if it does.
+      return `The session's authority no longer reports a declared scope, which this operation had already read. Inspect the session record; re-running unchanged reaches the same refusal.`;
+  }
+}
+
+/**
+ * The part of the original exception that is appropriate to show.
+ *
+ * Never the message wholesale and never a stack. At `verification_rejected` the
+ * cause is VibeRevert's own verifier text, which names WHICH check failed and
+ * is the single most useful line available, so it is shown. Everywhere else the
+ * cause came from the filesystem, and only its machine fields are shown: a
+ * foreign error string is evidence, not guidance, and pasting one into advice
+ * dresses it up as one.
+ */
+function publicationDiagnostic(
+  cause: Extract<ApplicationFailureCause, { kind: "publication_failed" }>,
+): string {
+  const underlying: unknown = cause.failure.cause;
+  if (cause.publication.stage === "verification_rejected") {
+    return underlying instanceof Error ? ` Verification reported: ${underlying.message}` : "";
+  }
+  if (!(underlying instanceof Error)) return "";
+  const errno = underlying as NodeJS.ErrnoException;
+  if (typeof errno.code !== "string") return "";
+  const where = typeof errno.syscall === "string" ? ` on ${errno.syscall}` : "";
+  return ` The filesystem reported ${errno.code}${where}.`;
+}
+
+/**
+ * The corrective step for each relaxation reason.
+ *
+ * Separate from `relaxationCopy`, which states the problem: a reader who now
+ * understands that a prohibition is not a budget still has to be told what to
+ * change. Exhaustive, so a seventh reason fails `pnpm typecheck`.
+ */
+function relaxationAdvice(relaxation: RelaxationRefusalReason): string {
+  switch (relaxation) {
+    case "ALLOWED_PATTERN_REMOVED":
+      return "Re-run the request listing every pattern the effective scope already allows as well as the ones being added.";
+    case "NEGATIVE_RULES_CHANGED":
+    case "DELETION_DENIED_CHANGED":
+      return "Drop that declaration from the proposal and request only the widening. Change .viberevert.yml and start a new session if the prohibition itself has to move.";
+    case "LIMIT_TIGHTENED":
+      return "Re-run the request with a budget at or above the effective one, or omit the budget to leave it as it stands.";
+    case "LIMIT_INTRODUCED":
+      return "Omit that budget from the proposal: an expansion cannot add a limit the effective scope does not declare.";
+    case "NO_OP":
+      // Unreachable: the producer answers a no-op with `no_delta` before a
+      // refusal is built. Kept exhaustive so a seventh reason fails typecheck
+      // rather than silently inheriting this sentence.
+      return "Make the proposal differ from the effective scope.";
+  }
+}
+
+/**
+ * What to do about an unreadable report, by WHICH report it was.
+ *
+ * The live report is regenerable and the preserved object is not. Offering the
+ * live advice for a preserved failure would contradict the preservation
+ * guarantee: a new `check` writes a new live report and leaves the
+ * content-addressed object exactly as it was.
+ */
+function reportUnreadableAdvice(source: "live" | "preserved", sessionId: string): string {
+  switch (source) {
+    case "live":
+      return `Re-run \`viberevert check --since ${sessionId}\` to produce a readable one.`;
+    case "preserved":
+      return `This is the preserved evidence a recorded decision was granted against, not the live report, so re-running \`viberevert check\` cannot repair it. Inspect \`.viberevert/objects\`, and request a fresh expansion against a new report rather than resuming this one.`;
+  }
+}
+
+/**
+ * What to do about a missing contribution, by WHEN it was missing.
+ *
+ * The resumption branch must never say to end the session. An `ALLOW_ONCE`
+ * cannot be decided before `end`, so by the time a resumption reads this the
+ * session has already ended, and that advice would describe a state which has
+ * passed.
+ */
+function contributionAdvice(phase: "initial" | "resumption", sessionId: string): string {
+  switch (phase) {
+    case "initial":
+      return "Run `viberevert end` to close the session cleanly, then re-run this command.";
+    case "resumption":
+      return `Inspect the session with \`viberevert scope show --session ${sessionId}\`: a recorded decision cites a contribution this session no longer reports, and ending the session again is not the fix.`;
   }
 }
 
@@ -175,7 +323,9 @@ function relaxationCopy(
       return `The proposal lowers ${field}.`;
     case "LIMIT_INTRODUCED":
       return `The proposal introduces ${field}, which the effective scope does not declare, so it is a tightening rather than a widening.`;
-    default:
+    case "NO_OP":
+      // See `relaxationAdvice`: the producer maps a no-op to `no_delta`, so
+      // this is defence in depth rather than a route. Exhaustive on purpose.
       return `The proposal is not a permitted relaxation of the effective scope (${field}).`;
   }
 }

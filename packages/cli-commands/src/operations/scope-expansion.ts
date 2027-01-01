@@ -43,6 +43,7 @@ import {
   type AuthorityLockToken,
   appendExpansionEvent,
   type ExpansionAppendResult,
+  type ExpansionStoreRefusal,
   expansionChainHead,
   getObject,
   loadSession,
@@ -226,15 +227,35 @@ function publicationStatus(stage: PublicationStage): ApplicationPublicationStatu
  */
 export type ApplicationFailureCause =
   | {
+      /**
+       * `reason` is the store's OWN enum, not a string.
+       *
+       * A string would let a ninth store refusal arrive with no recovery
+       * advice written for it and no diagnostic anywhere: the renderer switches
+       * exhaustively over this union, so a new reason fails `pnpm typecheck`
+       * until someone decides what to tell an operator about it.
+       */
       readonly kind: "store_refused";
-      readonly reason: string;
+      readonly reason: ExpansionStoreRefusal;
       readonly at_path: string;
     }
   | {
+      /**
+       * The ORIGINAL exception, retained rather than flattened to a message.
+       *
+       * Reducing it to `cause.message` discarded the errno, the syscall and the
+       * stage's relationship to them, which is most of what a diagnosis needs.
+       * The renderer decides what of this is appropriate to show; it is never
+       * rendered wholesale, and the stack never reaches a user.
+       *
+       * This makes a refusal non-serializable, which is acceptable because a
+       * refusal returns before any `--json` branch. If that ever changes, this
+       * field is what has to be projected rather than stringified.
+       */
       readonly kind: "publication_failed";
       readonly publication: ApplicationPublicationStatus;
       readonly at_path: string;
-      readonly detail: string;
+      readonly failure: PublicationFailure;
     };
 
 export type ScopeOperationRefusalCode = keyof RefusalEvidence;
@@ -1335,9 +1356,7 @@ async function decideLocked(
         kind: "publication_failed",
         publication: publicationStatus(err.stage),
         at_path: err.targetPath,
-        // The CAUSE's message, where the errno lives. `err.message` only
-        // restates the stage and the path, both of which are already fields.
-        detail: err.cause instanceof Error ? err.cause.message : String(err.cause),
+        failure: err,
       },
     });
   }
