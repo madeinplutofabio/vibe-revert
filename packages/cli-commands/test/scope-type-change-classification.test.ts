@@ -149,7 +149,12 @@ async function run(
  * the real producers wrote. No findings: this file is about classification, and
  * a detector firing would add noise without adding evidence.
  */
-async function evaluateRealTypeChange() {
+async function evaluateRealTypeChange(config: string = CONFIG) {
+  // `--allow-empty` because the default contract is already committed, and a
+  // commit with nothing staged exits non-zero.
+  await writeFile(join(tmpRoot, ".viberevert.yml"), config);
+  await git(["add", "-A"]);
+  await git(["commit", "-q", "--allow-empty", "-m", "contract"]);
   await run(StartCommand, "start");
 
   // A file becomes a directory, twice: once where the path is denied, once
@@ -340,5 +345,56 @@ describe("rename topology the scope matrix names", () => {
     const perAlias = new Map(group.paths.map((entry) => [entry.path, entry.classification]));
     expect(perAlias.get("outside/from.ts")).toBe("outside_scope");
     expect(perAlias.get("src/arrived.ts")).toBe("within_scope");
+  });
+});
+
+describe("the two-pattern form the scope contract documents", () => {
+  // Exactly the combination docs/scope-contract.md tells an operator to write.
+  const RECURSIVE = `version: 1
+
+session_scope:
+  paths:
+    allowed:
+      - src/**
+    protected:
+      - src/guard.ts
+      - src/guard.ts/**
+`;
+
+  it("covers the descendants, and still classifies the transition itself", async () => {
+    const { evaluation } = await evaluateRealTypeChange(RECURSIVE);
+
+    // The point the single-pattern case makes in reverse: with both forms
+    // declared, what appears under the path is protected too.
+    const descendant = groupFor(evaluation.groups, "src/guard.ts/inner.ts");
+    expect(descendant.classification).toBe("protected");
+    expect(descendant.reason_codes).toContain("scope.path_protected");
+    expect(descendant.scope_violation_candidate).toBe(true);
+
+    // And the transition is STILL a protected violation in its own right, which
+    // is what makes the single-pattern case a narrower classification rather
+    // than a bypass: the product detects the protected path changing type
+    // either way. The second pattern changes what happens to the descendants,
+    // not whether the transition is seen.
+    const transition = groupFor(evaluation.groups, "src/guard.ts");
+    expect(transition.classification).toBe("protected");
+    expect(transition.reason_codes).toContain("scope.path_protected");
+    expect(transition.scope_violation_candidate).toBe(true);
+
+    // Two distinct groups, so selective recovery can address them separately.
+    expect(transition.change_group_id).not.toBe(descendant.change_group_id);
+  });
+
+  it("detects the transition even when only the exact path is declared", async () => {
+    // The same assertion against the single-pattern contract, stated here so
+    // the pair reads as one comparison rather than two unrelated files.
+    const { evaluation } = await evaluateRealTypeChange();
+    const transition = groupFor(evaluation.groups, "src/guard.ts");
+    expect(transition.classification).toBe("protected");
+    expect(transition.scope_violation_candidate).toBe(true);
+    // Only the descendant differs between the two contracts.
+    expect(groupFor(evaluation.groups, "src/guard.ts/inner.ts").classification).toBe(
+      "within_scope",
+    );
   });
 });
