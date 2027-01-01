@@ -206,8 +206,21 @@ type _DeclaredCodesAreListed = MustBeNever<
  * (refusal.code)` narrows to the evidence actually present and the renderer has
  * no field to default.
  */
+/**
+ * A refusal: a code, and exactly the evidence that code's message interpolates.
+ *
+ * The evidence-free arms are built WITHOUT the intersection. `Record<string,
+ * never>` is the right PARAMETER type, because it forces `{}` at the producer,
+ * but intersecting it with `{ code: C }` forbids every string property
+ * including `code`, which makes the arm uninhabitable. The cast in `refuse()`
+ * hid that: the compiler accepting the implementation did not prove the union
+ * members could be constructed. The positive controls in
+ * `scope-refusal-evidence.test.ts` now prove it without a cast.
+ */
 export type ScopeOperationRefusal = {
-  [C in ScopeOperationRefusalCode]: { readonly code: C } & RefusalEvidence[C];
+  [C in ScopeOperationRefusalCode]: RefusalEvidence[C] extends Record<string, never>
+    ? { readonly code: C }
+    : { readonly code: C } & RefusalEvidence[C];
 }[ScopeOperationRefusalCode];
 
 /**
@@ -220,16 +233,41 @@ export type ScopeOperationRefusal = {
  */
 type SingleCode<T, All = T> = T extends unknown ? ([All] extends [T] ? T : never) : never;
 
+/**
+ * The two `refuse()` guarantees, asserted where they live.
+ *
+ * `refuse` is module-private, so a test file cannot call it with a bad
+ * argument. These sit beside it for the same reason the registry ties above do:
+ * a compile-time guarantee is only enforceable from inside the compilation that
+ * has the symbol. The union-shape half is covered from the test file, which can
+ * see `ScopeOperationRefusal`.
+ */
+type _UnionCodeIsRejected = MustBeNever<SingleCode<"no_authority" | "no_delta">>;
+type _EvidenceCannotCarryTheDiscriminator = MustBeNever<
+  {
+    readonly change_group_id: string;
+    readonly code: "already_decided";
+  } extends RefusalEvidence["group_not_faulted"] & { readonly code?: never }
+    ? "evidence carrying a discriminator was accepted"
+    : never
+>;
+
 function refuse<C extends ScopeOperationRefusalCode>(
   code: SingleCode<C>,
-  evidence: RefusalEvidence[C],
+  // `code?: never` keeps the discriminator out of the evidence. Structural
+  // typing lets a VARIABLE carry extra properties where an object literal would
+  // be refused, so without this a `code` on the evidence would survive the
+  // spread and silently replace the intended one.
+  evidence: RefusalEvidence[C] & { readonly code?: never },
 ): { readonly outcome: "refused"; readonly refusal: ScopeOperationRefusal } {
-  // The ONLY cast in this module, and `SingleCode` is what makes it sound: `C`
-  // is a single literal here, so `{ code: C } & RefusalEvidence[C]` IS that
-  // code's arm of the union. The compiler cannot see through the mapped type to
-  // prove it, and widening the parameter to the union instead would let a
-  // producer pass another code's evidence, which is the defect being closed.
-  return { outcome: "refused", refusal: { code, ...evidence } as ScopeOperationRefusal };
+  // The ONLY cast in this module. `SingleCode` is what makes it sound: `C` is a
+  // single literal here, so the constructed object IS that code's arm of the
+  // union. The compiler cannot see through the mapped type to prove it, and
+  // widening the parameter to the union instead would let a producer pass
+  // another code's evidence, which is the defect being closed.
+  //
+  // `code` is spread LAST so it cannot be overwritten even if one slipped in.
+  return { outcome: "refused", refusal: { ...evidence, code } as ScopeOperationRefusal };
 }
 
 // =============================================================================

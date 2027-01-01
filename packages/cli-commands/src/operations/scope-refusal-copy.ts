@@ -42,10 +42,12 @@ export function refusalCopy(refusal: ScopeOperationRefusal, sessionId: string): 
     case "invalid_pattern":
       return `\`${refusal.detail ?? ""}\` is not a valid scope pattern for ${refusal.field}.\nVibeRevert wrote nothing. Fix the pattern and re-run; see docs/scope-contract.md for the grammar.\n`;
     case "scope_evaluation_failed":
-      // Says nothing about whether the widening was permitted, and does NOT
-      // claim no decision exists: during resumption a decision is already
-      // recorded, and "decided nothing" would deny it.
-      return `The ${refusal.evaluation === "base" ? "effective" : "proposed"} scope could not be evaluated against this session's change groups: ${refusal.failure}.\nVibeRevert wrote nothing and established nothing about the proposal; this is a failure to evaluate, not a refusal of the widening. Evaluating change groups against that scope is unavailable while its inputs disagree. ${evaluationFailureAdvice(refusal.failure, sessionId)}\n`;
+      // Two claims this must NOT make. It cannot deny a prior decision, which
+      // resumption has already recorded. And it cannot say the proposal was not
+      // applied: `buildIntendedApplication` runs BEFORE the already-applied
+      // check, so an application from an earlier invocation may exist. An
+      // authority-record claim about THIS operation is true in both cases.
+      return `The ${refusal.evaluation === "base" ? "effective" : "proposed"} scope could not be evaluated against this session's change groups: ${refusal.failure}.\nVibeRevert wrote no authority record. This evaluation failure does not establish whether the proposal is permitted. Evaluating change groups against that scope is unavailable while its inputs disagree. ${evaluationFailureAdvice(refusal.failure, sessionId)}\n`;
     case "relaxation_refused":
       return `${relaxationCopy(refusal)}\nVibeRevert wrote nothing. An expansion may only widen the positive envelope or raise a budget.\n`;
     case "no_delta":
