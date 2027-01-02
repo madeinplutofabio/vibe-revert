@@ -253,8 +253,9 @@ Allow or deny a recorded request, and apply it when permitted.
 - Citing a report that is no longer the one on disk is refused rather than silently accepted, because a session's report is overwritten by every later `check`.
 - Every named group must violate the effective scope and stop violating the proposed scope. A group the proposal does not cover cannot be waived through it.
 - A group an earlier waiver already covers is refused: a one-time allowance is consumed by the record that granted it.
-- A decision is final. A request that was already decided is not re-decided; request a new expansion instead.
-- Re-running an identical completed decision reports that it is already applied and exits 0. A completed application with different binding data is a conflict and exits non-zero.
+- A decision is final: a request that was already decided is never re-decided with a different verdict. Asking for the opposite verdict is refused as already decided; request a new expansion instead.
+- Repeating the SAME verdict is not a refusal. An identical DENY reports the denial already recorded at its sequence and exits 0, and an identical ALLOW either resumes an unapplied decision or reports the completed one as already applied, also exiting 0.
+- A completed application with different binding data is a conflict and exits non-zero.
 - A crash between the decision and its application leaves a valid partial state. Re-running resumes it from the decision record, without rereading the report and without asking for the groups again.
 
 ## Policy

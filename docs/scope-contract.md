@@ -516,8 +516,16 @@ is refused rather than applied.
 A decision with no application is a **valid partial state**: the fold ignores a
 decision nothing references, so the effective scope simply has not moved.
 Re-running the same decision completes it. A repeat of a fully completed
-decision reports that it is already applied; a completed application with
-different binding data is a conflict, not idempotent success.
+decision reports that it is already applied, and a repeat of a recorded DENY
+reports the denial already recorded, both exiting 0; only the OPPOSITE verdict
+is refused as already decided. A completed application with different binding
+data is a conflict, not idempotent success.
+
+Presence is not proof. A record existing at the path a publication targeted does
+not establish that the publication succeeded or that the record is usable: it
+may be malformed, belong to another operation, or fail chain validation, and
+every one of those reads as a chain fault rather than as an applied decision.
+Where publication is uncertain, the authority state is what settles it.
 
 The one exception this creates is stated so it cannot become a general route:
 

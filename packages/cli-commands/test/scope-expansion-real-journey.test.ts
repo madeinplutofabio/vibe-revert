@@ -714,6 +714,62 @@ describe("requests and decisions refuse rather than guess", () => {
     await run(EndCommand, "end");
   });
 
+  it("reports an identical DENY repeat as the recorded denial, exit 0", async () => {
+    // The counterpart of the contradictory case above, and the semantics the
+    // refusal copy and docs/commands.md both describe. Untested until step 15,
+    // which is how the renderer came to say an identical DENY retry is
+    // "reported as already decided" when the command returns it successfully.
+    await run(StartCommand, "start");
+    const sessionId = await onlySessionId();
+    const requested = await run(
+      ScopeRequestCommand,
+      "scope",
+      "request",
+      "--session",
+      sessionId,
+      "--allow",
+      "vendor/**",
+      "--json",
+    );
+    const digest = requestDigestFrom(requested.stdout);
+    const decideArgs = [
+      "scope",
+      "decide",
+      "--session",
+      sessionId,
+      "--request",
+      digest,
+      "--deny",
+    ] as const;
+
+    const records = async (): Promise<number> => {
+      // `expansionCount` lives in a later describe, so counting inline here
+      // avoids hoisting a helper through a file this change barely touches.
+      try {
+        return (
+          await readdir(join(tmpRoot, ".viberevert", "sessions", sessionId, "expansions"))
+        ).filter((name) => /^\d{4}\.json$/.test(name)).length;
+      } catch {
+        return 0;
+      }
+    };
+
+    const first = await attempt(ScopeDecideCommand, ...decideArgs);
+    expect(first.code).toBe(0);
+    expect(first.stdout).toContain("Denied at sequence 2");
+    expect(await records()).toBe(2);
+
+    const repeat = await attempt(ScopeDecideCommand, ...decideArgs);
+    // Exit 0, the SAME sequence, and no refusal: a repeat of the same verdict
+    // is not a conflict, so it is reported rather than refused.
+    expect(repeat.code).toBe(0);
+    expect(repeat.stdout).toContain("Denied at sequence 2");
+    expect(repeat.stderr).not.toContain("already decided");
+    // And nothing was appended for the repeat.
+    expect(await records()).toBe(2);
+    await run(EndCommand, "end");
+  });
+
   it("reports an identical repeat as already applied, exit 0", async () => {
     await run(StartCommand, "start");
     const sessionId = await onlySessionId();
