@@ -11,10 +11,14 @@ How a project declares what should happen when a session crosses its
 > any-version reader and its own [migration note](../MIGRATIONS.md), and may
 > move more than one version constant at once.
 
-> **Declared, not yet produced.** The resolved-policy schema ships in
-> `@viberevert/session-format`. The configuration surface it is parsed from, on
-> the `policies` key of `.viberevert.yml`, is a later 0.9.0 increment. Nothing
-> reads either today.
+> **Produced since 0.9.0.** The resolved-policy schema ships in
+> `@viberevert/session-format`, and the configuration it is parsed from is the
+> `project_policy` key of `.viberevert.yml`. The separate `policies` key is the
+> unrelated legacy preset list and is not this surface.
+>
+> `viberevert start` resolves the policy and records it in the session's
+> `authority_snapshot`; `viberevert check` evaluates change groups against it and
+> reports the rule that decided each one.
 
 ## Project policy is not check policy
 
