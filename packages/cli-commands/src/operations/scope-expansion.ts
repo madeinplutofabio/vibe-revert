@@ -42,10 +42,15 @@ import { join } from "node:path";
 import {
   type AuthorityLockToken,
   appendExpansionEvent,
+  type ExpansionAppendResult,
+  type ExpansionStoreRefusal,
   expansionChainHead,
   getObject,
   loadSession,
   loadVerifiedSessionContribution,
+  MAX_EXPANSION_SEQUENCE,
+  PublicationFailure,
+  type PublicationStage,
   putObject,
   readExpansionChain,
   withAuthorityLock,
@@ -76,8 +81,212 @@ import {
   waiversForContribution,
 } from "@viberevert/session-format";
 import { resolveNowForCliTimestamp } from "../runtime-env.js";
-import { classifyChangeGroups } from "../scope-evaluator.js";
+import { classifyChangeGroups, type ScopeEvaluationFailure } from "../scope-evaluator.js";
 
+/**
+ * What each refusal MUST carry, by code.
+ *
+ * Evidence is required at the PRODUCER, not defaulted at the renderer. The
+ * previous shape was one interface with every field optional, and the renderer
+ * compensated with `?? 0` and `?? ""`. Those fallbacks were unreachable, since
+ * every producer already supplied what its message reads, and they fabricated
+ * when reached: a missing sequence rendered as `sequence 0`, a missing
+ * identifier as an empty string inside an otherwise confident sentence.
+ * Invented evidence in a refusal is worse than no refusal, so the possibility
+ * is removed here rather than guarded downstream.
+ *
+ * `Record<string, never>` means the message interpolates nothing.
+ */
+interface RefusalEvidence {
+  readonly no_authority: Record<string, never>;
+  readonly no_declared_scope: Record<string, never>;
+  readonly chain_unreadable: { readonly detail: string; readonly at_path?: string };
+  readonly chain_invalid: { readonly detail: string; readonly sequence?: number };
+  readonly invalid_pattern: { readonly detail: string; readonly field: string };
+  /**
+   * An impermissible relaxation, and ONLY that.
+   *
+   * A failed evaluation is `scope_evaluation_failed`: it establishes nothing
+   * about whether the proposal was permitted, so it cannot share this code.
+   */
+  readonly relaxation_refused: {
+    readonly relaxation: RelaxationRefusalReason;
+    readonly field?: string;
+  };
+  readonly scope_evaluation_failed: {
+    /** WHICH scope could not be evaluated. Neither answer judges the proposal. */
+    readonly evaluation: "base" | "proposed";
+    readonly failure: ScopeEvaluationFailure["code"];
+  };
+  readonly no_delta: Record<string, never>;
+  /**
+   * The operation needs more chain sequences than remain. NOTHING was attempted.
+   *
+   * Distinct from `store_refused`, which reports an append the store rejected.
+   * Here no append was made, so the honest claim is narrower.
+   */
+  readonly sequence_capacity_exhausted: {
+    readonly required: number;
+    readonly remaining: number;
+  };
+  readonly request_not_found: { readonly detail: string };
+  readonly stale_request_base: { readonly detail: string };
+  readonly already_decided: { readonly detail: string; readonly sequence: number };
+  readonly application_conflict: { readonly detail: string; readonly sequence: number };
+  readonly groups_required: Record<string, never>;
+  readonly groups_not_permitted: { readonly detail: string };
+  readonly report_required: Record<string, never>;
+  readonly report_not_permitted: { readonly detail: string };
+  readonly report_missing: Record<string, never>;
+  /**
+   * `source` separates the LIVE report from the PRESERVED object.
+   *
+   * Re-running `check` writes a new live report. It cannot restore a missing or
+   * corrupt content-addressed object, so giving that advice for a
+   * preserved-object failure would contradict the preservation guarantee.
+   */
+  readonly report_unreadable: {
+    readonly detail: string;
+    readonly source: "live" | "preserved";
+  };
+  readonly report_superseded: { readonly detail: string };
+  readonly report_binding_mismatch: { readonly detail: string };
+  readonly report_stale: { readonly detail: string };
+  readonly group_not_in_report: { readonly change_group_id: string };
+  readonly group_not_faulted: { readonly change_group_id: string };
+  readonly group_already_waived: {
+    readonly change_group_id: string;
+    readonly sequence: number;
+  };
+  readonly group_not_violating_base: { readonly change_group_id: string };
+  readonly group_still_violating_proposal: { readonly change_group_id: string };
+  /** Separates "has not ended yet" from "a decision cites evidence the record lacks". */
+  readonly contribution_unavailable: { readonly phase: "initial" | "resumption" };
+  readonly store_refused: { readonly detail: string; readonly at_path?: string };
+  /**
+   * A record's publication failed where no earlier record of this operation
+   * exists: the request, or either kind of decision.
+   *
+   * Separate from `store_refused`, which reports a STRUCTURED refusal and can
+   * therefore say plainly that nothing was published. A thrown publication
+   * failure cannot always say that: `link(2)` may report EEXIST after creating
+   * the link, so the record may exist and the caller simply never learned it.
+   * Before this existed those three sites let the exception escape, so an
+   * operator saw a stack trace and no recovery advice at all for a state where
+   * the advice is the entire difference between safe and unsafe.
+   *
+   * `record` drives that advice, because the retry semantics genuinely differ:
+   * a retried decision is self-correcting, and a retried request is not.
+   */
+  readonly publication_failed: {
+    readonly record: "request" | "decision";
+    readonly publication: PublicationStatus;
+    readonly at_path: string;
+    readonly failure: PublicationFailure;
+  };
+  /**
+   * The APPLICATION append failed, after its decision was durably published.
+   *
+   * Separate from `store_refused` because that code's copy says nothing was
+   * published, which is true at the request, deny and decision sites and false
+   * here: by the time this fires the decision exists on disk and a retry has
+   * something to resume. Reporting this as `store_refused` told an operator
+   * their ALLOW had vanished when half of it was recorded.
+   *
+   * `decision_sequence` is the record that DID land, so the operator can see it
+   * and a retry can be understood as resumption rather than a second attempt.
+   */
+  readonly application_store_refused: {
+    readonly decision_sequence: number;
+    readonly cause: ApplicationFailureCause;
+  };
+  readonly authority_changed_during_read: { readonly detail: string };
+}
+
+/**
+ * What an application failure establishes about publication, per stage.
+ *
+ * DERIVED from `PublicationStage`, which core owns, so a fifth stage fails
+ * `pnpm typecheck` here until someone decides what it proves. There is
+ * deliberately no default and no catch-all: an unconsidered stage must not
+ * inherit "definite", because the whole reason `publication` exists is that
+ * knowing where an operation stopped is not knowing what it accomplished.
+ */
+const PUBLICATION_CERTAINTY = {
+  temp_write: "not_published_by_this_attempt",
+  verification_rejected: "not_published_by_this_attempt",
+  verification_io: "not_published_by_this_attempt",
+  publication: "indeterminate",
+} as const satisfies Record<PublicationStage, "not_published_by_this_attempt" | "indeterminate">;
+
+/**
+ * A stage paired with what it proves, as one union rather than two fields.
+ *
+ * Built FROM the table above, so the pairing cannot drift: there is no second
+ * place where a stage and a certainty are written down together.
+ */
+export type PublicationStatus = {
+  [S in PublicationStage]: {
+    readonly stage: S;
+    readonly certainty: (typeof PUBLICATION_CERTAINTY)[S];
+  };
+}[PublicationStage];
+
+function publicationStatus(stage: PublicationStage): PublicationStatus {
+  // The cast is over the PAIRING, which the table fixes, not over the stage.
+  return { stage, certainty: PUBLICATION_CERTAINTY[stage] } as PublicationStatus;
+}
+
+/**
+ * Why an application append failed, keeping the two channels distinct.
+ *
+ * A structured refusal happens BEFORE any temp is prepared, so it has no
+ * publication stage and must not be given a manufactured one. A thrown
+ * `PublicationFailure` has a stage and therefore a certainty. `detail` is the
+ * underlying cause's message, retained for diagnostics; the renderer owns the
+ * explanation and does not paste it into the recovery instruction.
+ */
+export type ApplicationFailureCause =
+  | {
+      /**
+       * `reason` is the store's OWN enum, not a string.
+       *
+       * A string would let a ninth store refusal arrive with no recovery
+       * advice written for it and no diagnostic anywhere: the renderer switches
+       * exhaustively over this union, so a new reason fails `pnpm typecheck`
+       * until someone decides what to tell an operator about it.
+       */
+      readonly kind: "store_refused";
+      readonly reason: ExpansionStoreRefusal;
+      readonly at_path: string;
+    }
+  | {
+      /**
+       * The ORIGINAL exception, retained rather than flattened to a message.
+       *
+       * Reducing it to `cause.message` discarded the errno, the syscall and the
+       * stage's relationship to them, which is most of what a diagnosis needs.
+       * The renderer decides what of this is appropriate to show; it is never
+       * rendered wholesale, and the stack never reaches a user.
+       *
+       * This makes a refusal non-serializable, which is acceptable because a
+       * refusal returns before any `--json` branch. If that ever changes, this
+       * field is what has to be projected rather than stringified.
+       */
+      readonly kind: "publication_failed";
+      readonly publication: PublicationStatus;
+      readonly at_path: string;
+      readonly failure: PublicationFailure;
+    };
+
+export type ScopeOperationRefusalCode = keyof RefusalEvidence;
+
+/**
+ * Every refusal code, as a runtime list for exhaustive iteration.
+ *
+ * Tied to `RefusalEvidence` in BOTH directions below, so a code added to one
+ * and not the other fails `pnpm typecheck` rather than failing nothing.
+ */
 export const SCOPE_OPERATION_REFUSALS = [
   "no_authority",
   "no_declared_scope",
@@ -85,7 +294,9 @@ export const SCOPE_OPERATION_REFUSALS = [
   "chain_invalid",
   "invalid_pattern",
   "relaxation_refused",
+  "scope_evaluation_failed",
   "no_delta",
+  "sequence_capacity_exhausted",
   "request_not_found",
   "stale_request_base",
   "already_decided",
@@ -106,32 +317,131 @@ export const SCOPE_OPERATION_REFUSALS = [
   "group_still_violating_proposal",
   "contribution_unavailable",
   "store_refused",
+  "publication_failed",
+  "application_store_refused",
   "authority_changed_during_read",
 ] as const;
-export type ScopeOperationRefusalCode = (typeof SCOPE_OPERATION_REFUSALS)[number];
+
+type MustBeNever<T extends never> = T;
+type _ListedCodesAreDeclared = MustBeNever<
+  Exclude<(typeof SCOPE_OPERATION_REFUSALS)[number], ScopeOperationRefusalCode>
+>;
+type _DeclaredCodesAreListed = MustBeNever<
+  Exclude<ScopeOperationRefusalCode, (typeof SCOPE_OPERATION_REFUSALS)[number]>
+>;
 
 /**
- * A refusal, as a machine value with the evidence gate 11 needs.
+ * A refusal: a code, and exactly the evidence that code's message interpolates.
  *
- * `detail` is the only free-text field and it never carries the whole message:
- * the command renders the sentence, names the next safe action, and says which
- * capability was unavailable.
+ * A discriminated union rather than one all-optional interface, so `switch
+ * (refusal.code)` narrows to the evidence actually present and the renderer has
+ * no field to default.
+ *
+ * The evidence-free arms are built WITHOUT the intersection. `Record<string,
+ * never>` is the right PARAMETER type, because it forces `{}` at the producer,
+ * but intersecting it with `{ code: C }` forbids every string property
+ * including `code`, which makes the arm uninhabitable. The cast in `refuse()`
+ * hid that: the compiler accepting the implementation did not prove the union
+ * members could be constructed. The positive controls in
+ * `scope-refusal-evidence.test.ts` now prove it without a cast.
  */
-export interface ScopeOperationRefusal {
-  readonly code: ScopeOperationRefusalCode;
-  readonly detail?: string;
-  readonly field?: string;
-  readonly change_group_id?: string;
-  readonly sequence?: number;
-  readonly at_path?: string;
-  readonly relaxation?: RelaxationRefusalReason;
+export type ScopeOperationRefusal = {
+  [C in ScopeOperationRefusalCode]: RefusalEvidence[C] extends Record<string, never>
+    ? { readonly code: C }
+    : { readonly code: C } & RefusalEvidence[C];
+}[ScopeOperationRefusalCode];
+
+/**
+ * Rejects a UNION, admitting only a single literal code.
+ *
+ * Without it, `C` inferring as a union makes `RefusalEvidence[C]` a union of
+ * evidence shapes, and a literal satisfying one arm is accepted for another: a
+ * measured hole, not a theoretical one. The distributive conditional maps every
+ * member of a union to `never`, so only a single code survives.
+ */
+type SingleCode<T, All = T> = T extends unknown ? ([All] extends [T] ? T : never) : never;
+
+/**
+ * Chain records each operation still needs, as PRODUCTION values.
+ *
+ * Exported because a test restating them proves nothing: the first version of
+ * the boundary tests carried its own copy, and charging a resumed ALLOW two
+ * slots instead of one left every one of them green. A test can only observe a
+ * cost it imports.
+ *
+ * A request needs two, its own record plus a decision it must be able to
+ * receive. A denial needs one and applies nothing. An ALLOW needs a decision
+ * and an application, so a resumption needs only the application: its decision
+ * is already recorded, and demanding two slots it no longer has would strand it
+ * permanently.
+ */
+export const SEQUENCES_FOR_REQUEST = 2;
+export const SEQUENCES_FOR_DENY = 1;
+export function sequencesForAllow(decisionAlreadyRecorded: boolean): number {
+  return decisionAlreadyRecorded ? 1 : 2;
 }
 
-function refuse(
-  code: ScopeOperationRefusalCode,
-  extra: Omit<ScopeOperationRefusal, "code"> = {},
+/**
+ * Whether `required` more records fit after `head`.
+ *
+ * A CHECK, NOT A RESERVATION. Passing it means the capacity existed when the
+ * head was read, under the lock this operation holds. It does not hold that
+ * capacity open: a later operation on the SAME session can consume the
+ * remaining slot, so a request accepted with two slots left can still become
+ * impossible to approve. Reserving would mean writing a placeholder record,
+ * which is a chain entry claiming something never decided.
+ *
+ * `MAX_EXPANSION_SEQUENCE` is imported rather than restated. The store enforces
+ * it too, and remains the final backstop: this preflight exists so an ALLOW
+ * cannot publish a decision whose application has nowhere to go, not to replace
+ * the store's own guard.
+ *
+ * Pure, so the boundaries are tested as arithmetic instead of by building
+ * thousands of records.
+ */
+export function capacityShortfall(
+  headSequence: number | null,
+  required: number,
+): { readonly required: number; readonly remaining: number } | null {
+  const remaining = MAX_EXPANSION_SEQUENCE - (headSequence ?? 0);
+  return required > remaining ? { required, remaining } : null;
+}
+
+/**
+ * The two `refuse()` guarantees, asserted where they live.
+ *
+ * `refuse` is module-private, so a test file cannot call it with a bad
+ * argument. These sit beside it for the same reason the registry ties above do:
+ * a compile-time guarantee is only enforceable from inside the compilation that
+ * has the symbol. The union-shape half is covered from the test file, which can
+ * see `ScopeOperationRefusal`.
+ */
+type _UnionCodeIsRejected = MustBeNever<SingleCode<"no_authority" | "no_delta">>;
+type _EvidenceCannotCarryTheDiscriminator = MustBeNever<
+  {
+    readonly change_group_id: string;
+    readonly code: "already_decided";
+  } extends RefusalEvidence["group_not_faulted"] & { readonly code?: never }
+    ? "evidence carrying a discriminator was accepted"
+    : never
+>;
+
+function refuse<C extends ScopeOperationRefusalCode>(
+  code: SingleCode<C>,
+  // `code?: never` keeps the discriminator out of the evidence. Structural
+  // typing lets a VARIABLE carry extra properties where an object literal would
+  // be refused, so without this a `code` on the evidence would survive the
+  // spread and silently replace the intended one.
+  evidence: RefusalEvidence[C] & { readonly code?: never },
 ): { readonly outcome: "refused"; readonly refusal: ScopeOperationRefusal } {
-  return { outcome: "refused", refusal: { code, ...extra } };
+  // The ONLY cast in this module. `SingleCode` is what makes it sound: `C` is a
+  // single literal here, so the constructed object IS that code's arm of the
+  // union. The compiler cannot see through the mapped type to prove it, and
+  // widening the parameter to the union instead would let a producer pass
+  // another code's evidence, which is the defect being closed.
+  //
+  // `code` is spread LAST so it cannot be overwritten even if one slipped in.
+  return { outcome: "refused", refusal: { ...evidence, code } as ScopeOperationRefusal };
 }
 
 // =============================================================================
@@ -167,11 +477,11 @@ async function loadSessionAuthority(repoRoot: string, sessionId: string): Promis
   const state = await loadSession(sessionId, repoRoot);
   const authority = state.authority_snapshot;
   if (authority === undefined) {
-    return refuse("no_authority");
+    return refuse("no_authority", {});
   }
   const contract = authority.scope?.contract;
   if (contract === undefined) {
-    return refuse("no_declared_scope");
+    return refuse("no_declared_scope", {});
   }
 
   const chain = await readExpansionChain(repoRoot, sessionId);
@@ -290,7 +600,7 @@ export async function requestExpansion(
   const verdict = permittedRelaxation(ctx.fold.contract, proposed);
   if (verdict.kind === "refused") {
     return verdict.reason === "NO_OP"
-      ? refuse("no_delta")
+      ? refuse("no_delta", {})
       : refuse("relaxation_refused", {
           relaxation: verdict.reason,
           ...(verdict.field !== undefined ? { field: verdict.field } : {}),
@@ -316,11 +626,48 @@ export async function requestExpansion(
       host: hostname(),
     },
     async (token) => {
-      const appended = await appendExpansionEvent(token, {
-        repoRoot: opts.repoRoot,
-        sessionId: opts.sessionId,
-        event,
-      });
+      // The head is read HERE, inside the lock, and not taken from the `ctx`
+      // loaded before it. Two concurrent requests reading the same pre-lock
+      // count could both pass a check only one of them fits.
+      //
+      // A request costs TWO: its own record, and a decision it must be able to
+      // receive. A request that can never be decided is a chain entry with no
+      // reachable outcome.
+      //
+      // A read the store refuses FAILS CLOSED, with the store's own reason. It
+      // must not fall through to the append: the append performs its OWN read,
+      // and a transient failure that cleared in between would let a record
+      // publish with no capacity check ever having succeeded. The store's cap
+      // is the final backstop, not a substitute for a preflight that ran.
+      const beforeAppend = await readExpansionChain(opts.repoRoot, opts.sessionId);
+      if (beforeAppend.kind === "refused") {
+        return refuse("chain_unreadable", {
+          detail: beforeAppend.reason,
+          at_path: beforeAppend.at_path,
+        });
+      }
+      const shortfall = capacityShortfall(
+        expansionChainHead(beforeAppend.events)?.sequence ?? null,
+        SEQUENCES_FOR_REQUEST,
+      );
+      if (shortfall !== null) return refuse("sequence_capacity_exhausted", shortfall);
+
+      let appended: ExpansionAppendResult;
+      try {
+        appended = await appendExpansionEvent(token, {
+          repoRoot: opts.repoRoot,
+          sessionId: opts.sessionId,
+          event,
+        });
+      } catch (err) {
+        if (!(err instanceof PublicationFailure)) throw err;
+        return refuse("publication_failed", {
+          record: "request",
+          publication: publicationStatus(err.stage),
+          at_path: err.targetPath,
+          failure: err,
+        });
+      }
       if (appended.kind === "refused") {
         return refuse("store_refused", {
           detail: appended.reason,
@@ -428,14 +775,15 @@ async function verifyAndPreserveWaiverReport(args: {
     bytes = await readFile(sessionReportPath(args.ctx.repoRoot, args.ctx.sessionId));
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === "ENOENT"
-      ? { ok: false, refusal: refuse("report_missing").refusal }
+      ? { ok: false, refusal: refuse("report_missing", {}).refusal }
       : {
           ok: false,
-          refusal: refuse("report_unreadable", { detail: (err as Error).message }).refusal,
+          refusal: refuse("report_unreadable", { detail: (err as Error).message, source: "live" })
+            .refusal,
         };
   }
 
-  const verified = await verifyWaiverReportBytes({ ...args, bytes });
+  const verified = await verifyWaiverReportBytes({ ...args, bytes, source: "live" });
   if (!verified.ok) return verified;
 
   // Preserve the EXACT verified bytes before anything is published. A crash
@@ -475,6 +823,15 @@ async function verifyWaiverReportBytes(args: {
   readonly contribution: SessionContributionFile;
   readonly contributionSha256: string;
   readonly bytes: Buffer;
+  /**
+   * WHERE these bytes came from.
+   *
+   * Shared by fresh verification and by resumption, so its parse and schema
+   * failures must not inherit live-report advice while reading a preserved
+   * object: re-running `check` writes a new live report and cannot repair a
+   * content-addressed one.
+   */
+  readonly source: "live" | "preserved";
 }): Promise<WaiverVerifyOutcome> {
   const { ctx, reportId, groupIds, proposed, baseDigest, bytes } = args;
 
@@ -484,14 +841,16 @@ async function verifyWaiverReportBytes(args: {
   } catch (err) {
     return {
       ok: false,
-      refusal: refuse("report_unreadable", { detail: (err as Error).message }).refusal,
+      refusal: refuse("report_unreadable", { detail: (err as Error).message, source: args.source })
+        .refusal,
     };
   }
   const parsed = ReportFileSchema.safeParse(parsedJson);
   if (!parsed.success) {
     return {
       ok: false,
-      refusal: refuse("report_unreadable", { detail: parsed.error.message }).refusal,
+      refusal: refuse("report_unreadable", { detail: parsed.error.message, source: args.source })
+        .refusal,
     };
   }
   const report = parsed.data;
@@ -619,14 +978,20 @@ async function verifyWaiverReportBytes(args: {
   if (!underBase.ok) {
     return {
       ok: false,
-      refusal: refuse("relaxation_refused", { detail: underBase.failure.code }).refusal,
+      refusal: refuse("scope_evaluation_failed", {
+        evaluation: "base",
+        failure: underBase.failure.code,
+      }).refusal,
     };
   }
   const underProposal = classifyChangeGroups(proposed, args.contribution);
   if (!underProposal.ok) {
     return {
       ok: false,
-      refusal: refuse("relaxation_refused", { detail: underProposal.failure.code }).refusal,
+      refusal: refuse("scope_evaluation_failed", {
+        evaluation: "proposed",
+        failure: underProposal.failure.code,
+      }).refusal,
     };
   }
   for (const groupId of groupIds) {
@@ -735,7 +1100,7 @@ async function reverifyPreservedWaiver(
     ctx.contributionSha256 === undefined ||
     ctx.endedAt === undefined
   ) {
-    return refuse("contribution_unavailable");
+    return refuse("contribution_unavailable", { phase: "resumption" });
   }
 
   let bytes: Buffer;
@@ -747,6 +1112,7 @@ async function reverifyPreservedWaiver(
     // report nobody can read.
     return refuse("report_unreadable", {
       detail: `the preserved report object ${binding.source_report_sha256} is unusable: ${(err as Error).message}`,
+      source: "preserved",
     });
   }
 
@@ -769,6 +1135,7 @@ async function reverifyPreservedWaiver(
     contribution,
     contributionSha256: ctx.contributionSha256,
     bytes,
+    source: "preserved",
   });
   if (!verified.ok) return { outcome: "refused", refusal: verified.refusal };
   return { outcome: "verified" };
@@ -835,18 +1202,41 @@ async function decideLocked(
             sequence: existingDecision.sequence,
           });
     }
-    const denial = await appendExpansionEvent(token, {
-      repoRoot: opts.repoRoot,
-      sessionId: opts.sessionId,
-      event: {
-        kind: "decision",
-        request_digest: opts.requestDigest,
-        decided_at: decidedAt,
-        decision: "DENY",
-        reason_codes: [requiredExpansionCodeOrThrow("DENY")],
-        source: { kind: "cli" },
-      },
-    });
+    // A DENY writes one record and applies nothing, so it needs one slot. Placed
+    // AFTER `already_decided`, so a decision that already exists stays an
+    // answer about the decision rather than becoming a capacity refusal.
+    const denyShortfall = capacityShortfall(
+      expansionChainHead(live.events)?.sequence ?? null,
+      SEQUENCES_FOR_DENY,
+    );
+    if (denyShortfall !== null) return refuse("sequence_capacity_exhausted", denyShortfall);
+
+    let denial: ExpansionAppendResult;
+    try {
+      denial = await appendExpansionEvent(token, {
+        repoRoot: opts.repoRoot,
+        sessionId: opts.sessionId,
+        event: {
+          kind: "decision",
+          request_digest: opts.requestDigest,
+          decided_at: decidedAt,
+          decision: "DENY",
+          reason_codes: [requiredExpansionCodeOrThrow("DENY")],
+          source: { kind: "cli" },
+        },
+      });
+    } catch (err) {
+      if (!(err instanceof PublicationFailure)) throw err;
+      // A DENY is ONE record, so an indeterminate outcome here is the whole
+      // operation. A retry is safe either way, which the copy says rather than
+      // leaving an operator to guess whether a final denial took effect.
+      return refuse("publication_failed", {
+        record: "decision",
+        publication: publicationStatus(err.stage),
+        at_path: err.targetPath,
+        failure: err,
+      });
+    }
     if (denial.kind === "refused") {
       return refuse("store_refused", { detail: denial.reason, at_path: denial.at_path });
     }
@@ -934,23 +1324,53 @@ async function decideLocked(
     });
   }
 
+  // An ALLOW publishes a decision AND an application, so a fresh one needs two
+  // slots and a resumption needs one: its decision is already recorded.
+  //
+  // Placed after `already_applied` and `already_decided` above, which is what
+  // keeps retry precedence: a completed operation stays an idempotent success
+  // at sequence 9999 rather than turning into a refusal, and a recorded but
+  // unapplied decision is never told it needs two slots it no longer has.
+  //
+  // Without this an ALLOW at head 9998 published its decision at 9999 and then
+  // failed forever on the application, leaving a decision that can never be
+  // applied and no retry that can help.
+  const allowShortfall = capacityShortfall(
+    expansionChainHead(live.events)?.sequence ?? null,
+    sequencesForAllow(existingDecision !== undefined),
+  );
+  if (allowShortfall !== null) return refuse("sequence_capacity_exhausted", allowShortfall);
+
   let decisionSequence: number;
   let decisionDigest: string;
   let cleanup: "complete" | "incomplete" = "complete";
   if (existingDecision === undefined) {
-    const written = await appendExpansionEvent(token, {
-      repoRoot: opts.repoRoot,
-      sessionId: opts.sessionId,
-      event: {
-        kind: "decision",
-        request_digest: opts.requestDigest,
-        decided_at: decidedAt,
-        decision: "ALLOW",
-        reason_codes: [requiredExpansionCodeOrThrow("ALLOW")],
-        source: { kind: "cli" },
-        intended_application: intended,
-      },
-    });
+    let written: ExpansionAppendResult;
+    try {
+      written = await appendExpansionEvent(token, {
+        repoRoot: opts.repoRoot,
+        sessionId: opts.sessionId,
+        event: {
+          kind: "decision",
+          request_digest: opts.requestDigest,
+          decided_at: decidedAt,
+          decision: "ALLOW",
+          reason_codes: [requiredExpansionCodeOrThrow("ALLOW")],
+          source: { kind: "cli" },
+          intended_application: intended,
+        },
+      });
+    } catch (err) {
+      if (!(err instanceof PublicationFailure)) throw err;
+      // The FIRST of two records. If it did land, the retry resumes from it and
+      // publishes only the application, so re-running is safe here too.
+      return refuse("publication_failed", {
+        record: "decision",
+        publication: publicationStatus(err.stage),
+        at_path: err.targetPath,
+        failure: err,
+      });
+    }
     if (written.kind === "refused") {
       return refuse("store_refused", { detail: written.reason, at_path: written.at_path });
     }
@@ -968,22 +1388,48 @@ async function decideLocked(
       ? effectiveScopeDigest(request.proposed_scope)
       : live.fold.digest;
 
-  const application = await appendExpansionEvent(token, {
-    repoRoot: opts.repoRoot,
-    sessionId: opts.sessionId,
-    event: {
-      kind: "application",
-      decision_digest: decisionDigest,
-      applied_at: decidedAt,
-      application: intended.application,
-      ...(intended.application === "ALLOW_ONCE" ? { allow_once: intended.allow_once } : {}),
-      resulting_effective_scope_digest: resulting,
-    },
-  });
+  // The decision is DURABLE from here on, so neither failure channel below may
+  // claim nothing was published. A structured refusal and a thrown
+  // `PublicationFailure` are both real outcomes of this append and both become
+  // `application_store_refused`; anything else is a defect and keeps
+  // propagating, because a bug dressed as a refusal would be handed to an
+  // operator as a recoverable situation with advice that cannot help.
+  let application: ExpansionAppendResult;
+  try {
+    application = await appendExpansionEvent(token, {
+      repoRoot: opts.repoRoot,
+      sessionId: opts.sessionId,
+      event: {
+        kind: "application",
+        decision_digest: decisionDigest,
+        applied_at: decidedAt,
+        application: intended.application,
+        ...(intended.application === "ALLOW_ONCE" ? { allow_once: intended.allow_once } : {}),
+        resulting_effective_scope_digest: resulting,
+      },
+    });
+  } catch (err) {
+    if (!(err instanceof PublicationFailure)) throw err;
+    return refuse("application_store_refused", {
+      decision_sequence: decisionSequence,
+      cause: {
+        kind: "publication_failed",
+        publication: publicationStatus(err.stage),
+        at_path: err.targetPath,
+        failure: err,
+      },
+    });
+  }
   if (application.kind === "refused") {
-    return refuse("store_refused", {
-      detail: application.reason,
-      at_path: application.at_path,
+    // No stage: a structured refusal is decided before any temp is prepared, so
+    // inventing one would report a publication attempt that never happened.
+    return refuse("application_store_refused", {
+      decision_sequence: decisionSequence,
+      cause: {
+        kind: "store_refused",
+        reason: application.reason,
+        at_path: application.at_path,
+      },
     });
   }
   if (application.cleanup === "incomplete") cleanup = "incomplete";
@@ -1055,18 +1501,18 @@ async function buildIntendedApplication(
   }
 
   if (opts.reportId === undefined) {
-    return refuse("report_required");
+    return refuse("report_required", {});
   }
   const groupIds = opts.groupIds ?? [];
   if (groupIds.length === 0) {
-    return refuse("groups_required");
+    return refuse("groups_required", {});
   }
   if (
     ctx.contributionPath === undefined ||
     ctx.contributionSha256 === undefined ||
     ctx.endedAt === undefined
   ) {
-    return refuse("contribution_unavailable");
+    return refuse("contribution_unavailable", { phase: "initial" });
   }
 
   const contribution = await loadVerifiedSessionContribution(ctx.repoRoot, {
@@ -1186,9 +1632,9 @@ export async function showScope(opts: {
 }): Promise<ScopeShowOutcome> {
   const state = await loadSession(opts.sessionId, opts.repoRoot);
   const authority = state.authority_snapshot;
-  if (authority === undefined) return refuse("no_authority");
+  if (authority === undefined) return refuse("no_authority", {});
   const contract = authority.scope?.contract;
-  if (contract === undefined) return refuse("no_declared_scope");
+  if (contract === undefined) return refuse("no_declared_scope", {});
 
   const first = await readExpansionChain(opts.repoRoot, opts.sessionId);
   if (first.kind === "refused") {

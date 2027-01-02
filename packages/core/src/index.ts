@@ -133,6 +133,10 @@
 //     @viberevert/session-format (where they live) -- same way core does
 //     not re-export Manifest, SchemaVersion, etc.
 
+// The publication primitive stays package-private (D17c); only the typed
+// failure it raises is public, so a caller can consume the stage the writer
+// knows instead of parsing an error message.
+export { PublicationFailure, type PublicationStage } from "./atomic.js";
 // The authority-mutation capability (M 0.9.0 step 10b). Runtime-branded, bound
 // to one repository, valid only inside the callback, and it drains every
 // registered append before the lock is released. Public on purpose: an external

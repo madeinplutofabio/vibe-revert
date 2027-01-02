@@ -714,6 +714,62 @@ describe("requests and decisions refuse rather than guess", () => {
     await run(EndCommand, "end");
   });
 
+  it("reports an identical DENY repeat as the recorded denial, exit 0", async () => {
+    // The counterpart of the contradictory case above, and the semantics the
+    // refusal copy and docs/commands.md both describe. Untested until step 15,
+    // which is how the renderer came to say an identical DENY retry is
+    // "reported as already decided" when the command returns it successfully.
+    await run(StartCommand, "start");
+    const sessionId = await onlySessionId();
+    const requested = await run(
+      ScopeRequestCommand,
+      "scope",
+      "request",
+      "--session",
+      sessionId,
+      "--allow",
+      "vendor/**",
+      "--json",
+    );
+    const digest = requestDigestFrom(requested.stdout);
+    const decideArgs = [
+      "scope",
+      "decide",
+      "--session",
+      sessionId,
+      "--request",
+      digest,
+      "--deny",
+    ] as const;
+
+    const records = async (): Promise<number> => {
+      // `expansionCount` lives in a later describe, so counting inline here
+      // avoids hoisting a helper through a file this change barely touches.
+      try {
+        return (
+          await readdir(join(tmpRoot, ".viberevert", "sessions", sessionId, "expansions"))
+        ).filter((name) => /^\d{4}\.json$/.test(name)).length;
+      } catch {
+        return 0;
+      }
+    };
+
+    const first = await attempt(ScopeDecideCommand, ...decideArgs);
+    expect(first.code).toBe(0);
+    expect(first.stdout).toContain("Denied at sequence 2");
+    expect(await records()).toBe(2);
+
+    const repeat = await attempt(ScopeDecideCommand, ...decideArgs);
+    // Exit 0, the SAME sequence, and no refusal: a repeat of the same verdict
+    // is not a conflict, so it is reported rather than refused.
+    expect(repeat.code).toBe(0);
+    expect(repeat.stdout).toContain("Denied at sequence 2");
+    expect(repeat.stderr).not.toContain("already decided");
+    // And nothing was appended for the repeat.
+    expect(await records()).toBe(2);
+    await run(EndCommand, "end");
+  });
+
   it("reports an identical repeat as already applied, exit 0", async () => {
     await run(StartCommand, "start");
     const sessionId = await onlySessionId();
@@ -768,6 +824,11 @@ describe("requests and decisions refuse rather than guess", () => {
     );
     expect(both.code).toBe(1);
     expect(both.stderr).toContain("exactly one");
+    // The gate 11 components, not only the validation behaviour: what
+    // VibeRevert did, which capability was unavailable, and the next step.
+    expect(both.stderr).toContain("VibeRevert wrote nothing");
+    expect(both.stderr).toContain("deciding is unavailable");
+    expect(both.stderr).toContain("Pass the one you mean");
     await run(EndCommand, "end");
   });
 
@@ -1532,6 +1593,13 @@ describe("the request command refuses before writing anything", () => {
     );
     expect(refused.code).toBe(1);
     expect(refused.stderr).toContain("must be a positive integer");
+    // It echoes the value it rejected, so the reader knows WHICH input failed.
+    expect(refused.stderr).toContain('"not-a-number"');
+    expect(refused.stderr).toContain("VibeRevert wrote nothing");
+    expect(refused.stderr).toContain("is unavailable for any other value");
+    // The component this message lacked entirely until step 15.
+    expect(refused.stderr).toContain("Pass a whole number above zero");
+    expect(refused.stderr).toContain("omit the flag");
     expect(await expansionCount(sessionId)).toBe(0);
     await run(EndCommand, "end");
   });

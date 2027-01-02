@@ -16,6 +16,9 @@
 //     Reason: `endSession` rewrites `session.json` after the initial
 //     `startSession` write — that second write IS an overwrite, so
 //     overwriting is part of the contract, not an edge case.
+//   - publishFileNoReplace is covered by its own `publish-no-replace.test.ts`,
+//     NOT here. Duplicating it here once looked justified because a grep of
+//     this file found nothing; the dedicated file already held every guarantee.
 //   - renameDirAtomic must REFUSE if the destination already exists.
 //     This is the load-bearing safety property from D13 — silent
 //     overwrite of a session/checkpoint dir would destroy state. Test

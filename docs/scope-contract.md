@@ -216,6 +216,49 @@ Separator normalization does not rely on `posixSlashes`, which behaves
 differently per platform. It is done explicitly before matching, so a session on
 Windows and the same session on Linux classify identically.
 
+### An exact path declaration does not cover a subtree
+
+A pattern naming one path matches that path. It does not acquire recursive
+meaning if the thing at that path later becomes a directory.
+
+This matters because an agent can replace a tracked file with a directory. Say
+the contract declares:
+
+```yaml
+protected:
+  - "src/a.ts"
+```
+
+and a session replaces `src/a.ts` with a directory holding `src/a.ts/inner.ts`.
+The contribution records two change groups, and they classify independently:
+
+| change group | operation | classification |
+| --- | --- | --- |
+| `src/a.ts` | `type_changed` | `protected` |
+| `src/a.ts/inner.ts` | `added` | by the patterns that match it |
+
+The transition itself IS detected. `src/a.ts` stops being a regular file, which
+is a change to the protected path, so the group is `protected` and a violation
+is reported. What is not implied is that the new descendants inherit that
+classification: `src/a.ts/inner.ts` is a different path, and only the patterns
+matching it decide.
+
+Declare both forms when you mean the path and anything that could appear under
+it:
+
+```yaml
+protected:
+  - "src/a.ts"
+  - "src/a.ts/**"
+```
+
+The first protects the named path. The second covers descendants if that path
+becomes a directory. The same applies to `paths.denied`.
+
+The alternative, giving an exact declaration recursive semantics silently, was
+rejected: a pattern that quietly means more than it says is worse than one that
+means exactly what it says, and the two-line form is explicit about intent.
+
 ### Cross-platform behavior
 
 Paths are compared in their canonical repository-relative form, so the same
@@ -473,8 +516,16 @@ is refused rather than applied.
 A decision with no application is a **valid partial state**: the fold ignores a
 decision nothing references, so the effective scope simply has not moved.
 Re-running the same decision completes it. A repeat of a fully completed
-decision reports that it is already applied; a completed application with
-different binding data is a conflict, not idempotent success.
+decision reports that it is already applied, and a repeat of a recorded DENY
+reports the denial already recorded, both exiting 0; only the OPPOSITE verdict
+is refused as already decided. A completed application with different binding
+data is a conflict, not idempotent success.
+
+Presence is not proof. A record existing at the path a publication targeted does
+not establish that the publication succeeded or that the record is usable: it
+may be malformed, belong to another operation, or fail chain validation, and
+every one of those reads as a chain fault rather than as an applied decision.
+Where publication is uncertain, the authority state is what settles it.
 
 The one exception this creates is stated so it cannot become a general route:
 
