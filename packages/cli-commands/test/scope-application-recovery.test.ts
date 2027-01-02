@@ -320,7 +320,12 @@ describe("an application whose acknowledgement was lost is not called unpublishe
     // The whole point: it does not assert an outcome nobody established.
     expect(failed.stderr).toContain("cannot establish whether");
     expect(failed.stderr).not.toContain("No application record was published");
-    expect(failed.stderr).toContain("Inspect that path before re-running");
+    expect(failed.stderr).toContain("Inspect the authority state before re-running");
+    // And it must not tell the operator that a record being present proves the
+    // application happened: this is the real journey, so the sentence an
+    // operator actually reads is checked here too.
+    expect(failed.stderr).toContain("does not establish that the decision was applied");
+    expect(failed.stderr).not.toMatch(/the expansion took effect/i);
 
     // The record really is there, exactly once, and the decision is untouched.
     expect(await recordKinds(sessionId)).toEqual(["request", "decision", "application"]);

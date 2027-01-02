@@ -185,15 +185,18 @@ function recordPublicationAdvice(
     // Must not claim an outcome, and must not recommend an unconditional retry
     // either: for a request those are two different mistakes, and only the
     // second one can leave a duplicate behind.
-    const shared = `The record at ${refusal.at_path} may exist: the publication was rejected, and that rejection does not prove the record was not created. Inspect ${show} before re-running.`;
+    const shared = `The record at ${refusal.at_path} may exist: the publication was rejected, and that rejection does not prove the record was not created. Inspect ${show} before re-running, bearing in mind that a record being present does not establish what it contains or that it validates.`;
     return refusal.record === "request"
-      ? `${shared} Re-running publishes a SECOND, separate request rather than replacing the first, because a request is identified by its position in the chain and the time it was made. Decide the one you find, or make a new request only if none is there.${diagnostic}`
-      : `${shared} Re-running is safe once you have looked: a recorded ALLOW resumes from its decision, a recorded DENY is reported as already decided, and if no decision is there the decision is taken now.${diagnostic}`;
+      ? `${shared} Re-running publishes a SECOND, separate request rather than replacing the first, because a request is identified by its position in the chain and the time it was made. A session may hold several pending requests, so establish which one this attempt was recording before deciding any of them: finding a pending request does not identify it as this one.${diagnostic}`
+      : `${shared} Re-running is safe once the authority state says what is there: reported with no decision for this request, the decision is taken now; reported with one, an ALLOW resumes from it and an identical DENY reports the denial already recorded.${diagnostic}`;
   }
 
+  // Scoped to THIS attempt. A session-wide claim is not one a failed operation
+  // can make: other requests may already be pending, and saying otherwise sends
+  // an operator looking for a state nobody established.
   return refusal.record === "request"
-    ? `Nothing is pending and nothing was authorized. Re-run the request.${diagnostic}`
-    : `The request is still undecided and the effective scope is unchanged. Re-run the same decision.${diagnostic}`;
+    ? `This attempt did not publish the request record, so nothing it would have recorded exists. Any requests this session already held are unaffected. Re-run the request.${diagnostic}`
+    : `This attempt recorded no decision and the effective scope is unchanged. Re-run the same decision.${diagnostic}`;
 }
 
 /**
@@ -250,7 +253,7 @@ function applicationFailureCopy(cause: ApplicationFailureCause): string {
       // an unconditional retry either. Those are independent guarantees: a
       // message can be honest about uncertainty and still give advice that is
       // only safe once the uncertainty is resolved.
-      return `VibeRevert cannot establish whether the application record at ${cause.at_path} was published: the publication was rejected, and that rejection does not prove the record was not created. Inspect that path before re-running. If the record is there, the expansion took effect and re-running reports it as already applied; if it is absent, re-running resumes from the recorded decision.${diagnostic}`;
+      return `VibeRevert cannot establish whether the application record at ${cause.at_path} was published: the publication was rejected, and that rejection does not prove the record was not created. Inspect the authority state before re-running. The presence of a record at that path does not establish that the decision was applied: a record can be malformed, can belong to another operation, or can fail chain validation, and each of those reads as a chain fault rather than as an application.${diagnostic}`;
   }
 }
 
@@ -349,15 +352,18 @@ function reportUnreadableAdvice(source: "live" | "preserved", sessionId: string)
 /**
  * What to do about a missing contribution, by WHEN it was missing.
  *
- * The resumption branch must never say to end the session. An `ALLOW_ONCE`
- * cannot be decided before `end`, so by the time a resumption reads this the
- * session has already ended, and that advice would describe a state which has
- * passed.
+ * NEITHER branch may say to end the session, and the discriminator does not
+ * mean what its names suggest. `initial` separates a fresh verification from a
+ * resumption; it does NOT separate an active session from an ended one. An
+ * active session returns from `buildIntendedApplication` before this code is
+ * reachable at all, so by the time either branch renders, `end` has already
+ * run. Advising it again describes a state that has passed, which is the
+ * mistake this function was written to avoid and then made on the other arm.
  */
 function contributionAdvice(phase: "initial" | "resumption", sessionId: string): string {
   switch (phase) {
     case "initial":
-      return "Run `viberevert end` to close the session cleanly, then re-run this command.";
+      return `This session has ended and its record carries no verified contribution, so the evidence a waiver names cannot be read. Inspect the session record with \`viberevert scope show --session ${sessionId}\`; re-running \`viberevert end\` is not the fix, because the session is already ended.`;
     case "resumption":
       return `Inspect the session with \`viberevert scope show --session ${sessionId}\`: a recorded decision cites a contribution this session no longer reports, and ending the session again is not the fix.`;
   }

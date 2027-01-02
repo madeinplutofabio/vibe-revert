@@ -516,14 +516,21 @@ describe("the application failure variants", () => {
     // Independent of the claim itself: a message can be honest about
     // uncertainty and still hand over advice that is only safe afterwards.
     const copy = refusalCopy(stageCause("publication"), SESSION);
-    expect(copy).toContain("Inspect that path before re-running");
+    expect(copy).toContain("Inspect the authority state before re-running");
     expect(copy).not.toMatch(/^\s*Re-run\b/m);
     expect(copy).not.toMatch(/(just|simply|safely) re-?run/i);
     expect(copy).not.toMatch(/re-?run (the command|it) (again|now)/i);
-    // Both conditional branches must be offered, so the operator knows what
-    // each outcome of the inspection means.
-    expect(copy).toContain("If the record is there");
-    expect(copy).toContain("if it is absent");
+
+    // It must REJECT the inference, not offer it. An earlier version said "If
+    // the record is there, the expansion took effect", which reads presence as
+    // proof: a record can be malformed, can belong to another operation, or can
+    // fail chain validation, and each of those is a chain fault rather than an
+    // application. That sentence was the reassuring-but-unsupported claim this
+    // whole model exists to prevent, and this test required it.
+    expect(copy).toContain("does not establish that the decision was applied");
+    expect(copy).not.toMatch(/if the record is there/i);
+    expect(copy).not.toMatch(/the expansion took effect/i);
+    expect(copy).not.toMatch(/reports it as already applied/i);
   });
 
   it("does not offer a retry for a candidate that was examined and rejected", () => {
@@ -608,11 +615,15 @@ describe("the context-dependent variants", () => {
     expect(initial).toContain(SESSION);
     expect(resumed).toContain(SESSION);
     expect(resumed).not.toBe(initial);
-    // An ALLOW_ONCE cannot be decided before `end`, so by the time a resumption
-    // reads this the session HAS ended. Telling the operator to end it again
-    // would be advice for a state that has already passed.
-    expect(initial).toContain("viberevert end");
-    expect(resumed).not.toContain("viberevert end");
+    // NEITHER branch may advise ending the session. The discriminator separates
+    // a fresh verification from a resumption, not an active session from an
+    // ended one: an active session returns before this code is reachable, so
+    // both branches render only after `end` has run. The initial branch used to
+    // say "Run `viberevert end`", which is advice for a state already passed.
+    expect(initial).not.toMatch(/Run `viberevert end`/);
+    expect(initial).toContain("This session has ended");
+    expect(initial).toContain("is not the fix");
+    expect(resumed).not.toMatch(/Run `viberevert end`/);
     expect(resumed).toContain("ending the session again is not the fix");
   });
 });
@@ -668,16 +679,35 @@ describe("a record published where nothing of the operation exists yet", () => {
     expect(request).toContain("publishes a SECOND, separate request");
     expect(request).not.toContain("Re-running is safe");
 
+    // A session may hold several pending requests, so finding one establishes
+    // nothing about which one this attempt was recording. "Decide the one you
+    // find" invited exactly that mistake.
+    expect(request).toContain("A session may hold several pending requests");
+    expect(request).toContain("does not identify it as this one");
+    expect(request).not.toMatch(/decide the one you find/i);
+
     const decision = refusalCopy(cause("decision", "publication"), SESSION);
-    expect(decision).toContain("a recorded ALLOW resumes from its decision");
-    expect(decision).toContain("a recorded DENY is reported as already decided");
+    // Conditioned on what the authority state REPORTS, never on the file being
+    // present. And an identical DENY retry does not refuse: the command returns
+    // the recorded denial with exit 0, so saying "already decided" here would
+    // describe a refusal the product does not produce.
+    expect(decision).toContain("once the authority state says what is there");
+    expect(decision).toContain("reports the denial already recorded");
+    expect(decision).not.toMatch(/reported as already decided/i);
     expect(decision).not.toContain("SECOND, separate request");
   });
 
   it("offers a plain retry only where publication is confirmed not to have happened", () => {
-    expect(refusalCopy(cause("request", "temp_write"), SESSION)).toContain("Re-run the request");
-    expect(refusalCopy(cause("decision", "verification_io"), SESSION)).toContain(
-      "Re-run the same decision",
-    );
+    const request = refusalCopy(cause("request", "temp_write"), SESSION);
+    expect(request).toContain("Re-run the request");
+    // Scoped to THIS attempt. "Nothing is pending" was a session-wide claim a
+    // failed operation cannot make: other requests may already be pending.
+    expect(request).toContain("This attempt did not publish the request record");
+    expect(request).toContain("Any requests this session already held are unaffected");
+    expect(request).not.toMatch(/nothing is pending/i);
+
+    const decision = refusalCopy(cause("decision", "verification_io"), SESSION);
+    expect(decision).toContain("Re-run the same decision");
+    expect(decision).toContain("This attempt recorded no decision");
   });
 });
