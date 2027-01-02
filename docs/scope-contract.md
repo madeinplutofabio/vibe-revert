@@ -11,14 +11,16 @@ how a path is classified against it.
 > [migration note](../MIGRATIONS.md), and may move more than one version
 > constant at once.
 
-> **Declared, not yet produced.** The schemas ship in
-> `@viberevert/session-format`, and `session.json` now has the
-> `authority_snapshot` field that will hold an accepted contract. **Nothing
-> populates it yet:** no command resolves a scope or a project policy, so every
-> session VibeRevert writes today records no authority, which is the
-> zero-configuration path described below. The field and its verification land
-> first so that the guarantees around them are live before the first producer
-> arrives rather than with it.
+> **Produced since 0.9.0.** `viberevert start` resolves the declared scope and
+> project policy and records them in `session.json` as `authority_snapshot`,
+> verified by read-back before the session is published. `viberevert check`
+> evaluates each change group against that snapshot, and `viberevert scope`
+> expands it through the authority chain described below.
+>
+> A session in a project that declares neither a scope nor a project policy
+> still records no authority. That is the zero-configuration path, so an absent
+> `authority_snapshot` is a statement about the project rather than about the
+> implementation.
 
 ## What a scope contract is, and what it is not
 
